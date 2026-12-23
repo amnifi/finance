@@ -1,22 +1,28 @@
 name: Release
 
-# Started by hand from the Actions tab. The branch decides what comes out:
+# Runs when something is merged into one of these branches, which decides what
+# comes out:
 #
 #   main         a production release: vX.Y.Z, image tag "latest"
 #   development  a beta: vX.Y.Z-beta.N, a pre-release, image tag "beta"
 #
 # Runs the checks, builds the image, tags the commit with release notes, then
-# deploys.
+# deploys. The commit messages pick the version (scripts/next-version.sh); run
+# it by hand from the Actions tab to pick one yourself, such as a major.
 #
 # The image holds no addresses or other settings; each install brings its own.
 on:
+  push:
+    branches: [main, development]
+    # Nothing here changes the image.
+    paths-ignore: ["**.md", LICENSE, ".github/**", "design/**"]
   workflow_dispatch:
     inputs:
       bump:
-        description: Which part of the version to raise
+        description: Which part of the version to raise; auto reads the commits
         type: choice
-        options: [patch, minor, major]
-        default: patch
+        options: [auto, patch, minor, major]
+        default: auto
 
 env:
   CHANNEL: ${{ github.ref == 'refs/heads/main' && 'latest' || 'beta' }}
@@ -24,12 +30,16 @@ env:
 permissions: {}
 
 concurrency:
-  group: release
+  # Per branch, so a beta never replaces a production release in the queue.
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   check:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development'
+    # A fork releases only when its owner starts it by hand.
+    if: >-
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
+      && (github.event_name == 'workflow_dispatch' || !github.event.repository.fork)
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
@@ -54,7 +64,7 @@ jobs:
       - name: Next version
         id: version
         env:
-          BUMP: ${{ inputs.bump }}
+          BUMP: ${{ inputs.bump || 'auto' }}
         run: |
           # Notes for a full release cover everything since the last full
           # one; a beta's cover what changed since the tag before it.

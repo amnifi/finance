@@ -2,9 +2,7 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main, development]
-  # The Release workflow runs these checks first.
+  # The Release workflow runs these checks first, for every merge.
   workflow_call:
 
 permissions:
