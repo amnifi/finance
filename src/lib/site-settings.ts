@@ -36,6 +36,19 @@ export function readSiteSettings(
   };
 }
 
+/**
+ * Where /terms and /privacy go: this install's own pages, when it sets them.
+ * Other sites, such as a Google consent screen, may link to them here.
+ */
+export function policyRedirect(
+  pathname: string,
+  settings: SiteSettings,
+): string | null {
+  if (pathname === "/terms") return settings.termsUrl;
+  if (pathname === "/privacy") return settings.privacyUrl;
+  return null;
+}
+
 export async function siteSettings(): Promise<SiteSettings> {
   await connection();
   return readSiteSettings(process.env);

@@ -7,7 +7,7 @@
 # the app; reach the console through an SSH tunnel, or not at all.
 
 # The app and the worker connect as finance_app, which can read and write rows
-# and nothing more (scripts/create-app-role.sql). Only migrations use the
+# and nothing more (scripts/create-app-role.ts). Only migrations use the
 # superuser. .env holds every secret of the stack and each app container loads
 # it, so the ones these two have no use for are blanked here.
 x-env: &env
@@ -88,17 +88,12 @@ services:
   # Creates finance_app, or gives an existing one the password now in .env and
   # access to any new table, then exits.
   finance-app-role:
-    image: pgvector/pgvector:pg18
+    <<: *app
     restart: "no"
+    command: ["./node_modules/.bin/tsx", "scripts/create-app-role.ts"]
     environment:
-      PGHOST: finance-postgres
-      PGDATABASE: finance
-      PGUSER: ${POSTGRES_USER}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@finance-postgres:5432/finance
       APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
-    entrypoint: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/create-app-role.sql"]
-    volumes:
-      - ./scripts/create-app-role.sql:/create-app-role.sql:ro
     depends_on:
       finance-migrate:
         condition: service_completed_successfully
