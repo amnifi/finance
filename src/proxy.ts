@@ -3,12 +3,16 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { contentSecurityPolicy } from "@/lib/security/csp";
-import { readSiteSettings } from "@/lib/site-settings";
+import { policyRedirect, readSiteSettings } from "@/lib/site-settings";
 
 const publicPaths = ["/login", "/signup", "/reset-password"];
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const settings = readSiteSettings(process.env);
+  const policy = policyRedirect(pathname, settings);
+  if (policy) return NextResponse.redirect(policy);
+
   const isPublic = publicPaths.includes(pathname);
 
   const session = await auth.api.getSession({
@@ -33,7 +37,7 @@ export async function proxy(request: NextRequest) {
   }
 
   const response = NextResponse.next();
-  const { analytics } = readSiteSettings(process.env);
+  const { analytics } = settings;
   if (analytics) {
     response.headers.set(
       "Content-Security-Policy",
