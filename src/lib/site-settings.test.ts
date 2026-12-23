@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { readSiteSettings } from "@/lib/site-settings";
+import { policyRedirect, readSiteSettings } from "@/lib/site-settings";
 
 it("nothing is added unless the install sets it", () => {
   expect(readSiteSettings({ TERMS_URL: "", ANALYTICS_SITE: "x" })).toEqual({
@@ -32,4 +32,11 @@ it("only web addresses are used", () => {
       ANALYTICS_SRC: "data:text/javascript,1",
     }),
   ).toEqual({ termsUrl: null, privacyUrl: null, analytics: null });
+});
+
+it("/terms and /privacy go to the pages the install sets", () => {
+  const set = readSiteSettings({ TERMS_URL: "https://a.example/terms" });
+  expect(policyRedirect("/terms", set)).toBe("https://a.example/terms");
+  expect(policyRedirect("/privacy", set)).toBe(null);
+  expect(policyRedirect("/terms/more", set)).toBe(null);
 });
