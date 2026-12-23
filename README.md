@@ -134,19 +134,20 @@ breaking changes against what you probably remember.
 
 ## Releases
 
-Every pull request, and every push to `main` or `development`, runs
-[CI](.github/workflows/ci.yml). To release, run the
-[Release](.github/workflows/release.yml) workflow on one of those branches and
-choose patch, minor or major:
+Every pull request runs [CI](.github/workflows/ci.yml). Merging one runs the
+[Release](.github/workflows/release.yml) workflow, unless only documentation
+changed:
 
 | Branch | Release | Image tags |
 | --- | --- | --- |
 | `main` | `vX.Y.Z`, production | `X.Y.Z`, `latest` |
 | `development` | `vX.Y.Z-beta.N`, a pre-release | `X.Y.Z-beta.N`, `beta` |
 
-It runs the checks, pushes `ghcr.io/<owner>/finance`, tags the commit and,
-when deploying is on, calls the host's deploy webhook. Once a version has
-betas, the next release from `main` finishes that version.
+It runs the checks, pushes `ghcr.io/<owner>/finance`, tags the commit and, when
+deploying is on, calls the host's deploy webhook. A `feat:` commit raises the
+minor version, anything else the patch. Once a version has betas, the next
+release from `main` finishes that version. For a major version, run the
+workflow by hand and choose it.
 
 The image is for linux/amd64 and holds no settings. Deploying is off unless you
 set these in the repository settings:
