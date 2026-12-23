@@ -1,7 +1,8 @@
 import { SerwistProvider } from "@serwist/turbopack/react";
 import type { Metadata, Viewport } from "next";
-import Script from "next/script";
+import { Suspense } from "react";
 import "@/app/globals.css";
+import { Analytics } from "@/components/analytics";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/toast";
 import { fontVariables } from "@/lib/fonts";
@@ -55,13 +56,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </ThemeProvider>
         </SerwistProvider>
         {/* Optional analytics, off unless the install sets a script. */}
-        {process.env.NEXT_PUBLIC_ANALYTICS_SRC && (
-          <Script
-            src={process.env.NEXT_PUBLIC_ANALYTICS_SRC}
-            data-site={process.env.NEXT_PUBLIC_ANALYTICS_SITE}
-            strategy="afterInteractive"
-          />
-        )}
+        <Suspense>
+          <Analytics />
+        </Suspense>
       </body>
     </html>
   );

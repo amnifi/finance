@@ -1,10 +1,14 @@
 name: Release
 
-# Started by hand from the Actions tab, on main. Runs the checks, builds the
-# image, tags the commit vX.Y.Z with release notes, then deploys.
+# Started by hand from the Actions tab. The branch decides what comes out:
 #
-# The image is for this repository's own site: the NEXT_PUBLIC_* repository
-# variables below are compiled into it. Anyone else should build their own.
+#   main         a production release: vX.Y.Z, image tag "latest"
+#   development  a beta: vX.Y.Z-beta.N, a pre-release, image tag "beta"
+#
+# Runs the checks, builds the image, tags the commit with release notes, then
+# deploys.
+#
+# The image holds no addresses or other settings; each install brings its own.
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +18,9 @@ on:
         options: [patch, minor, major]
         default: patch
 
+env:
+  CHANNEL: ${{ github.ref == 'refs/heads/main' && 'latest' || 'beta' }}
+
 permissions: {}
 
 concurrency:
@@ -22,7 +29,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
@@ -38,6 +45,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       image: ${{ steps.version.outputs.image }}
+      previous: ${{ steps.version.outputs.previous }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,14 +56,18 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: |
-          version=$(sh scripts/next-version.sh "$BUMP")
+          # Notes for a full release cover everything since the last full
+          # one; a beta's cover what changed since the tag before it.
+          if [ "$CHANNEL" = beta ]; then
+            version=$(sh scripts/next-version.sh "$BUMP" beta)
+            previous=$(git tag --list 'v*' --sort=-creatordate | head -n 1)
+          else
+            version=$(sh scripts/next-version.sh "$BUMP")
+            previous=$(git tag --list 'v*' --sort=-v:refname | grep -v -- - | head -n 1 || true)
+          fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-site" >> "$GITHUB_OUTPUT"
-      - name: Require the site address
-        env:
-          APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
-        run: |
-          : "${APP_URL:?set the NEXT_PUBLIC_APP_URL repository variable}"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -73,14 +85,6 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.licenses=AGPL-3.0-only
-          build-args: |
-            NEXT_PUBLIC_APP_URL=${{ vars.NEXT_PUBLIC_APP_URL }}
-            NEXT_PUBLIC_BETTER_AUTH_URL=${{ vars.NEXT_PUBLIC_APP_URL }}
-            NEXT_PUBLIC_APP_VERSION=${{ steps.version.outputs.version }}
-            NEXT_PUBLIC_TERMS_URL=${{ vars.NEXT_PUBLIC_TERMS_URL }}
-            NEXT_PUBLIC_PRIVACY_URL=${{ vars.NEXT_PUBLIC_PRIVACY_URL }}
-            NEXT_PUBLIC_ANALYTICS_SRC=${{ vars.NEXT_PUBLIC_ANALYTICS_SRC }}
-            NEXT_PUBLIC_ANALYTICS_SITE=${{ vars.NEXT_PUBLIC_ANALYTICS_SITE }}
 
   release:
     name: Tag and publish the release
@@ -95,37 +99,42 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.image.outputs.version }}
-        run: >-
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY"
-          --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          PREVIOUS: ${{ needs.image.outputs.previous }}
+        run: |
+          set -- --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          if [ -n "$PREVIOUS" ]; then set -- "$@" --notes-start-tag "$PREVIOUS"; fi
+          if [ "$CHANNEL" = beta ]; then set -- "$@" --prerelease --latest=false; fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" "$@"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # The tag the site runs moves only once the release exists.
-      - name: Point latest at this version
+      - name: Point latest, or beta, at this version
         env:
           IMAGE: ${{ needs.image.outputs.image }}
           VERSION: ${{ needs.image.outputs.version }}
-        run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$VERSION"
+        run: docker buildx imagetools create --tag "$IMAGE:$CHANNEL" "$IMAGE:$VERSION"
 
   deploy:
     name: Deploy
     needs: release
-    # Off until the DEPLOY repository variable is "true".
-    if: vars.DEPLOY == 'true'
+    # Off until the DEPLOY repository variable is "true", or DEPLOY_BETA for
+    # the beta site.
+    if: vars[github.ref == 'refs/heads/main' && 'DEPLOY' || 'DEPLOY_BETA'] == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: production
+    environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'beta' }}
     permissions: {}
     steps:
       - name: Ask the host to pull the new image
         env:
-          # A secret of the "production" environment: the URL holds a token.
+          # A secret of the "production" or "beta" environment: the URL holds a
+          # token.
           DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
         run: |
-          : "${DEPLOY_WEBHOOK_URL:?set the DEPLOY_WEBHOOK_URL secret on the production environment}"
+          : "${DEPLOY_WEBHOOK_URL:?set the DEPLOY_WEBHOOK_URL secret on this environment}"
           # Read from stdin so the URL is not on the command line.
           printf 'url = "%s"\n' "$DEPLOY_WEBHOOK_URL" | curl --config - \
             --fail --silent --show-error --output /dev/null \

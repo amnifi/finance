@@ -9,7 +9,7 @@ import { headers } from "next/headers";
  * public name; `request.url` sees the container's own address.
  */
 function fromConfig(): string | null {
-  const configured = process.env.NEXT_PUBLIC_APP_URL ?? process.env.APP_URL;
+  const configured = process.env.BETTER_AUTH_URL;
   return configured ? configured.replace(/\/+$/, "") : null;
 }
 

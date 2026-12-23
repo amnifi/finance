@@ -28,7 +28,7 @@ function requiredEnv(name: string): string {
 export function googleRedirectUri(): string {
   return (
     process.env.GOOGLE_REDIRECT_URI ??
-    `${requiredEnv("NEXT_PUBLIC_APP_URL")}/api/integrations/google/callback`
+    `${requiredEnv("BETTER_AUTH_URL").replace(/\/+$/, "")}/api/integrations/google/callback`
   );
 }
 

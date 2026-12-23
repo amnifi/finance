@@ -85,8 +85,7 @@ services:
   #
   #   <host>     ->  http://localhost:3000   (host's `pnpm dev`)
   #
-  # Then point NEXT_PUBLIC_APP_URL, BETTER_AUTH_URL and
-  # NEXT_PUBLIC_BETTER_AUTH_URL at https://<host>, and set
+  # Then point BETTER_AUTH_URL at https://<host>, and set
   # DEV_TUNNEL_HOST=<host> so `next dev` accepts the origin.
   cloudflared:
     image: cloudflare/cloudflared:2025.9.1

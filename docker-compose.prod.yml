@@ -1,6 +1,6 @@
 # Production stack. Copy .env.production.example to .env, fill it in, then:
 #
-#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml up -d
 #
 # The app listens on 127.0.0.1:3000 (WEB_PORT) and the database console on
 # 127.0.0.1:4983 (DB_CONSOLE_PORT). Put a reverse proxy with HTTPS in front of
@@ -16,19 +16,13 @@ x-env: &env
   POSTGRES_PASSWORD: ""
   DRIZZLE_GATEWAY_MASTERPASS: ""
 
-# One image, built from this repository, for every app service below. The
-# NEXT_PUBLIC_* values are compiled in: changing one needs a rebuild.
+# One image for every app service below. Settings come from .env when it
+# starts, so nothing needs building; add --build to use your own changes.
+# IMAGE_TAG picks a version, or "beta".
 x-app: &app
-  image: finance:local
+  image: ghcr.io/amnifi/finance:${IMAGE_TAG:-latest}
   build:
     context: .
-    args:
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-}
-      NEXT_PUBLIC_BETTER_AUTH_URL: ${NEXT_PUBLIC_BETTER_AUTH_URL:-}
-      NEXT_PUBLIC_TERMS_URL: ${NEXT_PUBLIC_TERMS_URL:-}
-      NEXT_PUBLIC_PRIVACY_URL: ${NEXT_PUBLIC_PRIVACY_URL:-}
-      NEXT_PUBLIC_ANALYTICS_SRC: ${NEXT_PUBLIC_ANALYTICS_SRC:-}
-      NEXT_PUBLIC_ANALYTICS_SITE: ${NEXT_PUBLIC_ANALYTICS_SITE:-}
   env_file: .env
   restart: unless-stopped
   init: true

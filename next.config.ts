@@ -1,64 +1,8 @@
 import { withSerwist } from "@serwist/turbopack";
 import type { NextConfig } from "next";
+import { contentSecurityPolicy } from "./src/lib/security/csp";
 
 const isDev = process.env.NODE_ENV !== "production";
-
-function originOf(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}
-
-/** The origin as a WebSocket origin (http -> ws, https -> wss). */
-function socketOrigin(value: string | undefined): string | null {
-  const origin = originOf(value);
-  return origin ? origin.replace(/^http/, "ws") : null;
-}
-
-/**
- * No nonces, so scripts and styles stay at 'self' + 'unsafe-inline' (Next
- * emits inline bootstrap scripts); the policy's value is in everything else:
- * no framing, no plugins, no foreign images or connections. `'self'` covers
- * the same-origin gateway socket in current browsers; the derived ws(s)
- * origins make it explicit and cover the dev gateway on another port.
- */
-function contentSecurityPolicy() {
-  // Optional analytics (src/app/layout.tsx) loads its script from this origin
-  // and posts events back there.
-  const analytics = originOf(process.env.NEXT_PUBLIC_ANALYTICS_SRC);
-  // Cloudflare Turnstile (login and re-authenticate) loads its script from
-  // here and draws its challenge in an iframe from the same origin.
-  const turnstile = "https://challenges.cloudflare.com";
-  const connect = new Set<string>(["'self'"]);
-  if (analytics) connect.add(analytics);
-  const appOrigin = originOf(process.env.NEXT_PUBLIC_APP_URL);
-  for (const origin of [
-    socketOrigin(process.env.NEXT_PUBLIC_APP_URL),
-    socketOrigin(process.env.NEXT_PUBLIC_GATEWAY_WS_URL),
-    // Remote streams open their socket on the gateway's own origin.
-    appOrigin,
-  ]) {
-    if (origin) connect.add(origin);
-  }
-  return [
-    "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${analytics ? ` ${analytics}` : ""} ${turnstile}${isDev ? " 'unsafe-eval'" : ""}`,
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
-    "font-src 'self' data:",
-    `connect-src ${[...connect].join(" ")}`,
-    `frame-src 'self' blob: ${turnstile}`,
-    "worker-src 'self'",
-    "manifest-src 'self'",
-    "object-src 'none'",
-    "base-uri 'self'",
-    "form-action 'self'",
-    "frame-ancestors 'none'",
-  ].join("; ");
-}
 
 const securityHeaders = [
   { key: "Content-Security-Policy", value: contentSecurityPolicy() },
