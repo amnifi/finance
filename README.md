@@ -55,9 +55,7 @@ Local values that differ from the production example:
 ```bash
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/finance
 REDIS_URL=redis://localhost:6379
-NEXT_PUBLIC_APP_URL=http://localhost:3000
 BETTER_AUTH_URL=http://localhost:3000
-NEXT_PUBLIC_BETTER_AUTH_URL=http://localhost:3000
 ```
 
 Secrets are generated the same way in both (`openssl rand`); the comments in
@@ -101,13 +99,18 @@ drizzle/                migrations
 
 ## Deployment
 
-[docker-compose.prod.yml](docker-compose.prod.yml) builds one image from this
-repository and runs the whole stack:
+[docker-compose.prod.yml](docker-compose.prod.yml) runs the whole stack from one
+published image, `ghcr.io/amnifi/finance`. The image holds no settings; your
+address and everything else come from `.env`:
 
 ```bash
 cp .env.production.example .env   # then fill it in; the comments explain each value
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml up -d
 ```
+
+Set `IMAGE_TAG` in `.env` to pin a version, or to `beta` for the next one. Add
+`--build` to build the image from this repository instead, which other
+processors than amd64 need.
 
 The app listens on `127.0.0.1:3000`; put a reverse proxy with HTTPS in front of
 it. Sign-in limits are counted per caller address, taken from the proxy's
@@ -131,22 +134,28 @@ breaking changes against what you probably remember.
 
 ## Releases
 
-Every pull request and push to `main` runs [CI](.github/workflows/ci.yml). To
-release, run the [Release](.github/workflows/release.yml) workflow on `main`
-and choose patch, minor or major. It runs the checks, pushes
-`ghcr.io/<owner>/finance-site`, tags the commit and, when deploying is on, calls
-the host's deploy webhook.
+Every pull request runs [CI](.github/workflows/ci.yml). Merging one runs the
+[Release](.github/workflows/release.yml) workflow, unless only documentation
+changed:
 
-That image has one site's addresses compiled in, so build your own as shown
-above. To release from a fork, set these in the repository settings:
+| Branch | Release | Image tags |
+| --- | --- | --- |
+| `main` | `vX.Y.Z`, production | `X.Y.Z`, `latest` |
+| `development` | `vX.Y.Z-beta.N`, a pre-release | `X.Y.Z-beta.N`, `beta` |
+
+It runs the checks, pushes `ghcr.io/<owner>/finance`, tags the commit and, when
+deploying is on, calls the host's deploy webhook. A `feat:` commit raises the
+minor version, anything else the patch. Once a version has betas, the next
+release from `main` finishes that version. For a major version, run the
+workflow by hand and choose it.
+
+The image is for linux/amd64 and holds no settings. Deploying is off unless you
+set these in the repository settings:
 
 | Name | Kind | Value |
 | --- | --- | --- |
-| `NEXT_PUBLIC_APP_URL` | variable | the site's address, required |
-| `NEXT_PUBLIC_TERMS_URL`, `NEXT_PUBLIC_PRIVACY_URL` | variables | optional policy pages |
-| `NEXT_PUBLIC_ANALYTICS_SRC`, `NEXT_PUBLIC_ANALYTICS_SITE` | variables | optional analytics script |
-| `DEPLOY` | variable | `true` to deploy after a release |
-| `DEPLOY_WEBHOOK_URL` | secret of the `production` environment | the webhook to call |
+| `DEPLOY`, `DEPLOY_BETA` | variables | `true` to deploy after a release, or after a beta |
+| `DEPLOY_WEBHOOK_URL` | secret of the `production` and `beta` environments | the webhook to call |
 
 ## Security
 

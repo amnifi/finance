@@ -288,10 +288,7 @@ async function notify(
 }
 
 function appUrl() {
-  return (process.env.NEXT_PUBLIC_APP_URL ?? process.env.APP_URL ?? "").replace(
-    /\/+$/,
-    "",
-  );
+  return (process.env.BETTER_AUTH_URL ?? "").replace(/\/+$/, "");
 }
 
 function escapeHtml(text: string) {

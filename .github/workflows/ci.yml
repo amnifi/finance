@@ -2,16 +2,14 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
-  # The Release workflow runs these checks first.
+  # The Release workflow runs these checks first, for every merge.
   workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  # The run id keeps a push to main, and a release, from cancelling another.
+  # The run id keeps a push, and a release, from cancelling another.
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 

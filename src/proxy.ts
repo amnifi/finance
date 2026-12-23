@@ -2,6 +2,8 @@ import { headers } from "next/headers";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { contentSecurityPolicy } from "@/lib/security/csp";
+import { readSiteSettings } from "@/lib/site-settings";
 
 const publicPaths = ["/login", "/signup", "/reset-password"];
 
@@ -30,7 +32,15 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/app/finance", request.url));
   }
 
-  return NextResponse.next();
+  const response = NextResponse.next();
+  const { analytics } = readSiteSettings(process.env);
+  if (analytics) {
+    response.headers.set(
+      "Content-Security-Policy",
+      contentSecurityPolicy(analytics.src),
+    );
+  }
+  return response;
 }
 
 export const config = {

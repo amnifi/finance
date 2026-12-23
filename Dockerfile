@@ -22,23 +22,9 @@ FROM base AS build
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-# NEXT_PUBLIC_* values are inlined into the bundle by `next build`, so they are
-# build arguments, not only runtime variables. Changing one needs a rebuild.
-ARG NEXT_PUBLIC_APP_URL
-ARG NEXT_PUBLIC_BETTER_AUTH_URL
-ARG NEXT_PUBLIC_APP_VERSION
-ARG NEXT_PUBLIC_TERMS_URL
-ARG NEXT_PUBLIC_PRIVACY_URL
-ARG NEXT_PUBLIC_ANALYTICS_SRC
-ARG NEXT_PUBLIC_ANALYTICS_SITE
-ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL} \
-    NEXT_PUBLIC_BETTER_AUTH_URL=${NEXT_PUBLIC_BETTER_AUTH_URL} \
-    NEXT_PUBLIC_APP_VERSION=${NEXT_PUBLIC_APP_VERSION} \
-    NEXT_PUBLIC_TERMS_URL=${NEXT_PUBLIC_TERMS_URL} \
-    NEXT_PUBLIC_PRIVACY_URL=${NEXT_PUBLIC_PRIVACY_URL} \
-    NEXT_PUBLIC_ANALYTICS_SRC=${NEXT_PUBLIC_ANALYTICS_SRC} \
-    NEXT_PUBLIC_ANALYTICS_SITE=${NEXT_PUBLIC_ANALYTICS_SITE}
-
+# No settings go in here: the image reads them when it starts, so the same one
+# works on any domain.
+#
 # .next/cache is the compiler cache, half a gigabyte of it, and node_modules
 # comes from the deps stage instead. Dropping both here keeps what the runner
 # copies below down to one small layer.
