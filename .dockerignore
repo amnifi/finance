@@ -1,0 +1,18 @@
+# Secrets. The real .env sits in the build context, so this entry
+# is what keeps it out of the image.
+.env*
+
+# Rebuilt inside the image
+node_modules
+.next
+*.tsbuildinfo
+
+# Not needed to build or run the app.
+.git
+plans
+.agents
+.codex
+.kilo
+.mcp.json
+docker-compose*.yml
+Dockerfile

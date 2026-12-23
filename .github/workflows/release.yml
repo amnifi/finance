@@ -1,0 +1,133 @@
+name: Release
+
+# Started by hand from the Actions tab, on main. Runs the checks, builds the
+# image, tags the commit vX.Y.Z with release notes, then deploys.
+#
+# The image is for this repository's own site: the NEXT_PUBLIC_* repository
+# variables below are compiled into it. Anyone else should build their own.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Build and push the image
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      image: ${{ steps.version.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Next version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          version=$(sh scripts/next-version.sh "$BUMP")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-site" >> "$GITHUB_OUTPUT"
+      - name: Require the site address
+        env:
+          APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
+        run: |
+          : "${APP_URL:?set the NEXT_PUBLIC_APP_URL repository variable}"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          build-args: |
+            NEXT_PUBLIC_APP_URL=${{ vars.NEXT_PUBLIC_APP_URL }}
+            NEXT_PUBLIC_BETTER_AUTH_URL=${{ vars.NEXT_PUBLIC_APP_URL }}
+            NEXT_PUBLIC_APP_VERSION=${{ steps.version.outputs.version }}
+            NEXT_PUBLIC_TERMS_URL=${{ vars.NEXT_PUBLIC_TERMS_URL }}
+            NEXT_PUBLIC_PRIVACY_URL=${{ vars.NEXT_PUBLIC_PRIVACY_URL }}
+            NEXT_PUBLIC_ANALYTICS_SRC=${{ vars.NEXT_PUBLIC_ANALYTICS_SRC }}
+            NEXT_PUBLIC_ANALYTICS_SITE=${{ vars.NEXT_PUBLIC_ANALYTICS_SITE }}
+
+  release:
+    name: Tag and publish the release
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Create the tag and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: >-
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY"
+          --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The tag the site runs moves only once the release exists.
+      - name: Point latest at this version
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$VERSION"
+
+  deploy:
+    name: Deploy
+    needs: release
+    # Off until the DEPLOY repository variable is "true".
+    if: vars.DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    permissions: {}
+    steps:
+      - name: Ask the host to pull the new image
+        env:
+          # A secret of the "production" environment: the URL holds a token.
+          DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+        run: |
+          : "${DEPLOY_WEBHOOK_URL:?set the DEPLOY_WEBHOOK_URL secret on the production environment}"
+          # Read from stdin so the URL is not on the command line.
+          printf 'url = "%s"\n' "$DEPLOY_WEBHOOK_URL" | curl --config - \
+            --fail --silent --show-error --output /dev/null \
+            --retry 3 --retry-delay 10 --retry-connrefused \
+            --max-time 60 --request POST

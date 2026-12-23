@@ -1,0 +1,2 @@
+ALTER TABLE "backup_configs" ADD COLUMN "archive_format" text DEFAULT 'tar.zst.enc' NOT NULL;--> statement-breakpoint
+ALTER TABLE "backups" ADD COLUMN "archive_format" text DEFAULT 'tar.zst.enc' NOT NULL;

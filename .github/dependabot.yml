@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Actions are pinned to a commit; this keeps the pins current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Skips brand-new releases, which a hijacked project would push first.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

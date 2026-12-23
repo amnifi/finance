@@ -1,0 +1,1 @@
+ALTER TABLE "agent_enrollment_tokens" ADD COLUMN "claim_key_hash" text;

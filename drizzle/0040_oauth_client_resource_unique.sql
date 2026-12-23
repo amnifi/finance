@@ -1,0 +1,1 @@
+ALTER TABLE "oauth_client_resource" ADD CONSTRAINT "oauthClientResource_clientId_resourceId_unique" UNIQUE("client_id","resource_id");

@@ -1,0 +1,2 @@
+ALTER TYPE "public"."finance_transaction_status" ADD VALUE 'awaiting_approval';--> statement-breakpoint
+ALTER TABLE "finance_transactions" ADD CONSTRAINT "finance_transactions_awaiting_family" CHECK ("finance_transactions"."status"::text <> 'awaiting_approval' or "finance_transactions"."scope" = 'family');

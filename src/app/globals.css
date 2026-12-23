@@ -1,0 +1,516 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans:
+    var(--font-figtree), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    var(--font-jetbrains), ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, "Liberation Mono", "Courier New", monospace;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-brand-1: var(--brand-1);
+  --color-brand-2: var(--brand-2);
+  --color-brand-3: var(--brand-3);
+  --color-postbox: var(--postbox);
+  --color-postbox-foreground: var(--postbox-foreground);
+  --color-stamp: var(--stamp);
+  --color-mark: var(--mark);
+  --color-mark-glyph: var(--mark-glyph);
+  --color-mark-dot: var(--mark-dot);
+  --font-brand: var(--font-bricolage), var(--font-sans);
+  --color-hero: var(--hero);
+  --color-hero-foreground: var(--hero-foreground);
+  --color-hero-muted: var(--hero-muted);
+  --color-hero-accent: var(--hero-accent);
+  --color-console: var(--console);
+  --color-console-foreground: var(--console-foreground);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.33);
+  --radius-2xl: calc(var(--radius) * 1.66);
+  --radius-3xl: calc(var(--radius) * 2);
+  --radius-4xl: calc(var(--radius) * 2.66);
+  --shadow-soft: var(--elev-1);
+  --shadow-lift: var(--elev-2);
+}
+
+:root {
+  /* Soft lavender: a neutral white workspace where violet appears as soft
+   * tints (active nav, app icon, badges) and as exactly one solid button per
+   * view (--postbox, the primary action). Default buttons stay ink. */
+  --background: #f6f7fb;
+  --foreground: #111827;
+  --card: #ffffff;
+  --card-foreground: #111827;
+  --popover: #ffffff;
+  --popover-foreground: #111827;
+  --primary: #111827;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f2f7;
+  --secondary-foreground: #111827;
+  --muted: #f3f4f8;
+  --muted-foreground: #5f6673;
+  --accent: #f1f0ff;
+  --accent-foreground: #4f46e5;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --warning: #b45309;
+  --warning-foreground: #ffffff;
+  --success: #059669;
+  --success-foreground: #ffffff;
+  --info: #4f46e5;
+  --info-foreground: #ffffff;
+  --border: #ebedf5;
+  --input: #dfe2ec;
+  --ring: #635bff;
+  --postbox: #635bff;
+  --postbox-foreground: #ffffff;
+  --stamp: #6d5dc8;
+  /* Amnifi logo: ink tile, ivory glyph, Finance's teal dot. */
+  --mark: #15122e;
+  --mark-glyph: #faf8f3;
+  --mark-dot: #2ec4a6;
+  --hero: #ffffff;
+  --hero-foreground: #111827;
+  --hero-muted: #5f6673;
+  --hero-accent: #059669;
+  --hero-glow: rgb(99 91 255 / 0.13);
+  --console: #15141f;
+  --console-foreground: #ecebf5;
+  --brand-1: #635bff;
+  --brand-2: #635bff;
+  --brand-3: #635bff;
+  --chart-1: #635bff;
+  --chart-2: #f59e0b;
+  --chart-3: #10b981;
+  --chart-4: #06b6d4;
+  --chart-5: #ec4899;
+  --radius: 0.75rem;
+  --elev-1:
+    0 1px 2px 0 rgb(16 24 40 / 0.04), 0 8px 24px -12px rgb(80 70 180 / 0.12);
+  --elev-2:
+    0 2px 6px -1px rgb(16 24 40 / 0.06), 0 20px 44px -18px rgb(80 70 180 / 0.24);
+  --sidebar: #ffffff;
+  --sidebar-foreground: #111827;
+  --sidebar-primary: #4f46e5;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f1f0ff;
+  --sidebar-accent-foreground: #4f46e5;
+  --sidebar-border: #ebedf5;
+  --sidebar-ring: #635bff;
+}
+
+.dark {
+  --background: #0c0c14;
+  --foreground: #ecebf5;
+  --card: #15141f;
+  --card-foreground: #ecebf5;
+  --popover: #1a1926;
+  --popover-foreground: #ecebf5;
+  --primary: #ecebf5;
+  --primary-foreground: #0c0c14;
+  --secondary: #1d1c2a;
+  --secondary-foreground: #ecebf5;
+  --muted: #1a1926;
+  --muted-foreground: #a09fb3;
+  --accent: #221f3d;
+  --accent-foreground: #b9b3ff;
+  --destructive: #f87171;
+  --destructive-foreground: #0c0c14;
+  --warning: #fbbf24;
+  --warning-foreground: #0c0c14;
+  --success: #34d399;
+  --success-foreground: #0c0c14;
+  --info: #a5a0ff;
+  --info-foreground: #0c0c14;
+  --border: #25233a;
+  --input: #2f2d47;
+  --ring: #8b85ff;
+  --postbox: #7a73ff;
+  --postbox-foreground: #ffffff;
+  --stamp: #b3a8f0;
+  --mark: #2a2740;
+  --mark-glyph: #faf8f3;
+  --mark-dot: #2ec4a6;
+  --hero: #15141f;
+  --hero-foreground: #ecebf5;
+  --hero-muted: #a09fb3;
+  --hero-accent: #34d399;
+  --hero-glow: rgb(122 115 255 / 0.22);
+  --console: #0f0e18;
+  --console-foreground: #ecebf5;
+  --brand-1: #8b85ff;
+  --brand-2: #8b85ff;
+  --brand-3: #8b85ff;
+  --chart-1: #8b85ff;
+  --chart-2: #fbbf24;
+  --chart-3: #34d399;
+  --chart-4: #22d3ee;
+  --chart-5: #f472b6;
+  --elev-1: 0 1px 2px 0 rgb(0 0 0 / 0.3), 0 8px 24px -12px rgb(0 0 0 / 0.5);
+  --elev-2:
+    0 2px 6px -1px rgb(0 0 0 / 0.35), 0 20px 44px -18px rgb(0 0 0 / 0.65);
+  --sidebar: #12111b;
+  --sidebar-foreground: #ecebf5;
+  --sidebar-primary: #b9b3ff;
+  --sidebar-primary-foreground: #0c0c14;
+  --sidebar-accent: #221f3d;
+  --sidebar-accent-foreground: #b9b3ff;
+  --sidebar-border: #201e33;
+  --sidebar-ring: #8b85ff;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body {
+    @apply bg-background text-foreground font-sans;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--info) 28%, transparent);
+    color: var(--foreground);
+  }
+  html {
+    accent-color: var(--primary);
+    caret-color: var(--info);
+    scrollbar-color: var(--input) transparent;
+    /* Keyboard focus and in-page anchors land below the sticky top bar. */
+    scroll-padding-top: 5rem;
+    /* No double-tap zoom delay on taps; pinch zoom still works. */
+    touch-action: manipulation;
+    /* Pressed states come from each control's own :active style. */
+    -webkit-tap-highlight-color: transparent;
+  }
+  a {
+    text-underline-offset: 0.2em;
+  }
+  h1 {
+    @apply text-xl font-semibold tracking-tight sm:text-2xl;
+  }
+  h2 {
+    @apply text-base font-semibold tracking-tight;
+  }
+  h3 {
+    @apply text-sm font-semibold tracking-tight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Without this, the indeterminate sweep above would still settle on its
+   * final keyframe (translateX(150%)) — fully off-screen — instead of
+   * showing feedback. Pin it to a static full-width bar instead. */
+  .nav-progress-indicator {
+    width: 100%;
+    transform: none;
+  }
+
+  /* The blanket `*` rule above doesn't reach these browser-native pseudo
+   * elements (React's <ViewTransition> in app/layout.tsx), so the route
+   * crossfade needs its own reduced-motion override. */
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-group(*) {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .surface,
+  [data-slot="card"] {
+    border: 1px solid CanvasText;
+  }
+  [aria-current="page"],
+  [data-active="true"],
+  [data-state="active"] {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* Logo tiles and brand marks: solid violet. */
+@utility bg-brand {
+  background-color: var(--postbox);
+}
+
+/* Logo wordmark: plain ink. */
+@utility text-brand {
+  color: var(--foreground);
+}
+
+/* A sheet on the letter ground: white, hairline edge, soft navy lift. */
+@utility surface {
+  background-color: var(--card);
+  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  box-shadow: var(--elev-1);
+}
+
+/*
+ * A grid row's fill, also worn by the cells pinned over that row. Opaque, so
+ * what slides under a pinned cell doesn't show through. The row sets
+ * `--row-tint` for its state and `--row-hover` under the pointer; its pinned
+ * cells inherit both.
+ */
+@utility row-fill {
+  background-color: color-mix(
+    in oklab,
+    var(--row-tint, var(--card)),
+    var(--foreground) var(--row-hover, 0%)
+  );
+}
+
+/* A pinned cell with columns hidden under its left edge. */
+@utility pin-edge {
+  box-shadow:
+    -1px 0 0 var(--border),
+    -10px 0 14px -10px rgb(16 24 40 / 0.2);
+
+  .dark & {
+    box-shadow:
+      -1px 0 0 var(--border),
+      -10px 0 14px -10px rgb(0 0 0 / 0.7);
+  }
+}
+
+/* Pads content above the fixed mobile bottom nav and the iOS home bar. */
+@utility pb-safe-nav {
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+}
+
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Indeterminate sweep for NavProgressBar; frozen to a static bar by the
+ * prefers-reduced-motion rule above. */
+@keyframes nav-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(150%);
+  }
+  100% {
+    transform: translateX(150%);
+  }
+}
+
+.nav-progress-indicator {
+  animation: nav-progress-indeterminate 1.1s ease-in-out infinite;
+}
+
+/*
+ * Motiq components (src/components/motiq) read their own `--color-*` names.
+ * Inside `.motiq` those names point at this app's tokens, so the components
+ * take the brand colours and follow light and dark mode with the rest of
+ * the app. Scoped rather than on :root: names like --color-muted mean a
+ * text colour to Motiq and a background here.
+ */
+.motiq {
+  --color-accent: var(--primary);
+  --color-accent-fg: var(--primary-foreground);
+  --color-accent-foreground: var(--primary-foreground);
+  --color-accent-hover: color-mix(in oklab, var(--primary) 85%, black);
+  --color-accent-text: var(--accent-foreground);
+  --color-secondary-accent: var(--chart-2);
+  --color-signature: var(--chart-5);
+  --color-bg: var(--background);
+  --color-bg-elevated: var(--muted);
+  --color-bg-secondary: var(--muted);
+  --color-surface: var(--card);
+  --color-surface-2: var(--muted);
+  --color-border: var(--border);
+  --color-border-strong: var(--input);
+  --color-fg: var(--foreground);
+  --color-fg-secondary: var(--secondary-foreground);
+  --color-muted: var(--muted-foreground);
+  --color-neutral: var(--muted-foreground);
+  --color-neutral-foreground: var(--background);
+  --color-focus: var(--ring);
+  --color-error: var(--destructive);
+  --color-error-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-code-bg: var(--muted);
+  --color-code-fg: var(--foreground);
+  --shadow-md: 0 1px 2px 0 rgb(15 23 42 / 0.05);
+}
+
+/* The assistant's message box (Tiptap). Tailwind's reset strips list
+ * markers and spacing, so the few blocks it allows are styled here. */
+.assistant-prose p {
+  margin: 0;
+}
+.assistant-prose p + p,
+.assistant-prose p + ul,
+.assistant-prose p + ol,
+.assistant-prose ul + p,
+.assistant-prose ol + p {
+  margin-top: 0.375rem;
+}
+.assistant-prose ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+.assistant-prose ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+.assistant-prose code {
+  border-radius: 0.25rem;
+  background: var(--muted);
+  padding: 0.05rem 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+.assistant-prose pre {
+  margin: 0.375rem 0;
+  overflow-x: auto;
+  border-radius: 0.5rem;
+  background: var(--muted);
+  padding: 0.5rem 0.75rem;
+}
+.assistant-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+.assistant-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.assistant-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--muted-foreground);
+}
+
+/* A reply that just arrived blurs in word by word, Motiq's BlurText done
+ * in CSS (see src/lib/markdown-reveal.ts for the --w each word carries).
+ * The stagger is capped so a long reply is fully shown within ~2s.
+ * Reopened chats don't get the classes; reduced motion skips it. */
+@keyframes reveal-word {
+  from {
+    opacity: 0;
+    transform: translateY(-0.4em);
+    filter: blur(6px);
+  }
+}
+@keyframes reveal-block {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reveal-word {
+    display: inline-block;
+    animation: reveal-word 0.45s cubic-bezier(0.2, 0, 0, 1) both;
+    animation-delay: min(calc(var(--w, 0) * 22ms), 1.6s);
+  }
+  .reveal-block {
+    animation: reveal-block 0.45s cubic-bezier(0.2, 0, 0, 1) both;
+    animation-delay: min(calc(var(--w, 0) * 22ms), 1.6s);
+  }
+}
+
+/* A bar that grows from its start edge on first paint, CSS-only so it runs
+ * before hydration. --d delays it; reduced motion shows it settled. */
+@keyframes grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .grow-x {
+    animation: grow-x 0.6s cubic-bezier(0.2, 0, 0, 1) both;
+    animation-delay: var(--d, 0s);
+  }
+}
+
+/* The column counterpart of grow-x: rises from its bottom edge. */
+@keyframes grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .grow-y {
+    animation: grow-y 0.6s cubic-bezier(0.2, 0, 0, 1) both;
+    animation-delay: var(--d, 0s);
+  }
+}
+
+/* The headline figure's card: a white sheet with a faint lavender glow in
+ * its top corner. Unlayered so it adds to Tailwind's bg-hero colour. */
+.bg-hero {
+  background-image:
+    radial-gradient(36rem 14rem at 85% -10%, var(--hero-glow), transparent 70%),
+    linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--hero-glow) 45%, transparent),
+      transparent 60%
+    );
+  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  box-shadow: var(--elev-1);
+}

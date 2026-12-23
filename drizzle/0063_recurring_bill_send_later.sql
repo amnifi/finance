@@ -1,0 +1,2 @@
+ALTER TABLE "finance_recurring_bills" ADD COLUMN "send_later" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "finance_recurring_bills" ADD CONSTRAINT "finance_recurring_bills_send_later_transfer" CHECK (not "finance_recurring_bills"."send_later" or "finance_recurring_bills"."type" = 'transfer');

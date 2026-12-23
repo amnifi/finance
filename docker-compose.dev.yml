@@ -1,0 +1,106 @@
+services:
+  pgvector:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: finance
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgvector_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:v1.30.0
+    restart: unless-stopped
+    # Both flags are required by BullMQ on Dragonfly: emulated cluster mode plus
+    # per-hashtag locking gives each {queue} its own thread and keeps BullMQ's
+    # multi-key Lua scripts atomic.
+    command:
+      - "--cluster_mode=emulated"
+      - "--lock_on_hashtags"
+      # Dragonfly needs 256MiB per I/O thread and defaults to one thread per
+      # host core, so an unpinned count refuses to start under a small cap.
+      - "--proactor_threads=2"
+      - "--maxmemory=512mb"
+      - "--dbfilename=dump"
+    ulimits:
+      memlock: -1
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - dragonfly_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 6379 ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Control-plane worker: lease sweeper, metric retention, and the schedule
+  # tick. Runs the repo's own sources, mounted read-only, with the host's
+  # node_modules, so `pnpm install` on the host is the only setup. tsx watch
+  # restarts it when a file changes.
+  worker:
+    image: node:24-slim
+    restart: unless-stopped
+    init: true
+    working_dir: /app
+    command:
+      - node
+      - node_modules/tsx/dist/cli.mjs
+      - watch
+      - --clear-screen=false
+      - --env-file=.env
+      - worker/index.ts
+    environment:
+      # .env points at localhost for the host's `next dev`. Inside the compose
+      # network the services are reached by name, and real environment
+      # variables take precedence over --env-file, so these win.
+      DATABASE_URL: postgres://postgres:postgres@pgvector:5432/finance
+      REDIS_URL: redis://dragonfly:6379
+    volumes:
+      - .:/app:ro
+    depends_on:
+      pgvector:
+        condition: service_healthy
+      dragonfly:
+        condition: service_healthy
+    stop_grace_period: 15s
+
+  # Cloudflare Tunnel that puts the dev stack on a public hostname, for
+  # OAuth callbacks, Gmail push and testing on a phone. Opt-in through the
+  # `tunnel` profile, because without a token cloudflared restarts forever and
+  # `up --wait` fails. Set COMPOSE_PROFILES=tunnel in .env beside the token and
+  # `pnpm dev:all` / `db:up` start it and `db:down` stops it.
+  #
+  # The tunnel is remotely managed: create it in Cloudflare Zero Trust, put
+  # its token in .env as CLOUDFLARE_TUNNEL_TOKEN, and add a public hostname
+  # route:
+  #
+  #   <host>     ->  http://localhost:3000   (host's `pnpm dev`)
+  #
+  # Then point NEXT_PUBLIC_APP_URL, BETTER_AUTH_URL and
+  # NEXT_PUBLIC_BETTER_AUTH_URL at https://<host>, and set
+  # DEV_TUNNEL_HOST=<host> so `next dev` accepts the origin.
+  cloudflared:
+    image: cloudflare/cloudflared:2025.9.1
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # Compose reads .env for interpolation; only the token enters the
+      # container.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    # `next dev` runs on the host, not in this network. Host networking makes
+    # localhost in the dashboard routes mean this machine.
+    network_mode: host
+
+volumes:
+  pgvector_data:
+  dragonfly_data:

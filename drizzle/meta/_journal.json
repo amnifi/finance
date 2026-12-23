@@ -1,0 +1,461 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1789224010794,
+      "tag": "0000_broad_multiple_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1789224325479,
+      "tag": "0001_dear_mysterio",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1789235083837,
+      "tag": "0002_mean_wild_pack",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1789236487595,
+      "tag": "0003_whole_carlie_cooper",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1789241387490,
+      "tag": "0004_nappy_xorn",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1789306369082,
+      "tag": "0005_whole_captain_universe",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1789403688380,
+      "tag": "0006_zippy_red_skull",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1789491846403,
+      "tag": "0007_late_sentry",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1789498597399,
+      "tag": "0008_schedules",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1789539914763,
+      "tag": "0009_agent_token_rotation",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1789540858139,
+      "tag": "0010_organization_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1789542395772,
+      "tag": "0011_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1789839149264,
+      "tag": "0012_archive_format",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1789900296444,
+      "tag": "0013_schedule_one_shot",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1789911677417,
+      "tag": "0014_rename_destinations_to_connectors",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1789911710799,
+      "tag": "0015_global_connectors",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1789927660648,
+      "tag": "0016_google_services",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1790187896766,
+      "tag": "0017_finance",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1790273202592,
+      "tag": "0018_finance_categories",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1790932493955,
+      "tag": "0019_finance_transactions",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1790933254580,
+      "tag": "0020_finance_bill_settlement",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1790933844596,
+      "tag": "0021_finance_attachments",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1790937682001,
+      "tag": "0022_finance_settlements",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1790965018869,
+      "tag": "0023_finance_settlement_budget_forecast",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1790966625317,
+      "tag": "0024_finance_cycles_budgets_insights",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1790967649785,
+      "tag": "0025_finance_cycle_times",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1790998042352,
+      "tag": "0026_finance_deposit_loan_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1790998377761,
+      "tag": "0027_finance_deposit_maturity",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1791000150454,
+      "tag": "0028_finance_deposit_interest_loan_amount",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1791001263751,
+      "tag": "0029_finance_deposit_start_date",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1791107539061,
+      "tag": "0030_finance_settlement_item_options",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1791110241161,
+      "tag": "0031_finance_settlement_item_pay_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1791258195263,
+      "tag": "0032_finance_mailboxes",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1791260000284,
+      "tag": "0033_finance_mail_queries",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1791260813209,
+      "tag": "0034_finance_email_import_origin",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1791264148789,
+      "tag": "0035_finance_email_import_header_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1791269207666,
+      "tag": "0036_finance_review_dismissals",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1791307262912,
+      "tag": "0037_finance_transaction_currency",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1791307901246,
+      "tag": "0038_finance_settlement_item_currency",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1791483240218,
+      "tag": "0039_mcp_oauth_provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1791484384982,
+      "tag": "0040_oauth_client_resource_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1791558544015,
+      "tag": "0041_finance_embeddings",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1791561396297,
+      "tag": "0042_finance_assistant_chats",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1791564095964,
+      "tag": "0043_finance_assistant_chat_model",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1791564649661,
+      "tag": "0044_finance_assistant_chat_running",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1791574412298,
+      "tag": "0045_finance_mail_automation",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1791614948587,
+      "tag": "0046_finance_mail_sync_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1791705459298,
+      "tag": "0047_finance_card_bill_marked_paid",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1792212489589,
+      "tag": "0048_finance_uncategorised_dismissed",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1793345243164,
+      "tag": "0049_finance_settlement_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1795959489435,
+      "tag": "0050_app_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1795960266917,
+      "tag": "0051_families",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1795961220586,
+      "tag": "0052_finance_family_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1795962518599,
+      "tag": "0053_finance_awaiting_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1795965313391,
+      "tag": "0054_user_capability",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1795966036553,
+      "tag": "0055_family_onboarding",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1795966854178,
+      "tag": "0056_family_feature_switches",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1795972096445,
+      "tag": "0057_finance_balance_check",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797017183217,
+      "tag": "0058_settlement_item_matched",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797053149325,
+      "tag": "0059_settlement_item_repeats",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797053675160,
+      "tag": "0060_settlement_send_later",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797056699058,
+      "tag": "0061_notification_queue_and_summary",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797172813679,
+      "tag": "0062_transaction_merged_into",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797173296268,
+      "tag": "0063_recurring_bill_send_later",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797589647448,
+      "tag": "0064_remove_system_manager",
+      "breakpoints": true
+    }
+  ]
+}

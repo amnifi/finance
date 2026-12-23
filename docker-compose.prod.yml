@@ -1,0 +1,161 @@
+# Production stack. Copy .env.production.example to .env, fill it in, then:
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# The app listens on 127.0.0.1:3000 (WEB_PORT) and the database console on
+# 127.0.0.1:4983 (DB_CONSOLE_PORT). Put a reverse proxy with HTTPS in front of
+# the app; reach the console through an SSH tunnel, or not at all.
+
+# The app and the worker connect as finance_app, which can read and write rows
+# and nothing more (scripts/create-app-role.sql). Only migrations use the
+# superuser. .env holds every secret of the stack and each app container loads
+# it, so the ones these two have no use for are blanked here.
+x-env: &env
+  DATABASE_URL: postgres://finance_app:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}@finance-postgres:5432/finance
+  REDIS_URL: redis://:${DRAGONFLY_PASSWORD:?set DRAGONFLY_PASSWORD}@finance-dragonfly:6379
+  POSTGRES_PASSWORD: ""
+  DRIZZLE_GATEWAY_MASTERPASS: ""
+
+# One image, built from this repository, for every app service below. The
+# NEXT_PUBLIC_* values are compiled in: changing one needs a rebuild.
+x-app: &app
+  image: finance:local
+  build:
+    context: .
+    args:
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-}
+      NEXT_PUBLIC_BETTER_AUTH_URL: ${NEXT_PUBLIC_BETTER_AUTH_URL:-}
+      NEXT_PUBLIC_TERMS_URL: ${NEXT_PUBLIC_TERMS_URL:-}
+      NEXT_PUBLIC_PRIVACY_URL: ${NEXT_PUBLIC_PRIVACY_URL:-}
+      NEXT_PUBLIC_ANALYTICS_SRC: ${NEXT_PUBLIC_ANALYTICS_SRC:-}
+      NEXT_PUBLIC_ANALYTICS_SITE: ${NEXT_PUBLIC_ANALYTICS_SITE:-}
+  env_file: .env
+  restart: unless-stopped
+  init: true
+
+services:
+  finance-postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: finance
+    ports:
+      # Loopback only. Reach it from a workstation through an SSH tunnel:
+      #   ssh -N -L 9876:127.0.0.1:9876 <host>
+      # then connect to 127.0.0.1:9876. Never publish this on 0.0.0.0.
+      - "127.0.0.1:9876:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d finance"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  finance-dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:v1.30.0
+    restart: unless-stopped
+    # BullMQ on Dragonfly needs emulated cluster mode and per-hashtag locking.
+    # Threads are pinned: Dragonfly wants 256MiB per thread.
+    command:
+      - "--cluster_mode=emulated"
+      - "--lock_on_hashtags"
+      - "--proactor_threads=2"
+      - "--maxmemory=512mb"
+      - "--dbfilename=dump"
+    environment:
+      # Not DFLY_PASSWORD: Dragonfly 1.30 documents it but crashes on it.
+      DFLY_requirepass: ${DRAGONFLY_PASSWORD:?set DRAGONFLY_PASSWORD}
+      # For the health check's redis-cli.
+      REDISCLI_AUTH: ${DRAGONFLY_PASSWORD}
+    ulimits:
+      memlock: -1
+    volumes:
+      - dragonfly_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 6379 ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Applies drizzle/ migrations on every deploy, then exits.
+  finance-migrate:
+    <<: *app
+    restart: "no"
+    command: ["./node_modules/.bin/drizzle-kit", "migrate"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@finance-postgres:5432/finance
+    depends_on:
+      finance-postgres:
+        condition: service_healthy
+
+  # Creates finance_app, or gives an existing one the password now in .env and
+  # access to any new table, then exits.
+  finance-app-role:
+    image: pgvector/pgvector:pg18
+    restart: "no"
+    environment:
+      PGHOST: finance-postgres
+      PGDATABASE: finance
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+    entrypoint: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/create-app-role.sql"]
+    volumes:
+      - ./scripts/create-app-role.sql:/create-app-role.sql:ro
+    depends_on:
+      finance-migrate:
+        condition: service_completed_successfully
+
+  finance-web:
+    <<: *app
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    command: ["./node_modules/.bin/next", "start"]
+    environment: *env
+    depends_on:
+      finance-app-role:
+        condition: service_completed_successfully
+      finance-dragonfly:
+        condition: service_healthy
+
+  # Mail syncs, notifications, embeddings and retention on BullMQ schedules.
+  finance-worker:
+    <<: *app
+    command: ["./node_modules/.bin/tsx", "worker/index.ts"]
+    environment: *env
+    depends_on:
+      finance-app-role:
+        condition: service_completed_successfully
+      finance-dragonfly:
+        condition: service_healthy
+    stop_grace_period: 15s
+
+  # Drizzle Gateway: a browser database console, with the database added as a
+  # connection at startup (DATABASE_URL_{name}). Its own MASTERPASS is the
+  # login.
+  # Pinned by digest: a database console holding superuser credentials must not pull whatever upstream pushes. Bump deliberately.
+  finance-drizzle-gateway:
+    image: ghcr.io/drizzle-team/gateway:latest@sha256:3f09490584ad97cb5fa6d2a7335b405b8ac96e3b17a427830930f4ff70fe3993
+    ports:
+      - "127.0.0.1:${DB_CONSOLE_PORT:-4983}:4983"
+    pull_policy: missing
+    restart: unless-stopped
+    environment:
+      PORT: "4983"
+      STORE_PATH: /app
+      MASTERPASS: ${DRIZZLE_GATEWAY_MASTERPASS:?set DRIZZLE_GATEWAY_MASTERPASS}
+      DATABASE_URL_finance: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@finance-postgres:5432/finance
+    volumes:
+      # Required: the gateway keeps its sessions and settings here.
+      - drizzle_gateway_data:/app
+    depends_on:
+      finance-postgres:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  dragonfly_data:
+  drizzle_gateway_data:

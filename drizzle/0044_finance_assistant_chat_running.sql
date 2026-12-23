@@ -1,0 +1,1 @@
+ALTER TABLE "finance_assistant_chats" ADD COLUMN "running_until" timestamp with time zone;

@@ -1,0 +1,676 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { describe, expect, it, vi } from "vitest";
+import { actAs } from "@/lib/actions";
+import { db } from "@/lib/db";
+import { appAccess, userCapability } from "@/lib/db/schema/access";
+import { auditLogs } from "@/lib/db/schema/audit";
+import { member, organization, user } from "@/lib/db/schema/auth";
+import {
+  financeAccountShare,
+  financeAccounts,
+  financeTransactions,
+} from "@/lib/db/schema/finance";
+import { READ_TOOL_NAMES } from "@/lib/finance/assistant-pending";
+import { newFinanceAccountId, newFinanceTransactionId } from "@/lib/ids";
+import {
+  ADMIN_READ,
+  ADMIN_WRITE,
+  FAMILY_READ,
+  FAMILY_WRITE,
+  FINANCE_READ,
+  FINANCE_WRITE,
+} from "@/lib/oauth-scopes";
+import {
+  assistantToolSpecs,
+  describeAssistantCall,
+  runAssistantTool,
+} from "./assistant";
+import { familyToolsFor, registerFamilyTools, scopesFor } from "./mcp";
+import { FAMILY_TOOLS } from "./tools";
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
+type Person = typeof user.$inferSelect;
+
+async function seedUser(role: "admin" | "user" = "user"): Promise<Person> {
+  const id = randomUUID();
+  const [row] = await db
+    .insert(user)
+    .values({
+      id,
+      name: `Person ${id.slice(0, 4)}`,
+      email: `${id}@example.com`,
+      emailVerified: true,
+      role,
+    })
+    .returning();
+  return row;
+}
+
+/** Finance, as a granted app rather than a site-admin role. */
+async function withFinance(person: Person) {
+  await db
+    .insert(appAccess)
+    .values({ userId: person.id, app: "finance", grantedBy: person.id });
+  return person;
+}
+
+async function withFamilyCreation(person: Person) {
+  await db.insert(userCapability).values({
+    userId: person.id,
+    capability: "family.create",
+    grantedBy: person.id,
+  });
+  return person;
+}
+
+async function seedFamily() {
+  const owner = await withFinance(await seedUser());
+  const sam = await withFinance(await seedUser());
+  const viewer = await withFinance(await seedUser());
+  const [family] = await db
+    .insert(organization)
+    .values({
+      id: randomUUID(),
+      name: "The Smiths",
+      slug: `family-${randomUUID()}`,
+    })
+    .returning();
+  for (const [person, role] of [
+    [owner, "owner"],
+    [sam, "member"],
+    [viewer, "member"],
+  ] as const) {
+    await db.insert(member).values({
+      id: randomUUID(),
+      organizationId: family.id,
+      userId: person.id,
+      role,
+    });
+  }
+  const accountId = newFinanceAccountId();
+  await db.insert(financeAccounts).values({
+    id: accountId,
+    userId: owner.id,
+    type: "savings",
+    name: "Main",
+    balance: 1_000_000,
+  });
+  await db.insert(financeAccountShare).values({
+    familyId: family.id,
+    accountId,
+    granteeId: sam.id,
+    level: "use",
+    showBalance: false,
+  });
+  return { owner, sam, viewer, familyId: family.id, accountId };
+}
+
+const call = (who: Person, name: string, input: Record<string, unknown> = {}) =>
+  actAs(who, () =>
+    runAssistantTool(name, input, {
+      ownerId: who.id,
+      siteAdmin: who.role === "admin",
+    }),
+  );
+
+const parsed = (r: { content: string }) => JSON.parse(r.content);
+
+async function auditFor(action: string, actorId: string) {
+  return (await db.select().from(auditLogs)).filter(
+    (row) => row.action === action && row.actorId === actorId,
+  );
+}
+
+describe("family tool definitions", () => {
+  it("has unique provider-safe names and plain JSON Schema inputs", () => {
+    const names = FAMILY_TOOLS.map((t) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) expect(name).toMatch(/^[a-z_]{1,64}$/);
+    for (const spec of assistantToolSpecs({ ownerId: "x", siteAdmin: true })) {
+      expect(spec.parameters.type).toBe("object");
+    }
+  });
+
+  it("marks the destructive writes and nothing that only reads", () => {
+    const destructive = FAMILY_TOOLS.filter((t) => t.destructive)
+      .map((t) => t.name)
+      .sort();
+    expect(destructive).toEqual(
+      [
+        "transfer_family_ownership",
+        "remove_family_member",
+        "leave_family",
+        "delete_family",
+        "withdraw_family_spend",
+        "reject_family_spend",
+        "admin_remove_family_member",
+        "admin_transfer_family_ownership",
+        "admin_delete_family",
+      ].sort(),
+    );
+    for (const t of FAMILY_TOOLS.filter((t) => !t.write)) {
+      expect(t.destructive).toBeFalsy();
+      expect(READ_TOOL_NAMES).toContain(t.name);
+    }
+    for (const t of FAMILY_TOOLS.filter((t) => t.write)) {
+      expect(READ_TOOL_NAMES).not.toContain(t.name);
+    }
+  });
+
+  it("flags admin tools and the Finance-backed ones", () => {
+    for (const t of FAMILY_TOOLS) {
+      expect(t.admin).toBe(t.name.startsWith("admin_"));
+    }
+    const finance = FAMILY_TOOLS.filter((t) => t.finance).map((t) => t.name);
+    expect(finance).toContain("list_family_transactions");
+    expect(finance).toContain("submit_family_spend");
+    expect(finance).not.toContain("get_family");
+    expect(finance).not.toContain("create_family");
+  });
+
+  it("asks for read scopes on reads and read plus write on writes", () => {
+    for (const t of FAMILY_TOOLS) {
+      const [read, write] = t.admin
+        ? [ADMIN_READ, ADMIN_WRITE]
+        : [FAMILY_READ, FAMILY_WRITE];
+      const own = t.write ? [read, write] : [read];
+      const finance = t.finance
+        ? t.write
+          ? [FINANCE_READ, FINANCE_WRITE]
+          : [FINANCE_READ]
+        : [];
+      expect(scopesFor(t)).toEqual([...own, ...finance]);
+    }
+  });
+
+  it("also demands the Finance scopes of every tool that touches Finance data", () => {
+    const spend = FAMILY_TOOLS.find((t) => t.name === "approve_family_spend");
+    const book = FAMILY_TOOLS.find(
+      (t) => t.name === "list_family_transactions",
+    );
+    const plain = FAMILY_TOOLS.find((t) => t.name === "get_family");
+    expect(scopesFor(spend as never)).toEqual([
+      FAMILY_READ,
+      FAMILY_WRITE,
+      FINANCE_READ,
+      FINANCE_WRITE,
+    ]);
+    expect(scopesFor(book as never)).toEqual([FAMILY_READ, FINANCE_READ]);
+    expect(scopesFor(plain as never)).toEqual([FAMILY_READ]);
+  });
+
+  it("describes rename_family the way the service allows it", () => {
+    const rename = FAMILY_TOOLS.find((t) => t.name === "rename_family");
+    expect(rename?.description).toContain("Owner or admin");
+  });
+});
+
+describe("MCP registration", () => {
+  type Registered = {
+    name: string;
+    config: { annotations: Record<string, unknown> };
+  };
+  function fakeServer() {
+    const tools: Registered[] = [];
+    const server = {
+      registerTool: (name: string, config: Registered["config"]) => {
+        tools.push({ name, config });
+      },
+    };
+    return { server: server as never, tools };
+  }
+
+  it("lists admin tools only for a site admin, with honest annotations", async () => {
+    const plain = await seedUser();
+    const admin = await seedUser("admin");
+
+    const forPlain = fakeServer();
+    registerFamilyTools(forPlain.server, plain);
+    expect(forPlain.tools.some((t) => t.name.startsWith("admin_"))).toBe(false);
+    expect(forPlain.tools.length).toBe(
+      FAMILY_TOOLS.filter((t) => !t.admin).length,
+    );
+
+    const forAdmin = fakeServer();
+    registerFamilyTools(forAdmin.server, admin);
+    expect(forAdmin.tools.length).toBe(FAMILY_TOOLS.length);
+    expect(familyToolsFor(plain)).toHaveLength(forPlain.tools.length);
+
+    for (const { name, config } of forAdmin.tools) {
+      const def = FAMILY_TOOLS.find((t) => t.name === name);
+      expect(config.annotations.readOnlyHint).toBe(!def?.write);
+      if (def?.write) {
+        expect(config.annotations.destructiveHint).toBe(!!def.destructive);
+      }
+    }
+  });
+});
+
+describe("family tools", () => {
+  it("reads the caller's family with ids and their own role", async () => {
+    const { owner, sam, familyId } = await seedFamily();
+    const out = parsed(await call(sam, "get_family"));
+    expect(out).toMatchObject({
+      familyId,
+      name: "The Smiths",
+      myRole: "member",
+    });
+    expect(out.members.map((m: { userId: string }) => m.userId)).toEqual(
+      expect.arrayContaining([owner.id, sam.id]),
+    );
+    const loner = await seedUser();
+    expect(parsed(await call(loner, "get_family")).family).toBeNull();
+  });
+
+  it("writes through the action and attributes the audit entry to the caller", async () => {
+    const { owner, sam } = await seedFamily();
+    const result = await call(owner, "change_family_member_role", {
+      memberId: sam.id,
+      role: "admin",
+    });
+    expect(result.error).toBe(false);
+    const [row] = await db
+      .select({ role: member.role })
+      .from(member)
+      .where(eq(member.userId, sam.id));
+    expect(row.role).toBe("admin");
+    expect(await auditFor("family.member.role_changed", owner.id)).toHaveLength(
+      1,
+    );
+  });
+
+  it("refuses a member calling an owner-only tool and audits the denial", async () => {
+    const { owner, sam } = await seedFamily();
+    const result = await call(sam, "change_family_member_role", {
+      memberId: owner.id,
+      role: "member",
+    });
+    expect(result.error).toBe(true);
+    expect(await auditFor("family.access.denied", sam.id)).not.toHaveLength(0);
+    const [row] = await db
+      .select({ role: member.role })
+      .from(member)
+      .where(eq(member.userId, owner.id));
+    expect(row.role).toBe("owner");
+  });
+
+  it("keeps admin tools from everyone but site admins", async () => {
+    const { sam } = await seedFamily();
+    const admin = await seedUser("admin");
+
+    expect(
+      assistantToolSpecs({ ownerId: sam.id }).some((s) =>
+        s.name.startsWith("admin_"),
+      ),
+    ).toBe(false);
+    expect(
+      assistantToolSpecs({ ownerId: admin.id, siteAdmin: true }).some(
+        (s) => s.name === "admin_list_families",
+      ),
+    ).toBe(true);
+
+    // Even if a client claims to be an admin, the tool checks the role.
+    const forged = await actAs(sam, () =>
+      runAssistantTool(
+        "admin_list_families",
+        {},
+        { ownerId: sam.id, siteAdmin: true },
+      ),
+    );
+    expect(forged.error).toBe(true);
+    expect(await auditFor("admin.access.denied", sam.id)).toHaveLength(1);
+
+    const hidden = await call(sam, "admin_set_user_apps", {
+      userId: sam.id,
+      apps: ["finance"],
+    });
+    expect(hidden.error).toBe(true);
+
+    const listed = parsed(await call(admin, "admin_list_families"));
+    expect(Array.isArray(listed)).toBe(true);
+  });
+
+  it("sets a person's apps the way the admin page does", async () => {
+    const admin = await seedUser("admin");
+    const target = await seedUser();
+    const out = await call(admin, "admin_set_user_apps", {
+      userId: target.id,
+      apps: ["finance"],
+    });
+    expect(out.error).toBe(false);
+    const rows = await db
+      .select({ app: appAccess.app })
+      .from(appAccess)
+      .where(eq(appAccess.userId, target.id));
+    expect(rows.map((r) => r.app)).toEqual(["finance"]);
+    expect(await auditFor("admin.user.apps_changed", admin.id)).toHaveLength(1);
+
+    const read = parsed(
+      await call(admin, "admin_list_user_apps", { search: target.email }),
+    );
+    expect(read).toEqual([
+      expect.objectContaining({ userId: target.id, apps: ["finance"] }),
+    ]);
+
+    const bad = await call(admin, "admin_set_user_apps", {
+      userId: target.id,
+      apps: ["nope"],
+    });
+    expect(bad.error).toBe(true);
+  });
+
+  it("refuses Family data tools to someone without the Finance app", async () => {
+    const { familyId } = await seedFamily();
+    const noFinance = await seedUser();
+    await db.insert(member).values({
+      id: randomUUID(),
+      organizationId: familyId,
+      userId: noFinance.id,
+      role: "member",
+    });
+    for (const name of [
+      "list_family_transactions",
+      "list_shared_accounts",
+      "list_pending_family_spends",
+    ]) {
+      const out = await call(noFinance, name);
+      expect(out.error, name).toBe(true);
+    }
+    expect(await auditFor("app.access.denied", noFinance.id)).not.toHaveLength(
+      0,
+    );
+    // Membership alone needs no Finance.
+    expect((await call(noFinance, "get_family")).error).toBe(false);
+  });
+
+  it("submits, edits only the fields passed, and approves a spend", async () => {
+    const { owner, sam, accountId } = await seedFamily();
+
+    const spendable = parsed(await call(sam, "list_spendable_accounts"));
+    expect(spendable).toEqual([
+      expect.objectContaining({
+        id: accountId,
+        owner: { id: owner.id, name: owner.name },
+      }),
+    ]);
+
+    const submitted = await call(sam, "submit_family_spend", {
+      accountId,
+      amount: 250.5,
+      date: "2026-11-20",
+      description: "Milk",
+    });
+    expect(submitted.error).toBe(false);
+    expect(await auditFor("family.spend.submitted", sam.id)).toHaveLength(1);
+
+    const mine = parsed(await call(sam, "list_pending_family_spends")).mine;
+    expect(mine).toEqual([
+      expect.objectContaining({
+        amount: 250.5,
+        description: "Milk",
+        date: "2026-11-20",
+      }),
+    ]);
+    const spendId = mine[0].id;
+
+    // Only the amount changes; description and date stay.
+    const edited = await call(sam, "edit_family_spend", {
+      id: spendId,
+      amount: 300,
+    });
+    expect(edited.error).toBe(false);
+    const after = parsed(await call(sam, "list_pending_family_spends")).mine[0];
+    expect(after).toMatchObject({
+      amount: 300,
+      description: "Milk",
+      date: "2026-11-20",
+    });
+
+    // Not the owner's to approve from the submitter's side.
+    expect(
+      (await call(sam, "approve_family_spend", { id: spendId, version: "x" }))
+        .error,
+    ).toBe(true);
+    const waiting = parsed(await call(owner, "list_pending_family_spends"));
+    expect(waiting.awaitingMyApproval).toHaveLength(1);
+    const { version } = waiting.awaitingMyApproval[0];
+    expect(version).toEqual(expect.any(String));
+
+    // The card names the account and the spend instead of showing ids.
+    const card = await actAs(owner, () =>
+      describeAssistantCall(
+        "approve_family_spend",
+        { id: spendId, version },
+        owner.id,
+      ),
+    );
+    expect(card.details[0].value).toContain("Milk");
+    // The fingerprint is for the tool, not for the person reading the card.
+    expect(card.details.map((d) => d.label)).not.toContain("Version");
+
+    // A version from before an edit never approves.
+    expect(
+      (await call(owner, "approve_family_spend", { id: spendId, version: "0" }))
+        .error,
+    ).toBe(true);
+
+    expect(
+      (await call(owner, "approve_family_spend", { id: spendId, version }))
+        .error,
+    ).toBe(false);
+    const [row] = await db
+      .select({ status: financeTransactions.status })
+      .from(financeTransactions)
+      .where(eq(financeTransactions.id, spendId));
+    expect(row.status).toBe("confirmed");
+    expect(await auditFor("family.spend.approved", owner.id)).toHaveLength(1);
+
+    const book = parsed(await call(owner, "list_family_transactions"));
+    expect(book.items).toEqual([
+      expect.objectContaining({ amount: 300, description: "Milk" }),
+    ]);
+    const totals = parsed(
+      await call(owner, "family_spending", { month: "2026-11" }),
+    );
+    expect(totals.total).toBe(300);
+  });
+
+  it("makes the owner choose when a spend is already recorded, and links on request", async () => {
+    const { owner, sam, accountId, familyId } = await seedFamily();
+    await call(sam, "submit_family_spend", {
+      accountId,
+      amount: 250.5,
+      date: "2026-11-20",
+      description: "Milk",
+    });
+    const existingId = newFinanceTransactionId();
+    await db.insert(financeTransactions).values({
+      id: existingId,
+      userId: owner.id,
+      accountId,
+      type: "transaction",
+      direction: "debit",
+      amount: 25_050,
+      occurredAt: new Date("2026-11-21T06:00:00Z"),
+      description: "MILK STORE",
+      status: "confirmed",
+      source: "gmail",
+    });
+
+    const [spend] = parsed(
+      await call(owner, "list_pending_family_spends"),
+    ).awaitingMyApproval;
+    expect(spend.possibleDuplicates).toEqual([
+      expect.objectContaining({ id: existingId, status: "confirmed" }),
+    ]);
+    const base = { id: spend.id, version: spend.version };
+
+    const refused = await call(owner, "approve_family_spend", base);
+    expect(refused.error).toBe(true);
+    expect(refused.content).toMatch(/already recorded/);
+    expect(
+      (
+        await call(owner, "approve_family_spend", {
+          ...base,
+          duplicateChoice: "link_existing",
+        })
+      ).error,
+    ).toBe(true);
+
+    const linked = await call(owner, "approve_family_spend", {
+      ...base,
+      duplicateChoice: "link_existing",
+      existingId,
+    });
+    expect(linked.error).toBe(false);
+    const [row] = await db
+      .select()
+      .from(financeTransactions)
+      .where(eq(financeTransactions.id, existingId));
+    expect(row).toMatchObject({
+      scope: "family",
+      sharedFamilyId: familyId,
+      spentByUserId: sam.id,
+    });
+    expect(await auditFor("family.spend.linked", owner.id)).toHaveLength(1);
+    const left = await db
+      .select({ id: financeTransactions.id })
+      .from(financeTransactions)
+      .where(eq(financeTransactions.id, spend.id));
+    expect(left).toEqual([]);
+  });
+
+  it("names members on a role-change card", async () => {
+    const { owner, sam } = await seedFamily();
+    const card = await actAs(owner, () =>
+      describeAssistantCall(
+        "change_family_member_role",
+        { memberId: sam.id, role: "admin" },
+        owner.id,
+      ),
+    );
+    expect(card.details).toEqual([
+      { label: "Member", value: sam.name },
+      { label: "Role", value: "admin" },
+    ]);
+  });
+});
+
+describe("the family setup card tool", () => {
+  it("marks dismiss_family_setup as a plain write", () => {
+    const t = FAMILY_TOOLS.find((x) => x.name === "dismiss_family_setup");
+    expect(t).toMatchObject({ write: true, admin: false });
+    expect(t?.destructive).toBeFalsy();
+  });
+
+  it("hides the card for the caller and get_family says so", async () => {
+    const person = await withFamilyCreation(await seedUser());
+    expect(parsed(await call(person, "get_family"))).toMatchObject({
+      family: null,
+      canCreateFamily: true,
+      setupCardDismissed: false,
+    });
+    expect((await call(person, "dismiss_family_setup")).error).toBe(false);
+    expect(parsed(await call(person, "get_family"))).toMatchObject({
+      setupCardDismissed: true,
+    });
+    expect(await auditFor("family.setup.dismissed", person.id)).toHaveLength(1);
+  });
+});
+
+describe("the family-creation permission tools", () => {
+  it("marks admin_set_family_creation as an admin write, not destructive", () => {
+    const t = FAMILY_TOOLS.find((x) => x.name === "admin_set_family_creation");
+    expect(t).toMatchObject({ admin: true, write: true });
+    expect(t?.destructive).toBeFalsy();
+    expect(t?.finance).toBeFalsy();
+    expect(
+      FAMILY_TOOLS.find((x) => x.name === "create_family")?.description,
+    ).toContain("site admin");
+  });
+
+  it("shows the caller whether they may create a family", async () => {
+    const person = await seedUser();
+    expect(parsed(await call(person, "get_family"))).toMatchObject({
+      family: null,
+      canCreateFamily: false,
+    });
+    await withFamilyCreation(person);
+    expect(parsed(await call(person, "get_family"))).toMatchObject({
+      family: null,
+      canCreateFamily: true,
+    });
+  });
+
+  it("lets a site admin read and set it, and refuses everyone else", async () => {
+    const admin = await seedUser("admin");
+    const target = await seedUser();
+    const other = await seedUser();
+
+    expect(
+      (
+        await call(other, "admin_set_family_creation", {
+          userId: target.id,
+          allowed: true,
+        })
+      ).error,
+    ).toBe(true);
+
+    const out = await call(admin, "admin_set_family_creation", {
+      userId: target.id,
+      allowed: true,
+    });
+    expect(out.error).toBe(false);
+    expect(
+      await auditFor("admin.user.capability_changed", admin.id),
+    ).toHaveLength(1);
+    const read = parsed(
+      await call(admin, "admin_list_user_apps", { search: target.email }),
+    );
+    expect(read).toEqual([
+      expect.objectContaining({ userId: target.id, canCreateFamily: true }),
+    ]);
+
+    const onAdmin = await call(admin, "admin_set_family_creation", {
+      userId: admin.id,
+      allowed: false,
+    });
+    expect(onAdmin.error).toBe(true);
+  });
+});
+
+describe("the sign-up switch tools", () => {
+  it("marks them as admin tools, the setter a non-destructive write", () => {
+    expect(
+      FAMILY_TOOLS.find((x) => x.name === "admin_get_signup"),
+    ).toMatchObject({ admin: true, write: false });
+    const set = FAMILY_TOOLS.find((x) => x.name === "admin_set_signup");
+    expect(set).toMatchObject({ admin: true, write: true });
+    expect(set?.destructive).toBeFalsy();
+  });
+
+  it("lets a site admin read and flip it, and refuses everyone else", async () => {
+    const admin = await seedUser("admin");
+    const other = await seedUser();
+
+    expect((await call(other, "admin_get_signup")).error).toBe(true);
+    expect(
+      (await call(other, "admin_set_signup", { enabled: true })).error,
+    ).toBe(true);
+
+    expect(
+      (await call(admin, "admin_set_signup", { enabled: true })).error,
+    ).toBe(false);
+    expect(parsed(await call(admin, "admin_get_signup"))).toMatchObject({
+      enabled: true,
+    });
+    expect(await auditFor("settings.signup.updated", admin.id)).toHaveLength(1);
+
+    await call(admin, "admin_set_signup", { enabled: false });
+    expect(parsed(await call(admin, "admin_get_signup"))).toMatchObject({
+      enabled: false,
+    });
+  });
+});

@@ -1,0 +1,1 @@
+ALTER TABLE "user" ADD COLUMN "family_setup_dismissed_at" timestamp;

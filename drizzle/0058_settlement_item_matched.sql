@@ -1,0 +1,1 @@
+ALTER TABLE "finance_settlement_items" ADD COLUMN "matched_at" timestamp with time zone;
