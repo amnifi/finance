@@ -8,8 +8,7 @@ name: Release
 # Runs the checks, builds the image, tags the commit with release notes, then
 # deploys.
 #
-# The image is for this repository's own site: the NEXT_PUBLIC_* repository
-# variables below are compiled into it. Anyone else should build their own.
+# The image holds no addresses or other settings; each install brings its own.
 on:
   workflow_dispatch:
     inputs:
@@ -68,21 +67,7 @@ jobs:
           fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-site" >> "$GITHUB_OUTPUT"
-      # The address is compiled in, so the beta site needs an image of its own.
-      - name: Pick the site address
-        id: site
-        env:
-          MAIN_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
-          BETA_URL: ${{ vars.NEXT_PUBLIC_APP_URL_BETA }}
-        run: |
-          if [ "$CHANNEL" = beta ]; then url=$BETA_URL; else url=$MAIN_URL; fi
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-      - name: Require the site address
-        env:
-          APP_URL: ${{ steps.site.outputs.url }}
-        run: |
-          : "${APP_URL:?set the NEXT_PUBLIC_APP_URL repository variable, or NEXT_PUBLIC_APP_URL_BETA for a beta}"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -100,14 +85,6 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.licenses=AGPL-3.0-only
-          build-args: |
-            NEXT_PUBLIC_APP_URL=${{ steps.site.outputs.url }}
-            NEXT_PUBLIC_BETTER_AUTH_URL=${{ steps.site.outputs.url }}
-            NEXT_PUBLIC_APP_VERSION=${{ steps.version.outputs.version }}
-            NEXT_PUBLIC_TERMS_URL=${{ vars.NEXT_PUBLIC_TERMS_URL }}
-            NEXT_PUBLIC_PRIVACY_URL=${{ vars.NEXT_PUBLIC_PRIVACY_URL }}
-            NEXT_PUBLIC_ANALYTICS_SRC=${{ vars.NEXT_PUBLIC_ANALYTICS_SRC }}
-            NEXT_PUBLIC_ANALYTICS_SITE=${{ vars.NEXT_PUBLIC_ANALYTICS_SITE }}
 
   release:
     name: Tag and publish the release
