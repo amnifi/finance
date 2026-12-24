@@ -1,12 +1,13 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { AiUnavailableError } from "@/lib/ai/chat";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
 import { db } from "@/lib/db";
 import {
+  financeEmailImports,
   financeMailQueries,
   type MailSyncQueryLog,
 } from "@/lib/db/schema/finance";
@@ -61,7 +62,7 @@ const PROMPT_MAX = 500;
 /** Turns a Gmail or token failure into something the page can show. */
 function mailError(error: unknown): { ok: false; error: string } {
   if (error instanceof MailboxNeedsReauthError) {
-    revalidatePath(MAIL_PATH);
+    revalidatePath(MAIL_PATH, "layout");
     return {
       ok: false,
       error: `Google no longer accepts the grant for ${error.email}. Reconnect it to keep reading mail.`,
@@ -76,7 +77,7 @@ function mailError(error: unknown): { ok: false; error: string } {
     return {
       ok: false,
       error:
-        "Gmail didn't respond. Try again, or reconnect the mailbox if it keeps failing.",
+        "Gmail didn't respond. Try again, or reconnect the account if it keeps failing.",
     };
   }
   console.error("[finance] mail request failed", error);
@@ -100,10 +101,13 @@ export async function searchMail(input: {
   if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
   const query = String(input.query ?? "").trim();
   if (query.length > QUERY_MAX) {
-    return { ok: false, error: "That query is too long." };
+    return {
+      ok: false,
+      error: "That rule has too many conditions. Remove some.",
+    };
   }
   const mailbox = await getMailbox(ctx.ownerId, String(input.mailboxId));
-  if (!mailbox) return { ok: false, error: "Pick a mailbox first." };
+  if (!mailbox) return { ok: false, error: "Pick a Gmail account first." };
 
   try {
     const token = await mailboxAccessToken(mailbox);
@@ -152,7 +156,7 @@ export async function processSelectedMail(input: {
     return { ok: false, error: "Tick at least one email." };
   }
   const mailbox = await getMailbox(ctx.ownerId, String(input.mailboxId));
-  if (!mailbox) return { ok: false, error: "Pick a mailbox first." };
+  if (!mailbox) return { ok: false, error: "Pick a Gmail account first." };
 
   try {
     const result = await importSelectedMail({
@@ -180,6 +184,117 @@ export async function processSelectedMail(input: {
   }
 }
 
+/** Failed emails one call may dismiss. */
+const DISMISS_MAX = 50;
+
+export type RetriedMail = {
+  status: "imported" | "skipped" | "failed";
+  /** Why it was skipped or failed again. */
+  reason: string | null;
+};
+
+/** Reads one failed email again, say after adding the account it names. */
+export async function retryFailedMail(
+  importId: string,
+): Promise<ActionResult<RetriedMail>> {
+  const ctx = await authorize("finance.mail.import");
+  if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
+  const mine = and(
+    eq(financeEmailImports.userId, ctx.ownerId),
+    eq(financeEmailImports.id, String(importId)),
+  );
+  const [email] = await db.select().from(financeEmailImports).where(mine);
+  if (email?.status !== "failed") {
+    return { ok: false, error: "That email is no longer waiting." };
+  }
+  const mailbox = email.mailboxId
+    ? await getMailbox(ctx.ownerId, email.mailboxId)
+    : null;
+  if (!mailbox) {
+    return {
+      ok: false,
+      error: "The Gmail account it came from was removed. Dismiss it instead.",
+    };
+  }
+
+  try {
+    const result = await importSelectedMail({
+      ownerId: ctx.ownerId,
+      mailbox,
+      messageIds: [email.gmailMessageId],
+    });
+    if (result.error) return { ok: false, error: result.error };
+    const [after] = await db
+      .select({
+        status: financeEmailImports.status,
+        reason: financeEmailImports.error,
+      })
+      .from(financeEmailImports)
+      .where(mine);
+    if (!after) return { ok: false, error: "That email is no longer waiting." };
+    await audit(
+      ctx.user.id,
+      ctx.ownerId,
+      "finance.mail.retried",
+      "finance_email_import",
+      email.id,
+      { status: after.status },
+    );
+    revalidatePath("/app/finance", "layout");
+    return { ok: true, data: after };
+  } catch (error) {
+    if (error instanceof GmailApiError && error.status === 404) {
+      return {
+        ok: false,
+        error: "That email is no longer in Gmail. Dismiss it instead.",
+      };
+    }
+    return mailError(error);
+  }
+}
+
+/**
+ * Sets failed emails aside so they stop asking for attention, or brings them
+ * back. The email and its reason are kept, and History is unchanged.
+ */
+export async function dismissFailedMail(input: {
+  ids: string[];
+  restore?: boolean;
+}): Promise<ActionResult<{ changed: number }>> {
+  const ctx = await authorize("finance.mail.dismiss");
+  if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
+  const ids = [...new Set((input.ids ?? []).map(String))].slice(0, DISMISS_MAX);
+  if (ids.length === 0) return { ok: false, error: "Pick an email first." };
+  const restore = input.restore === true;
+  const rows = await db
+    .update(financeEmailImports)
+    .set({ dismissedAt: restore ? null : new Date() })
+    .where(
+      and(
+        eq(financeEmailImports.userId, ctx.ownerId),
+        eq(financeEmailImports.status, "failed"),
+        inArray(financeEmailImports.id, ids),
+      ),
+    )
+    .returning({ id: financeEmailImports.id });
+  if (rows.length === 0) {
+    return { ok: false, error: "That email is no longer waiting." };
+  }
+  await Promise.all(
+    rows.map((row) =>
+      audit(
+        ctx.user.id,
+        ctx.ownerId,
+        restore ? "finance.mail.restored" : "finance.mail.dismissed",
+        "finance_email_import",
+        row.id,
+      ),
+    ),
+  );
+  revalidatePath(MAIL_PATH, "layout");
+  return { ok: true, data: { changed: rows.length } };
+}
+
 export async function readMail(input: {
   mailboxId: string;
   messageId: string;
@@ -187,7 +302,7 @@ export async function readMail(input: {
   const ctx = await authorize("finance.mail.read");
   if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
   const mailbox = await getMailbox(ctx.ownerId, String(input.mailboxId));
-  if (!mailbox) return { ok: false, error: "That mailbox is gone." };
+  if (!mailbox) return { ok: false, error: "That Gmail account is gone." };
 
   try {
     const token = await mailboxAccessToken(mailbox);
@@ -209,7 +324,8 @@ export async function removeMailbox(mailboxId: string): Promise<ActionResult> {
     ctx.ownerId,
     String(mailboxId),
   );
-  if (!deleted) return { ok: false, error: "That mailbox is already gone." };
+  if (!deleted)
+    return { ok: false, error: "That Gmail account is already gone." };
   if (refreshToken) {
     await revokeGoogleToken(refreshToken).catch((error) =>
       console.error("[finance] mailbox revoke failed", error),
@@ -222,7 +338,7 @@ export async function removeMailbox(mailboxId: string): Promise<ActionResult> {
     "finance_mailbox",
     String(mailboxId),
   );
-  revalidatePath(MAIL_PATH);
+  revalidatePath(MAIL_PATH, "layout");
   return { ok: true };
 }
 
@@ -266,7 +382,7 @@ export async function suggestMailQuery(input: {
       return { ok: false, error: error.message };
     }
     console.error("[finance] AI mail query failed", error);
-    return { ok: false, error: "The AI model could not build a query." };
+    return { ok: false, error: "The AI model could not write the conditions." };
   }
 }
 
@@ -297,7 +413,7 @@ export async function saveMailQuery(input: {
   const name = String(input.name ?? "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!name) return { ok: false, error: "Give the query a name." };
+  if (!name) return { ok: false, error: "Give the rule a name." };
   if (name.length > NAME_MAX) {
     return { ok: false, error: `Keep the name under ${NAME_MAX} characters.` };
   }
@@ -308,7 +424,7 @@ export async function saveMailQuery(input: {
   const gmailQuery = buildGmailQuery(group);
   const id = input.id ? String(input.id) : null;
   if (await mailQueryNameTaken(ctx.ownerId, name, id)) {
-    return { ok: false, error: `A query called "${name}" already exists.` };
+    return { ok: false, error: `A rule called "${name}" already exists.` };
   }
 
   const values = { name, conditions: toAiShape(group), gmailQuery };
@@ -325,7 +441,7 @@ export async function saveMailQuery(input: {
           ),
         )
         .returning({ id: financeMailQueries.id });
-      if (!row) return { ok: false, error: "That saved query is gone." };
+      if (!row) return { ok: false, error: "That rule is gone." };
       savedId = row.id;
     } else {
       savedId = newFinanceMailQueryId();
@@ -336,7 +452,7 @@ export async function saveMailQuery(input: {
   } catch (error) {
     // Two saves racing past the name check; the unique key settles it.
     if (isUniqueViolation(error)) {
-      return { ok: false, error: `A query called "${name}" already exists.` };
+      return { ok: false, error: `A rule called "${name}" already exists.` };
     }
     throw error;
   }
@@ -347,7 +463,7 @@ export async function saveMailQuery(input: {
     "finance_mail_query",
     savedId,
   );
-  revalidatePath(MAIL_PATH);
+  revalidatePath(MAIL_PATH, "layout");
   return { ok: true, data: { id: savedId } };
 }
 
@@ -364,7 +480,7 @@ export async function deleteMailQuery(id: string): Promise<ActionResult> {
     )
     .returning({ id: financeMailQueries.id });
   if (deleted.length === 0) {
-    return { ok: false, error: "That saved query is already gone." };
+    return { ok: false, error: "That rule is already gone." };
   }
   await audit(
     ctx.user.id,
@@ -373,7 +489,7 @@ export async function deleteMailQuery(id: string): Promise<ActionResult> {
     "finance_mail_query",
     String(id),
   );
-  revalidatePath(MAIL_PATH);
+  revalidatePath(MAIL_PATH, "layout");
   return { ok: true };
 }
 
@@ -419,7 +535,7 @@ export async function setMailQueryAutomation(input: {
       ),
     )
     .returning({ id: financeMailQueries.id });
-  if (!row) return { ok: false, error: "That saved query is gone." };
+  if (!row) return { ok: false, error: "That rule is gone." };
   await audit(
     ctx.user.id,
     ctx.ownerId,
@@ -442,7 +558,7 @@ export async function setMailQueryAutomation(input: {
   } catch (error) {
     console.error("[finance] starting mail automation failed", error);
   }
-  revalidatePath(MAIL_PATH);
+  revalidatePath(MAIL_PATH, "layout");
   return { ok: true };
 }
 
@@ -476,15 +592,17 @@ export async function importMailTransactions(input: {
   if (!query) {
     return {
       ok: false,
-      error:
-        "Narrow the query first — importing all mail is never what you want.",
+      error: "Add a condition first, so only the emails you want are imported.",
     };
   }
   if (query.length > QUERY_MAX) {
-    return { ok: false, error: "That query is too long." };
+    return {
+      ok: false,
+      error: "That rule has too many conditions. Remove some.",
+    };
   }
   const mailbox = await getMailbox(ctx.ownerId, String(input.mailboxId));
-  if (!mailbox) return { ok: false, error: "Pick a mailbox first." };
+  if (!mailbox) return { ok: false, error: "Pick a Gmail account first." };
 
   try {
     const result = await importMail({ ownerId: ctx.ownerId, mailbox, query });

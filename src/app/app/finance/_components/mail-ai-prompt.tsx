@@ -43,8 +43,8 @@ export function MailAiPrompt({
     return (
       <p className="flex items-center gap-2 rounded-2xl border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">
         <Sparkles className="size-3.5 shrink-0" />
-        Describing a search in words needs an AI model. A site admin can choose
-        one in Settings.
+        Describing emails in your own words needs an AI model. A site admin can
+        choose one in Settings.
       </p>
     );
   }
@@ -140,7 +140,7 @@ export function MailAiPrompt({
               <span className="font-medium text-foreground">
                 Based on your request:{" "}
               </span>
-              {explanation.text} Check the conditions below, then search.
+              {explanation.text} Check the conditions below.
             </p>
             <button
               type="button"

@@ -9,7 +9,7 @@ import { newFinanceMailSyncRunId } from "@/lib/ids";
 
 /**
  * The automation log: one row per automatic sync that read mail or failed.
- * Written by `syncMailbox`, read by the Mail page's Activity sheet and the
+ * Written by `syncMailbox`, read by the Mail history page and the
  * `list_mail_sync_runs` tool.
  */
 

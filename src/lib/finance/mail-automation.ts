@@ -20,6 +20,7 @@ import { changeStatus } from "./ledger";
 import { importMail } from "./mail-importer";
 import { mailPushConfig } from "./mail-push";
 import { parseMailGroup, ruleSenders, senderNamed } from "./mail-query";
+import { ACCESS_LOST_ERROR } from "./mail-rule-mode";
 import {
   type MailSyncOutcome,
   type MailSyncTrigger,
@@ -321,7 +322,7 @@ export async function syncMailbox(
     // poll leaves the mailbox alone until they do.
     stats.error =
       error instanceof MailboxNeedsReauthError
-        ? "Gmail access expired or was revoked. Reconnect the mailbox."
+        ? ACCESS_LOST_ERROR
         : error instanceof Error
           ? error.message
           : String(error);

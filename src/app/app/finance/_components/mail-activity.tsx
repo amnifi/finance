@@ -1,15 +1,18 @@
 "use client";
 
 import { ChevronDown, History } from "lucide-react";
+import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { EmptyState } from "@/components/brand/primitives";
 import { SourceStamp } from "@/components/brand/source-stamp";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/inline-alert";
+import { isNotableRun, isProblemRun } from "@/lib/finance/mail-rule-mode";
 import { FINANCE_TIME_ZONE, financeDayKey } from "@/lib/finance/model";
 import { cn } from "@/lib/utils";
 import type { MailActivityRun } from "../mail/actions";
 import { REVIEW_HREF } from "./mail-results";
+import { ruleHref } from "./mail-tabs";
 
 const timeFormat = new Intl.DateTimeFormat("en-IN", {
   timeZone: FINANCE_TIME_ZONE,
@@ -70,7 +73,7 @@ export function counts(run: {
     .join(" · ");
 }
 
-export type ActivityFilter = "all" | "problems";
+export type ActivityFilter = "notable" | "problems" | "all";
 
 const PAGE = 15;
 
@@ -79,10 +82,6 @@ const NODE: Record<"emerald" | "amber" | "rose", string> = {
   amber: "border-warning bg-warning",
   rose: "border-destructive bg-destructive",
 };
-
-function isProblem(run: MailActivityRun): boolean {
-  return run.outcome !== "ok" || run.failed > 0;
-}
 
 const subscribeNever = () => () => {};
 
@@ -196,42 +195,42 @@ function collapse(runs: MailActivityRun[]): Entry[] {
  * What the automation did, newest first, on a 1px rail whose nodes carry the
  * outcome: emerald done, amber stopped early, rose failed. A run opens in
  * place to show its error, the per-rule counts and a link to review what it
- * imported. The filter lives in the parent so a "See failures" row elsewhere
- * on the page can switch it.
+ * imported. Checks that changed nothing stay hidden until asked for.
  */
 export function MailActivityRail({
   runs,
-  filter,
-  onFilterChange,
+  initialFilter,
 }: {
   runs: MailActivityRun[];
-  filter: ActivityFilter;
-  onFilterChange: (filter: ActivityFilter) => void;
+  initialFilter: ActivityFilter;
 }) {
+  const [filter, setFilter] = useState(initialFilter);
   const [shown, setShown] = useState(PAGE);
-  const problems = runs.filter(isProblem);
-  const visible = filter === "problems" ? problems : runs;
+  const problems = runs.filter(isProblemRun);
+  const notable = runs.filter(isNotableRun);
+  const visible =
+    filter === "problems" ? problems : filter === "notable" ? notable : runs;
+  const hidden = runs.length - notable.length;
   const page = visible.slice(0, shown);
   const keys = useDayKeys();
   const groups = groupByDay(page, keys);
   const showMailbox = new Set(runs.map((r) => r.mailboxEmail)).size > 1;
 
   return (
-    <div>
+    <div className="surface rounded-2xl p-4 sm:p-5">
       <fieldset className="m-0 mb-4 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0">
-        <legend className="sr-only">Filter activity</legend>
+        <legend className="sr-only">Filter history</legend>
         <FilterChip
-          active={filter === "all"}
-          onClick={() => onFilterChange("all")}
+          active={filter !== "problems"}
+          onClick={() => setFilter("notable")}
         >
-          All
-          <span className="tabular-nums opacity-70">{runs.length}</span>
+          Imports and problems
         </FilterChip>
         <FilterChip
           active={filter === "problems"}
-          onClick={() => onFilterChange("problems")}
+          onClick={() => setFilter("problems")}
         >
-          Problems
+          Problems only
           <span className="tabular-nums opacity-70">{problems.length}</span>
         </FilterChip>
       </fieldset>
@@ -239,12 +238,14 @@ export function MailActivityRail({
       {runs.length === 0 ? (
         <EmptyState
           icon={History}
-          title="No automatic runs yet"
-          description="Turn on a rule to start."
+          title="Nothing here yet"
+          description="Once a rule is on, this shows what it imported and any problems."
         />
       ) : visible.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted-foreground text-pretty">
-          No problems in the last 30 days.
+          {filter === "problems"
+            ? "No problems in the last 30 days."
+            : "Nothing was imported in the latest checks."}
         </p>
       ) : (
         <div className="space-y-4">
@@ -288,6 +289,21 @@ export function MailActivityRail({
           ) : null}
         </div>
       )}
+
+      {filter !== "problems" && hidden > 0 ? (
+        <Button
+          variant="ghost"
+          className="mt-4 pointer-coarse:min-h-11"
+          onClick={() => {
+            setShown(PAGE);
+            setFilter(filter === "all" ? "notable" : "all");
+          }}
+        >
+          {filter === "all"
+            ? "Hide checks that found nothing"
+            : "Show all checks"}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -452,7 +468,12 @@ function RunNode({
         <ul className="space-y-1">
           {run.queries.map((q) => (
             <li key={q.queryId} className="text-xs">
-              <span className="font-medium">{q.name}</span>
+              <Link
+                href={ruleHref(q.queryId)}
+                className="inline-flex items-center font-medium underline underline-offset-2 pointer-coarse:min-h-11"
+              >
+                {q.name}
+              </Link>
               <span className="text-muted-foreground"> — {counts(q)}</span>
             </li>
           ))}
@@ -467,7 +488,6 @@ function RunNode({
             source={run.mailboxEmail.split("@")[0] ?? run.mailboxEmail}
             date={run.startedAt}
             detail={`${run.mailboxEmail} · ${run.imported} imported`}
-            href="/app/finance/mail"
           />
           <span className="text-xs text-muted-foreground">
             {run.imported} imported from {run.mailboxEmail}

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   financeEmailImports,
@@ -142,4 +142,42 @@ export async function importStatesFor(
     });
   }
   return states;
+}
+
+/** How long a failed email asks for attention, counted from when it was read. */
+export const FAILED_MAIL_DAYS = 30;
+
+export type FailedMail = {
+  id: string;
+  from: string | null;
+  subject: string | null;
+  receivedAt: Date;
+  /** Why no transaction came of it. */
+  error: string | null;
+  /** Null once its Gmail account is removed: it can't be read again. */
+  mailboxId: string | null;
+};
+
+/** Emails still without a transaction and not dismissed, newest first. */
+export async function listFailedMail(ownerId: string): Promise<FailedMail[]> {
+  const since = new Date(Date.now() - FAILED_MAIL_DAYS * 24 * 60 * 60_000);
+  return db
+    .select({
+      id: financeEmailImports.id,
+      from: financeEmailImports.fromAddress,
+      subject: financeEmailImports.subject,
+      receivedAt: financeEmailImports.receivedAt,
+      error: financeEmailImports.error,
+      mailboxId: financeEmailImports.mailboxId,
+    })
+    .from(financeEmailImports)
+    .where(
+      and(
+        eq(financeEmailImports.userId, ownerId),
+        eq(financeEmailImports.status, "failed"),
+        isNull(financeEmailImports.dismissedAt),
+        gte(financeEmailImports.createdAt, since),
+      ),
+    )
+    .orderBy(desc(financeEmailImports.receivedAt));
 }

@@ -60,6 +60,8 @@ export function describeImport(result: MailImportResult): string {
 
 /** How many emails one "Import selected" may carry — one importer run. */
 const SELECT_MAX = 30;
+/** How many emails show before "Show all". */
+const PREVIEW = 5;
 
 type Filter = "all" | "new" | "imported" | "failed" | "skipped";
 
@@ -77,7 +79,7 @@ function filterOf(message: MailSearchMessage): Exclude<Filter, "all"> {
 
 /**
  * A message can be ticked unless processing it again could only duplicate:
- * its transaction still exists, or it was read through another mailbox.
+ * its transaction still exists, or it was read through another Gmail account.
  */
 export function selectable(message: MailSearchMessage): boolean {
   const state = message.importState;
@@ -100,7 +102,6 @@ export const STATE_PILL: Record<
  */
 export function MailResults({
   mailboxId,
-  title,
   messages,
   estimate,
   hasMore,
@@ -111,8 +112,6 @@ export function MailResults({
   importAll,
 }: {
   mailboxId: string;
-  /** The saved query's name, when the results are exactly that query. */
-  title: string | null;
   messages: MailSearchMessage[];
   estimate: number;
   hasMore: boolean;
@@ -134,6 +133,7 @@ export function MailResults({
   } | null;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [processing, startProcessing] = useTransition();
   // A failed run stays on screen: a toast that fades would leave the list
@@ -159,10 +159,12 @@ export function MailResults({
     return out;
   }, [messages]);
 
-  const shown =
+  const matching =
     filter === "all"
       ? messages
       : messages.filter((m) => filterOf(m) === filter);
+  // A few are enough to judge a rule by, and keep its next step in reach.
+  const shown = expanded ? matching : matching.slice(0, PREVIEW);
   const shownSelectable = shown.filter(selectable);
   // Ticks survive filtering, but only ticks on loaded, still-selectable rows
   // count — a row imported meanwhile drops out on its own.
@@ -245,7 +247,7 @@ export function MailResults({
     return (
       <EmptyState
         icon={Mail}
-        title="No messages match"
+        title="No emails match"
         description="Try fewer conditions, or set a group to match any of its conditions instead of all."
       />
     );
@@ -254,16 +256,10 @@ export function MailResults({
   return (
     <section className="space-y-3" aria-label="Results">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h2 className="text-base font-semibold tracking-tight text-balance">
-          {title ?? "Results"}
-        </h2>
-        <p
-          aria-live="polite"
-          className="text-xs text-muted-foreground tabular-nums"
-        >
+        <p aria-live="polite" className="text-sm font-medium tabular-nums">
           {messages.length}
           {hasMore ? ` of about ${Math.max(estimate, messages.length)}` : ""}{" "}
-          {messages.length === 1 ? "message" : "messages"}
+          {messages.length === 1 ? "email matches" : "emails match"}
         </p>
       </div>
 
@@ -350,7 +346,7 @@ export function MailResults({
 
         {shown.length === 0 ? (
           <p className="p-6 text-center text-xs text-muted-foreground text-pretty">
-            No loaded message is{" "}
+            No email shown so far is{" "}
             {FILTERS.find((f) => f.id === filter)?.label.toLowerCase()}.
             {hasMore ? " Load more to look further." : ""}
           </p>
@@ -369,7 +365,17 @@ export function MailResults({
         )}
       </div>
 
-      {hasMore ? (
+      {matching.length > shown.length ? (
+        <div className="flex justify-center">
+          <Button
+            variant="outline"
+            className="pointer-coarse:min-h-11"
+            onClick={() => setExpanded(true)}
+          >
+            Show all {matching.length}
+          </Button>
+        </div>
+      ) : hasMore ? (
         <div className="flex justify-center">
           <Button variant="outline" loading={loadingMore} onClick={onLoadMore}>
             Load more
@@ -397,6 +403,7 @@ export function MailResults({
           ) : importAll ? (
             <Button
               size="lg"
+              variant="outline"
               className="flex-1 gap-1.5 md:flex-none"
               loading={importAll.importing}
               disabled={importAll.disabled || processing}
@@ -434,7 +441,7 @@ function ResultRow({
   // Why a row cannot be ticked, read by screen readers as the checkbox's
   // description; the title attribute alone is only shown on hover.
   const reason = state?.elsewhere
-    ? "Already imported through another mailbox"
+    ? "Already imported through another Gmail account"
     : "Already has a transaction";
   const reasonId = `mail-reason-${message.id}`;
   return (
@@ -517,7 +524,7 @@ function ResultRow({
             <span className="flex min-w-0 items-center gap-2 pt-1.5">
               <StatusPill tone={STATE_PILL[state.status].tone} dot>
                 {state.elsewhere
-                  ? `${STATE_PILL[state.status].label} · other mailbox`
+                  ? `${STATE_PILL[state.status].label} · other account`
                   : STATE_PILL[state.status].label}
               </StatusPill>
               {state.status !== "imported" && state.error ? (

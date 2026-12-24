@@ -27,7 +27,11 @@ import {
   saveFinancePrefs,
   setCategoriesEssential,
 } from "@/app/app/finance/insight-actions";
-import { setMailQueryAutomation } from "@/app/app/finance/mail/actions";
+import {
+  dismissFailedMail,
+  retryFailedMail,
+  setMailQueryAutomation,
+} from "@/app/app/finance/mail/actions";
 import {
   applyTransactionScope,
   previewTransactionScope,
@@ -95,7 +99,7 @@ import {
   parseDay,
 } from "@/lib/finance/cycle";
 import { semanticMatches } from "@/lib/finance/embedding-store";
-import { listMailQueries } from "@/lib/finance/mail-queries";
+import { listFailedMail, listMailQueries } from "@/lib/finance/mail-queries";
 import {
   listMailSyncRuns,
   mailAutomationStatus,
@@ -805,7 +809,7 @@ const listMailQueriesTool = tool({
   name: "list_mail_queries",
   title: "Read saved mail queries",
   description:
-    "The owner's saved Gmail searches for bank and card alerts, with ids, the Gmail query each runs, and whether it imports new mail automatically (autoImport) and confirms what it imports (autoConfirm). Call before set_mail_automation.",
+    "The owner's mail rules: saved Gmail searches for bank and card alerts, shown in the app under Mail › Rules, with ids, the Gmail query each runs, and whether it imports new mail automatically (autoImport) and confirms what it imports (autoConfirm). Call before set_mail_automation.",
   input: z.object({}),
   write: false,
   run: async (_input, { ownerId }) =>
@@ -818,11 +822,29 @@ const listMailQueriesTool = tool({
     })),
 });
 
+const listFailedMailTool = tool({
+  name: "list_failed_mail",
+  title: "Read failed emails",
+  description:
+    "Bank and card emails read in the last 30 days that could not become a transaction and are still waiting for the owner, newest first: id, sender, subject, when received, and the reason (error), as listed under Mail › Overview. Emails since imported or dismissed are left out. canRetry is false when its Gmail account was removed. Call before retry_failed_mail or dismiss_failed_mail. Before suggesting a dismissal, check with search_transactions whether the payment is already recorded.",
+  input: z.object({}),
+  write: false,
+  run: async (_input, { ownerId }) =>
+    (await listFailedMail(ownerId)).map((m) => ({
+      id: m.id,
+      from: m.from,
+      subject: m.subject,
+      receivedAt: toWallClock(m.receivedAt),
+      error: m.error,
+      canRetry: m.mailboxId !== null,
+    })),
+});
+
 const listMailSyncRunsTool = tool({
   name: "list_mail_sync_runs",
   title: "Read mail automation log",
   description:
-    "What automatic mail import did: each mailbox's last automatic check and whether Gmail push is active (otherwise it polls every 15 minutes), then the latest syncs that read mail or failed, newest first, with counts per saved query, the transactions created (amount, description, payee, account and status — or deleted: true if one was removed since), and any error. Checks that found no new mail leave no run. Use when asked whether automation is working, why an alert was not imported, or what it imported recently. Kept 30 days.",
+    "What automatic mail import did: each mailbox's last automatic check and whether Gmail push is active (otherwise it polls every 15 minutes), then the latest syncs that read mail or failed, newest first, with counts per saved query, the transactions created (amount, description, payee, account and status — or deleted: true if one was removed since), and any error. Checks that found no new mail leave no run, so a failed run can be the latest after the problem is fixed: it is over if its mailbox is active and lastCheckedAt is later than the run, or if it lost Gmail access and the mailbox is active again. A mailbox with status needs_reauth must be reconnected on the Mail page. Use when asked whether automation is working, why an alert was not imported, or what it imported recently. Kept 30 days.",
   input: z.object({
     limit: z.number().int().min(1).max(SYNC_RUNS_MAX).optional(),
   }),
@@ -2163,7 +2185,7 @@ const setMailAutomationTool = tool({
   name: "set_mail_automation",
   title: "Automate mail query",
   description:
-    "Turn automatic import on or off for a saved mail query (id from list_mail_queries). With autoImport, matching emails from the last two days in every connected mailbox become needs_review transactions as they arrive. With autoConfirm as well, those are confirmed straight away and move balances, except mail Gmail could not verify as sent by an address or domain in the query's From conditions (at least one is required to turn autoConfirm on), rows in another currency or with the same amount on the same account within a day, or money-out rows whose Personal or Family choice would have to be asked (familyDefault ask), which still wait for review. autoConfirm needs autoImport. WARNING: autoConfirm posts transactions that change account balances immediately, with no human review, for every future matching email. Set autoConfirm true only when the owner explicitly asks for it; otherwise leave it unset or false so imports wait in needs_review. Not destructive (it can be turned off, but transactions already confirmed stay). Only the fields passed change.",
+    "Turn automatic import on or off for a saved mail query, a rule in the app (id from list_mail_queries). With autoImport, matching emails from the last two days in every connected mailbox become needs_review transactions as they arrive. With autoConfirm as well, those are confirmed straight away and move balances, except mail Gmail could not verify as sent by an address or domain in the query's From conditions (at least one is required to turn autoConfirm on), rows in another currency or with the same amount on the same account within a day, or money-out rows whose Personal or Family choice would have to be asked (familyDefault ask), which still wait for review. autoConfirm needs autoImport. WARNING: autoConfirm posts transactions that change account balances immediately, with no human review, for every future matching email. Set autoConfirm true only when the owner explicitly asks for it; otherwise leave it unset or false so imports wait in needs_review. Not destructive (it can be turned off, but transactions already confirmed stay). Only the fields passed change.",
   input: z.object({
     id,
     autoImport: z.boolean().optional(),
@@ -2187,6 +2209,33 @@ const setMailAutomationTool = tool({
   },
 });
 
+const retryFailedMailTool = tool({
+  name: "retry_failed_mail",
+  title: "Retry failed email",
+  description:
+    "Read one failed email again (id from list_failed_mail) and import it if it now can be. Fix the reason first, for example add the missing account with save_account: retrying with nothing changed usually fails the same way. The answer's status is imported (a transaction was created, normally needs_review), skipped (nothing to import; it stops being listed) or failed, with the reason.",
+  input: z.object({ id }),
+  write: true,
+  run: (input) => result(retryFailedMail(input.id), "Email read again."),
+});
+
+const dismissFailedMailTool = tool({
+  name: "dismiss_failed_mail",
+  title: "Dismiss failed emails",
+  description:
+    "Set failed emails aside (ids from list_failed_mail) so they stop asking for attention under Mail › Overview. No transaction is created or changed and nothing changes in Gmail. Pass restore: true with the same ids to bring them back.",
+  input: z.object({
+    ids: z.array(id).min(1).max(50),
+    restore: z.boolean().optional(),
+  }),
+  write: true,
+  run: (input) =>
+    result(
+      dismissFailedMail(input),
+      input.restore ? "Brought back." : "Dismissed.",
+    ),
+});
+
 export const FINANCE_TOOLS: FinanceTool[] = [
   getAlertSettings,
   saveAlertSettings,
@@ -2200,6 +2249,7 @@ export const FINANCE_TOOLS: FinanceTool[] = [
   listSettlementTemplates,
   listMailQueriesTool,
   listMailSyncRunsTool,
+  listFailedMailTool,
   saveTransactionTool,
   setStatusTool,
   setScopeTool,
@@ -2246,6 +2296,8 @@ export const FINANCE_TOOLS: FinanceTool[] = [
   renameSettlementTemplateTool,
   deleteSettlementTemplateTool,
   setMailAutomationTool,
+  retryFailedMailTool,
+  dismissFailedMailTool,
 ];
 
 const byName = new Map(FINANCE_TOOLS.map((t) => [t.name, t]));
@@ -2343,6 +2395,11 @@ export async function describeCall(
   if (name === "set_mail_automation") {
     for (const query of await listMailQueries(ownerId)) {
       names.set(query.id, query.name);
+    }
+  }
+  if (name === "retry_failed_mail" || name === "dismiss_failed_mail") {
+    for (const email of await listFailedMail(ownerId)) {
+      names.set(email.id, email.subject || "Email with no subject");
     }
   }
   if (name === "set_account_sharing") {
