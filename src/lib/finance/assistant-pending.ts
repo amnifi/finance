@@ -27,6 +27,7 @@ export const READ_TOOL_NAMES: readonly string[] = [
   "list_settlement_templates",
   "list_mail_queries",
   "list_mail_sync_runs",
+  "list_failed_mail",
   // The family tools (lib/family/tools) that only read.
   "get_family",
   "list_family_invitations",

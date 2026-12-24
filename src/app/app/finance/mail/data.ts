@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { hasApp } from "@/lib/app-access";
 import { auth } from "@/lib/auth";
+import { listFailedMail } from "@/lib/finance/mail-queries";
 import {
   listMailSyncRuns,
   mailAutomationStatus,
@@ -10,6 +11,7 @@ import {
 import { listMailboxes } from "@/lib/finance/mailboxes";
 import { FINANCE_TIME_ZONE, financeDayKey } from "@/lib/finance/model";
 import type { MailboxOption } from "../_components/mail-accounts";
+import type { FailedMailItem } from "../_components/mail-failed";
 import type { MailActivityRun } from "./actions";
 
 /** What the Mail pages share: who is asking, their accounts and the log. */
@@ -66,10 +68,26 @@ export async function loadMailboxes(
         status: m.status,
         lastError: m.lastError,
         pushing: Boolean(beat?.watchExpiresAt && beat.watchExpiresAt > now),
+        lastCheckedAt: beat?.lastCheckedAt?.toISOString() ?? null,
       };
     }),
     lastChecked: newest ? when(newest, now) : null,
   };
+}
+
+/** Emails that still need the owner, as the Overview lists them. */
+export async function loadFailedMail(
+  ownerId: string,
+): Promise<FailedMailItem[]> {
+  const now = new Date();
+  return (await listFailedMail(ownerId)).map((m) => ({
+    id: m.id,
+    from: m.from,
+    subject: m.subject,
+    received: when(m.receivedAt, now),
+    error: m.error,
+    canRetry: m.mailboxId !== null,
+  }));
 }
 
 /** The log, newest first, in the shape the client components take. */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACCESS_LOST_ERROR,
   isNotableRun,
   isProblemRun,
   lastAdded,
@@ -8,11 +9,15 @@ import {
   ruleSaveSteps,
 } from "./mail-rule-mode";
 
-const run = (over: Partial<Parameters<typeof isNotableRun>[0]> = {}) => ({
+const run = (
+  over: Partial<NonNullable<Parameters<typeof mailHealth>[2]>> = {},
+) => ({
   mailboxEmail: "a@x.com",
   outcome: "ok",
   imported: 0,
   failed: 0,
+  startedAt: "2026-12-24T12:00:00.000Z",
+  error: null,
   ...over,
 });
 
@@ -51,8 +56,12 @@ describe("ruleSaveSteps", () => {
 });
 
 describe("mailHealth", () => {
-  const ok = { email: "a@x.com", status: "active" };
-  const broken = { email: "b@x.com", status: "needs_reauth" };
+  const ok = { email: "a@x.com", status: "active", lastCheckedAt: null };
+  const broken = {
+    email: "b@x.com",
+    status: "needs_reauth",
+    lastCheckedAt: null,
+  };
 
   it("is working when an account and a rule are on and the last run was fine", () => {
     expect(mailHealth([ok], 1, run())).toEqual({
@@ -74,6 +83,33 @@ describe("mailHealth", () => {
       state: "attention",
       stopped: true,
     });
+  });
+
+  it("is over a failure once a later check got through", () => {
+    const failed = run({ outcome: "failed", error: "Backend Error" });
+    const before = { ...ok, lastCheckedAt: "2026-12-24T11:45:00.000Z" };
+    const after = { ...ok, lastCheckedAt: "2026-12-24T12:15:00.000Z" };
+    expect(mailHealth([before], 1, failed).stopped).toBe(true);
+    expect(mailHealth([after], 1, failed).state).toBe("working");
+    // Another account getting through says nothing about this one.
+    expect(
+      mailHealth([before, { ...after, email: "c@x.com" }], 1, failed).stopped,
+    ).toBe(true);
+  });
+
+  it("is over lost access as soon as the account is reconnected", () => {
+    const lost = run({ outcome: "failed", error: ACCESS_LOST_ERROR });
+    expect(mailHealth([ok], 1, lost)).toEqual({
+      state: "working",
+      stopped: false,
+    });
+  });
+
+  it("keeps a partial run, which records its check as it stops", () => {
+    const checked = { ...ok, lastCheckedAt: "2026-12-24T12:00:05.000Z" };
+    expect(mailHealth([checked], 1, run({ outcome: "partial" })).stopped).toBe(
+      true,
+    );
   });
 
   it("does not repeat a disconnected account as a stopped run", () => {

@@ -6,7 +6,7 @@ export default function FinanceMailLoading() {
   return (
     <div className="space-y-6" aria-busy="true">
       <MailTabs />
-      <div className="max-w-3xl space-y-3">
+      <div className="space-y-3">
         {[0, 1, 2].map((i) => (
           <Skeleton key={i} className="h-24 w-full rounded-2xl" />
         ))}

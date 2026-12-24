@@ -7,7 +7,12 @@ import { mailSyncSummary } from "@/lib/finance/mail-sync-log";
 import { countNeedsReview } from "@/lib/finance/queries";
 import { MailOverview } from "../_components/mail-overview";
 import { MailTabs } from "../_components/mail-tabs";
-import { loadMailboxes, loadMailRuns, requireMailOwner } from "./data";
+import {
+  loadFailedMail,
+  loadMailboxes,
+  loadMailRuns,
+  requireMailOwner,
+} from "./data";
 
 export const metadata: Metadata = {
   title: "Mail",
@@ -39,13 +44,14 @@ export default async function FinanceMailPage({
         : "/app/finance/mail/rules/new",
     );
   }
-  const [{ mailboxes, lastChecked }, rules, summary, runs, review] =
+  const [{ mailboxes, lastChecked }, rules, summary, runs, review, failedMail] =
     await Promise.all([
       loadMailboxes(ownerId),
       listMailQueries(ownerId),
       mailSyncSummary(ownerId),
       loadMailRuns(ownerId, 1),
       countNeedsReview(ownerId),
+      loadFailedMail(ownerId),
     ]);
   const errorCode =
     typeof params.mail_error === "string" ? params.mail_error : null;
@@ -70,7 +76,7 @@ export default async function FinanceMailPage({
         rulesOn={rules.filter((r) => r.autoImport).length}
         rulesTotal={rules.length}
         imported={summary.imported}
-        failed={summary.failed}
+        failedMail={failedMail}
         lastChecked={lastChecked}
         latest={runs[0] ?? null}
         reviewCount={review}

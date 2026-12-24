@@ -21,6 +21,8 @@ import {
   type MailboxOption,
 } from "./mail-accounts";
 import { firstLine } from "./mail-activity";
+import { type FailedMailItem, FailedMailRows } from "./mail-failed";
+import { NeedRow } from "./mail-need-row";
 import { REVIEW_HREF } from "./mail-results";
 import { NEW_RULE_HREF, PROBLEMS_HREF, RULES_HREF } from "./mail-tabs";
 
@@ -43,7 +45,7 @@ export function MailOverview({
   rulesOn,
   rulesTotal,
   imported,
-  failed,
+  failedMail,
   lastChecked,
   latest,
   reviewCount,
@@ -51,9 +53,10 @@ export function MailOverview({
   mailboxes: MailboxOption[];
   rulesOn: number;
   rulesTotal: number;
-  /** Emails turned into transactions, and emails that failed, in 30 days. */
+  /** Emails turned into transactions in 30 days. */
   imported: number;
-  failed: number;
+  /** Emails still without a transaction and not dismissed. */
+  failedMail: FailedMailItem[];
   /** Formatted on the server, in the finance zone. */
   lastChecked: string | null;
   latest: MailActivityRun | null;
@@ -80,19 +83,19 @@ export function MailOverview({
   const needsYou =
     health.stopped ||
     broken.length > 0 ||
-    failed > 0 ||
+    failedMail.length > 0 ||
     reviewCount > 0 ||
     rulesOn === 0;
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="space-y-6">
       <section
         aria-label="Status"
         className="surface flex items-start gap-3 rounded-2xl p-4 sm:p-5"
       >
         <IconTile icon={headline.icon} tone={headline.tone} size="md" />
         <div className="min-w-0 space-y-0.5">
-          <h2 className="text-lg font-semibold tracking-tight">
+          <h2 className="text-base font-semibold tracking-tight">
             {headline.title}
           </h2>
           <p className="text-sm text-pretty">
@@ -141,17 +144,7 @@ export function MailOverview({
                 }
               />
             ) : null}
-            {failed > 0 ? (
-              <NeedRow
-                tone="rose"
-                icon={TriangleAlert}
-                text={`${count(failed, "email", "emails")} couldn’t be imported`}
-                detail="In the last 30 days."
-                action={
-                  <NeedLink href={PROBLEMS_HREF}>See which rules</NeedLink>
-                }
-              />
-            ) : null}
+            <FailedMailRows emails={failedMail} />
             {rulesOn === 0 ? (
               rulesTotal === 0 ? (
                 <NeedRow
@@ -206,32 +199,5 @@ function NeedLink({
     >
       {children}
     </Link>
-  );
-}
-
-function NeedRow({
-  tone,
-  icon,
-  text,
-  detail,
-  action,
-}: {
-  tone: "rose" | "amber" | "indigo";
-  icon: typeof MailWarning;
-  text: string;
-  detail: string;
-  action: React.ReactNode;
-}) {
-  return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-      <IconTile icon={icon} tone={tone} size="sm" />
-      <div className="min-w-48 flex-1">
-        <p className="text-sm font-medium break-words text-pretty">{text}</p>
-        <p className="text-xs break-words text-muted-foreground text-pretty">
-          {detail}
-        </p>
-      </div>
-      {action}
-    </li>
   );
 }

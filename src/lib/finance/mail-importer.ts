@@ -524,6 +524,7 @@ async function recordOnce(
       parser: outcome.parser,
       status: outcome.status,
       error: outcome.status === "imported" ? null : outcome.reason,
+      dismissedAt: null,
     };
 
     let importId: string;

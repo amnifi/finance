@@ -26,7 +26,7 @@ export function MailTabs() {
   const pathname = usePathname();
   return (
     <nav aria-label="Mail">
-      <div className="grid max-w-md grid-cols-3 gap-1 rounded-xl bg-muted p-1">
+      <div className="grid max-w-md grid-cols-3 gap-1 rounded-xl border border-border/70 bg-muted/70 p-1">
         {TABS.map((tab) => {
           const active = pathname === tab.href;
           return (
@@ -35,10 +35,10 @@ export function MailTabs() {
               href={tab.href}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex min-h-11 items-center justify-center rounded-lg px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "flex min-h-8 items-center justify-center rounded-lg border border-transparent px-3 text-xs font-semibold transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 pointer-coarse:min-h-11",
                 active
-                  ? "bg-background text-foreground shadow-soft"
-                  : "text-muted-foreground hover:text-foreground",
+                  ? "bg-card text-foreground shadow-soft dark:border-input"
+                  : "text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground",
               )}
             >
               {tab.label}

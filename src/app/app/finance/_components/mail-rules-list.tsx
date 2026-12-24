@@ -64,7 +64,7 @@ export function MailRulesList({
     );
   }
   return (
-    <section aria-label="Rules" className="max-w-3xl space-y-3">
+    <section aria-label="Rules" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-48 flex-1 text-sm text-muted-foreground text-pretty">
           Each rule says which bank emails become transactions.

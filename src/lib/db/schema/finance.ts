@@ -553,6 +553,8 @@ export const financeEmailImports = pgTable(
     /** Which bank template recognised the message, for tracing a misparse. */
     parser: text("parser"),
     error: text("error"),
+    /** When the owner set a failed email aside; reading it again clears it. */
+    dismissedAt: timestamp("dismissed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

@@ -17,6 +17,8 @@ export type MailboxOption = {
   lastError: string | null;
   /** Gmail push is live, so new mail is read within a minute. */
   pushing: boolean;
+  /** ISO time of the last check that got through, found anything or not. */
+  lastCheckedAt: string | null;
 };
 
 /** A full-page link, not a client navigation: it ends on Google's consent screen. */
@@ -98,9 +100,9 @@ function AccountRow({ mailbox }: { mailbox: MailboxOption }) {
           </Button>
         }
         tone="destructive"
-        title="Remove this Gmail account?"
-        description={`Finance stops reading ${mailbox.email}, and its access is revoked at Google. Your emails and the transactions already imported stay.`}
-        confirmLabel="Remove"
+        title={<span className="wrap-anywhere">Remove {mailbox.email}?</span>}
+        description={`Finance stops reading this Gmail account, and its access is revoked at Google. Your emails and the transactions already imported stay.`}
+        confirmLabel="Remove account"
         successMessage="Gmail account removed"
         action={() => removeMailbox(mailbox.id)}
       />

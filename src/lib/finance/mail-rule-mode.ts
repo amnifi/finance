@@ -40,21 +40,44 @@ type RunFacts = {
   failed: number;
 };
 
+/** What a run logs when Google refuses the account's access. */
+export const ACCESS_LOST_ERROR =
+  "Gmail access expired or was revoked. Reconnect the mailbox.";
+
 /**
  * Whether bank emails are becoming transactions. `stopped` says the latest
- * run ended early for a reason other than an account that needs reconnecting,
- * which is listed as its own problem.
+ * run ended early and nothing has put it right since. An account that needs
+ * reconnecting is listed as its own problem instead.
+ *
+ * A check that finds no new mail leaves no run, so a failed run can stay the
+ * latest long after it was fixed. It is over once a later check got through,
+ * or, for lost access, once the account is active again. A partial run is
+ * different: it keeps its cursor, so the next check always logs a new run.
  */
 export function mailHealth(
-  mailboxes: readonly { email: string; status: string }[],
+  mailboxes: readonly {
+    email: string;
+    status: string;
+    lastCheckedAt: string | null;
+  }[],
   rulesOn: number,
-  latest: RunFacts | null,
+  latest: (RunFacts & { startedAt: string; error: string | null }) | null,
 ): { state: "working" | "attention" | "off"; stopped: boolean } {
   const broken = mailboxes.filter((m) => m.status !== "active");
+  const recovered =
+    latest?.outcome === "failed" &&
+    (latest.error === ACCESS_LOST_ERROR ||
+      mailboxes.some(
+        (m) =>
+          m.email === latest.mailboxEmail &&
+          m.lastCheckedAt !== null &&
+          Date.parse(m.lastCheckedAt) > Date.parse(latest.startedAt),
+      ));
   const stopped =
     rulesOn > 0 &&
     latest !== null &&
     latest.outcome !== "ok" &&
+    !recovered &&
     !broken.some((m) => m.email === latest.mailboxEmail);
   if (stopped || broken.length > 0) return { state: "attention", stopped };
   return { state: rulesOn > 0 ? "working" : "off", stopped };

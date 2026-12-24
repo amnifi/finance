@@ -202,7 +202,7 @@ export function MailRuleEditor({
   }
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="space-y-6">
       <div className="space-y-4">
         <Link
           href={RULES_HREF}

@@ -1,12 +1,13 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { AiUnavailableError } from "@/lib/ai/chat";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
 import { db } from "@/lib/db";
 import {
+  financeEmailImports,
   financeMailQueries,
   type MailSyncQueryLog,
 } from "@/lib/db/schema/finance";
@@ -181,6 +182,117 @@ export async function processSelectedMail(input: {
   } catch (error) {
     return mailError(error);
   }
+}
+
+/** Failed emails one call may dismiss. */
+const DISMISS_MAX = 50;
+
+export type RetriedMail = {
+  status: "imported" | "skipped" | "failed";
+  /** Why it was skipped or failed again. */
+  reason: string | null;
+};
+
+/** Reads one failed email again, say after adding the account it names. */
+export async function retryFailedMail(
+  importId: string,
+): Promise<ActionResult<RetriedMail>> {
+  const ctx = await authorize("finance.mail.import");
+  if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
+  const mine = and(
+    eq(financeEmailImports.userId, ctx.ownerId),
+    eq(financeEmailImports.id, String(importId)),
+  );
+  const [email] = await db.select().from(financeEmailImports).where(mine);
+  if (email?.status !== "failed") {
+    return { ok: false, error: "That email is no longer waiting." };
+  }
+  const mailbox = email.mailboxId
+    ? await getMailbox(ctx.ownerId, email.mailboxId)
+    : null;
+  if (!mailbox) {
+    return {
+      ok: false,
+      error: "The Gmail account it came from was removed. Dismiss it instead.",
+    };
+  }
+
+  try {
+    const result = await importSelectedMail({
+      ownerId: ctx.ownerId,
+      mailbox,
+      messageIds: [email.gmailMessageId],
+    });
+    if (result.error) return { ok: false, error: result.error };
+    const [after] = await db
+      .select({
+        status: financeEmailImports.status,
+        reason: financeEmailImports.error,
+      })
+      .from(financeEmailImports)
+      .where(mine);
+    if (!after) return { ok: false, error: "That email is no longer waiting." };
+    await audit(
+      ctx.user.id,
+      ctx.ownerId,
+      "finance.mail.retried",
+      "finance_email_import",
+      email.id,
+      { status: after.status },
+    );
+    revalidatePath("/app/finance", "layout");
+    return { ok: true, data: after };
+  } catch (error) {
+    if (error instanceof GmailApiError && error.status === 404) {
+      return {
+        ok: false,
+        error: "That email is no longer in Gmail. Dismiss it instead.",
+      };
+    }
+    return mailError(error);
+  }
+}
+
+/**
+ * Sets failed emails aside so they stop asking for attention, or brings them
+ * back. The email and its reason are kept, and History is unchanged.
+ */
+export async function dismissFailedMail(input: {
+  ids: string[];
+  restore?: boolean;
+}): Promise<ActionResult<{ changed: number }>> {
+  const ctx = await authorize("finance.mail.dismiss");
+  if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
+  const ids = [...new Set((input.ids ?? []).map(String))].slice(0, DISMISS_MAX);
+  if (ids.length === 0) return { ok: false, error: "Pick an email first." };
+  const restore = input.restore === true;
+  const rows = await db
+    .update(financeEmailImports)
+    .set({ dismissedAt: restore ? null : new Date() })
+    .where(
+      and(
+        eq(financeEmailImports.userId, ctx.ownerId),
+        eq(financeEmailImports.status, "failed"),
+        inArray(financeEmailImports.id, ids),
+      ),
+    )
+    .returning({ id: financeEmailImports.id });
+  if (rows.length === 0) {
+    return { ok: false, error: "That email is no longer waiting." };
+  }
+  await Promise.all(
+    rows.map((row) =>
+      audit(
+        ctx.user.id,
+        ctx.ownerId,
+        restore ? "finance.mail.restored" : "finance.mail.dismissed",
+        "finance_email_import",
+        row.id,
+      ),
+    ),
+  );
+  revalidatePath(MAIL_PATH, "layout");
+  return { ok: true, data: { changed: rows.length } };
 }
 
 export async function readMail(input: {

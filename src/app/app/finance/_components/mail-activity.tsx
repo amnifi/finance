@@ -217,7 +217,7 @@ export function MailActivityRail({
   const showMailbox = new Set(runs.map((r) => r.mailboxEmail)).size > 1;
 
   return (
-    <div className="surface max-w-3xl rounded-2xl p-4 sm:p-5">
+    <div className="surface rounded-2xl p-4 sm:p-5">
       <fieldset className="m-0 mb-4 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0">
         <legend className="sr-only">Filter history</legend>
         <FilterChip
