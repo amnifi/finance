@@ -805,7 +805,7 @@ const listMailQueriesTool = tool({
   name: "list_mail_queries",
   title: "Read saved mail queries",
   description:
-    "The owner's saved Gmail searches for bank and card alerts, with ids, the Gmail query each runs, and whether it imports new mail automatically (autoImport) and confirms what it imports (autoConfirm). Call before set_mail_automation.",
+    "The owner's mail rules: saved Gmail searches for bank and card alerts, shown in the app under Mail › Rules, with ids, the Gmail query each runs, and whether it imports new mail automatically (autoImport) and confirms what it imports (autoConfirm). Call before set_mail_automation.",
   input: z.object({}),
   write: false,
   run: async (_input, { ownerId }) =>
@@ -2163,7 +2163,7 @@ const setMailAutomationTool = tool({
   name: "set_mail_automation",
   title: "Automate mail query",
   description:
-    "Turn automatic import on or off for a saved mail query (id from list_mail_queries). With autoImport, matching emails from the last two days in every connected mailbox become needs_review transactions as they arrive. With autoConfirm as well, those are confirmed straight away and move balances, except mail Gmail could not verify as sent by an address or domain in the query's From conditions (at least one is required to turn autoConfirm on), rows in another currency or with the same amount on the same account within a day, or money-out rows whose Personal or Family choice would have to be asked (familyDefault ask), which still wait for review. autoConfirm needs autoImport. WARNING: autoConfirm posts transactions that change account balances immediately, with no human review, for every future matching email. Set autoConfirm true only when the owner explicitly asks for it; otherwise leave it unset or false so imports wait in needs_review. Not destructive (it can be turned off, but transactions already confirmed stay). Only the fields passed change.",
+    "Turn automatic import on or off for a saved mail query, a rule in the app (id from list_mail_queries). With autoImport, matching emails from the last two days in every connected mailbox become needs_review transactions as they arrive. With autoConfirm as well, those are confirmed straight away and move balances, except mail Gmail could not verify as sent by an address or domain in the query's From conditions (at least one is required to turn autoConfirm on), rows in another currency or with the same amount on the same account within a day, or money-out rows whose Personal or Family choice would have to be asked (familyDefault ask), which still wait for review. autoConfirm needs autoImport. WARNING: autoConfirm posts transactions that change account balances immediately, with no human review, for every future matching email. Set autoConfirm true only when the owner explicitly asks for it; otherwise leave it unset or false so imports wait in needs_review. Not destructive (it can be turned off, but transactions already confirmed stay). Only the fields passed change.",
   input: z.object({
     id,
     autoImport: z.boolean().optional(),
