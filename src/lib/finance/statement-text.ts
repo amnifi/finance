@@ -94,6 +94,8 @@ const LABEL_WORDS = new Set(
 );
 /** Half of `Minimum Amount Due`, whatever else its cell says. */
 const MINIMUM = /\bmin(?:imum)?\b/i;
+/** Words that, above a label, make it name a different figure. */
+const CHANGES_LABEL = /\b(?:min(?:imum)?|previous|opening)\b/i;
 /** The signs a box may print between its figures. */
 const OPERATOR = /^[+=−-]$/;
 /** A line that names someone or somewhere, so it is never narration. */
@@ -322,13 +324,13 @@ function labelColumns(
 }
 
 /**
- * The balance a column's labels name, or null. A word above that could belong
- * to the label is part of it: half a label never counts.
+ * The balance a column's labels name, or null. Words above that don't make a
+ * longer label are a title, unless they would change which balance it is.
  */
 function balanceName({ above, below }: Column): string | null {
   const joined = `${above} ${below}`.trim();
   if (BALANCE_LABEL.test(joined)) return joined;
-  return !partOfLabel(above) && BALANCE_LABEL.test(below) ? below : null;
+  return !CHANGES_LABEL.test(above) && BALANCE_LABEL.test(below) ? below : null;
 }
 
 /** The figure line's cells, each figure with the currency and mark beside it. */
@@ -390,7 +392,10 @@ function underMinimum(above: string, line: string): boolean {
     !!due &&
     [...above.matchAll(PIECE)].some(
       (m) =>
-        /\bmin(?:imum|\.)?$/i.test(m[0]) &&
+        // A whole `Minimum Amount Due` above says nothing of this line.
+        MINIMUM.test(m[0]) &&
+        !/\bdues?\b/i.test(m[0]) &&
+        !MONEY.test(m[0]) &&
         m.index < due.index + due[0].length &&
         m.index + m[0].length > due.index,
     )

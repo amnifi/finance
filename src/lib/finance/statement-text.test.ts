@@ -1407,3 +1407,21 @@ describe("a number broken over every line that is sent", () => {
     expect(sent).toContain("250.00");
   });
 });
+
+describe("Amount Due on its own line under a Minimum", () => {
+  const send = (upper: string) =>
+    under(
+      [upper, at([0, "Amount Due"], [30, "200.00"]), ROW].map((t) => row(t)),
+    ).join("\n");
+
+  it.each(["Minimum (5%)", "Minimum*1", "Min. 5%", "Minimum"])(
+    "is not sent under %j",
+    (upper) => {
+      expect(send(upper)).not.toContain("200.00");
+    },
+  );
+
+  it("is sent under a whole Minimum Amount Due line", () => {
+    expect(send("Minimum Amount Due 100.00")).toContain("200.00");
+  });
+});

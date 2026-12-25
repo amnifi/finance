@@ -883,6 +883,11 @@ describe("a title above a one-line summary box", () => {
     "Summary of Charges",
     "Credit Card Statement",
     "Current Statement",
+    "Credit Card",
+    "Current Dues",
+    "Card Dues",
+    "Payment Due",
+    "Total Outstanding",
   ])("%s", (title) => {
     it.each(["", "Rs. "])(
       "is no part of a label (figures %j)",
