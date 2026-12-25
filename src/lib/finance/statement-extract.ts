@@ -10,8 +10,8 @@
 import { AiUnavailableError, chat, parseJsonAnswer } from "@/lib/ai/chat";
 import { aiLimitReached } from "./ai-limit";
 import { parseAmount } from "./model";
+import { columnSides } from "./statement-columns";
 import {
-  columnSide,
   couldHoldMoney,
   type Direction,
   daysIn,
@@ -140,7 +140,11 @@ function answered(value: unknown): number | null {
   return minor ?? refuse(UNREADABLE);
 }
 
-type Row = Omit<StatementLine, "position"> & { at: number; figure: Figure };
+type Row = Omit<StatementLine, "position"> & {
+  at: number;
+  figure: Figure;
+  balanceFigure: Figure | null;
+};
 
 /** A reference counts only when printed whole, and long enough to mean one. */
 function readReference(value: unknown, text: string): string | null {
@@ -201,6 +205,7 @@ function readRow(
   return {
     at,
     figure,
+    balanceFigure: balance,
     day,
     description: str(entry.description, 140) ?? "Statement line",
     reference: readReference(entry.reference, rowLines(table, at).join("\n")),
@@ -214,13 +219,16 @@ function readRow(
  * A card prints no running balance, so only a Cr mark or a separate column
  * can show that a line is money in.
  */
-function proveCardDirections(rows: Row[], { columns }: Layout): void {
+function proveCardDirections(
+  rows: Row[],
+  sides: Sides,
+  { columns }: Layout,
+): void {
   const marked = rows.some((r) => markedAs(r.figure, "card") === "credit");
   for (const row of rows) {
-    const pair = columns[row.at]?.pair;
-    if (pair && columnSide(pair, row.figure.end) !== row.direction) {
-      refuse(MIXED_UP);
-    }
+    const headed = !!columns[row.at]?.headings;
+    const side = markedAs(row.figure, "card") ? null : sides.get(row.at);
+    if (side && side !== row.direction) refuse(MIXED_UP);
     if (marked) {
       if (
         (markedAs(row.figure, "card") === "credit") !==
@@ -228,13 +236,20 @@ function proveCardDirections(rows: Row[], { columns }: Layout): void {
       ) {
         refuse(MIXED_UP);
       }
-    } else if (!pair && row.direction === "credit") {
+    } else if (headed ? side !== row.direction : row.direction === "credit") {
       refuse(
         "This statement doesn't show which lines are money in, so it can't be checked.",
       );
     }
   }
 }
+
+/** Each row's column, by the line it is on. */
+type Sides = ReadonlyMap<number, Direction | null>;
+
+/** The direction the print gives a row: its mark, or else its column. */
+const shown = (row: Row, kind: Kind, sides: Sides) =>
+  markedAs(row.figure, kind) ?? sides.get(row.at) ?? null;
 
 const movement = (
   line: { direction: Direction; amount: number },
@@ -275,30 +290,29 @@ function runningOrders<T extends Omit<StatementLine, "position">>(
   );
 }
 
-/** The direction the print gives a row, by its mark or else its column. */
-function shown({ figure, at }: Row, { columns }: Layout): Direction | null {
-  const pair = columns[at]?.pair;
-  return (
-    markedAs(figure, "bank") ?? (pair ? columnSide(pair, figure.end) : null)
-  );
-}
+type Printed = { opening: number[]; closing: number[] };
+type Reading = {
+  opening: number | null;
+  closing: number;
+  directions: Map<number, Direction | null>;
+};
 
 /**
- * What the balances alone say in one reading order: the two ends and each row's
- * direction. Null when they, the columns or the marks rule that order out.
+ * What the balances say in one reading order: the two ends and each row's
+ * direction. Null when they, or what is shown of a row, rule that order out.
  */
 function readingOf(
   order: Row[],
   start: number | null,
   closings: number[],
-  layout: Layout,
-): string | null {
-  const directions: [number, Direction | null][] = [];
+  show: (row: Row) => Direction | null,
+): Reading | null {
+  const directions = new Map<number, Direction | null>();
   let before = start;
   let opening = start;
   for (const row of order) {
     const after = row.balanceAfter ?? 0;
-    const print = shown(row, layout);
+    const print = show(row);
     let direction = print;
     if (before !== null) {
       if (Math.abs(after - before) !== row.amount) return null;
@@ -307,59 +321,72 @@ function readingOf(
     } else if (direction) {
       opening = after - movement({ direction, amount: row.amount }, "bank");
     }
-    directions.push([row.at, direction]);
+    directions.set(row.at, direction);
     before = after;
   }
-  if (closings.length > 0 && !closings.includes(before ?? 0)) return null;
-  return `${opening} ${before} ${directions.sort((a, b) => a[0] - b[0])}`;
+  const closing = before ?? 0;
+  if (closings.length > 0 && !closings.includes(closing)) return null;
+  return { opening, closing, directions };
+}
+
+/** Every reading the dates, the balances and `show` allow, each once. */
+function readingsOf(
+  rows: Row[],
+  printed: Printed,
+  show: (row: Row) => Direction | null,
+): Reading[] {
+  const starts = printed.opening.length > 0 ? printed.opening : [null];
+  const found = dateOrders(rows).flatMap((order) =>
+    starts.flatMap(
+      (start) => readingOf(order, start, printed.closing, show) ?? [],
+    ),
+  );
+  const distinct = new Map(
+    found.map((r) => {
+      const said = [...r.directions].sort((a, b) => a[0] - b[0]);
+      return [`${r.opening} ${r.closing} ${said}`, r];
+    }),
+  );
+  return [...distinct.values()];
+}
+
+/**
+ * Each row's column. What the balances prove without any column, when they can
+ * be read only one way, teaches which column is which.
+ */
+function sidesOf(rows: Row[], layout: Layout, kind: Kind): Sides {
+  let proven: Reading | undefined;
+  if (kind === "bank") {
+    const printed = printedBalances(layout.table, layout.whole, kind);
+    const only = readingsOf(rows, printed, (row) => markedAs(row.figure, kind));
+    if (only.length === 1) proven = only[0];
+  }
+  const sides = columnSides(
+    rows.map((row) => ({
+      amount: row.figure,
+      balance: row.balanceFigure,
+      columns: layout.columns[row.at],
+      proven: proven?.directions.get(row.at) ?? null,
+    })),
+  );
+  return new Map(rows.map((row, i) => [row.at, sides[i]]));
 }
 
 /**
  * Refuses when the dates leave both orders open and the two do not say the
  * same of both ends and every row.
  */
-function refuseTwoReadings(
-  rows: Row[],
-  printed: { opening: number[]; closing: number[] },
-  layout: Layout,
-): void {
-  const orders = dateOrders(rows);
-  if (orders.length < 2) return;
-  const starts = printed.opening.length > 0 ? printed.opening : [null];
-  const readings = new Set(
-    orders.flatMap((order) =>
-      starts.flatMap(
-        (start) => readingOf(order, start, printed.closing, layout) ?? [],
-      ),
-    ),
-  );
+function refuseTwoReadings(rows: Row[], printed: Printed, sides: Sides): void {
+  if (dateOrders(rows).length < 2) return;
   // With no printed opening, an unshown direction leaves it unknown too.
-  if (readings.size > 1) {
+  if (
+    readingsOf(rows, printed, (row) => shown(row, "bank", sides)).length > 1
+  ) {
     refuse(
       printed.opening.length > 0
         ? "These rows add up in either order, with different money in and out, so they can't be checked."
         : FIRST_UNPROVEN,
     );
-  }
-}
-
-/**
- * With no printed opening, nothing adds up to the oldest row's balance, so its
- * direction has to show in the columns: level with a proven row of the same
- * kind, or clearly under its own heading. A Cr or Dr mark also shows it.
- */
-function proveOldest(oldest: Row, others: Row[], { columns }: Layout): void {
-  if (markedAs(oldest.figure, "bank")) return;
-  const level = others.filter(
-    (row) => Math.abs(row.figure.end - oldest.figure.end) <= 1,
-  );
-  if (level.some((row) => row.direction !== oldest.direction)) {
-    refuse(FIRST_UNPROVEN);
-  }
-  if (level.length > 0) return;
-  const pair = columns[oldest.at]?.pair;
-  if (!pair || columnSide(pair, oldest.figure.end) !== oldest.direction) {
-    refuse(FIRST_UNPROVEN);
   }
 }
 
@@ -372,6 +399,7 @@ function proveOldest(oldest: Row, others: Row[], { columns }: Layout): void {
 function ends(
   rows: Row[],
   layout: Layout,
+  sides: Sides,
   kind: Kind,
 ): { opening: number; closing: number } {
   const printed = printedBalances(layout.table, layout.whole, kind);
@@ -385,7 +413,7 @@ function ends(
     return { opening, closing };
   }
 
-  refuseTwoReadings(rows, printed, layout);
+  refuseTwoReadings(rows, printed, sides);
   const orders = runningOrders(rows, kind);
   const balances = new Set(rows.map((r) => r.balanceAfter));
   const startOf = (order: Row[]) =>
@@ -410,7 +438,10 @@ function ends(
       ? startOf(tied)
       : printed.opening[0];
   } else {
-    proveOldest(tied[0], tied.slice(1), layout);
+    // Nothing adds up to the oldest row's balance, so the print must show it.
+    if (shown(tied[0], kind, sides) !== tied[0].direction) {
+      refuse(FIRST_UNPROVEN);
+    }
     opening = startOf(tied);
   }
 
@@ -585,16 +616,19 @@ async function extract(
     checkSaid(answer.opening, printed.opening);
     checkSaid(answer.closing, printed.closing);
   }
-  if (kind === "card") proveCardDirections(rows, layout);
-  const { opening, closing } = ends(rows, layout, kind);
+  const sides = sidesOf(rows, layout, kind);
+  if (kind === "card") proveCardDirections(rows, sides, layout);
+  const { opening, closing } = ends(rows, layout, sides, kind);
   // No row may stand in the other column, however well the sums work out.
   for (const row of rows) {
-    const pair = layout.columns[row.at]?.pair;
-    const side = pair && columnSide(pair, row.figure.end);
+    const side = shown(row, kind, sides);
     if (side && side !== row.direction) refuse(MIXED_UP);
   }
   const lines: StatementLine[] = rows.map(
-    ({ at: _at, figure: _figure, ...row }, position) => ({ position, ...row }),
+    (
+      { at: _at, figure: _figure, balanceFigure: _balance, ...row },
+      position,
+    ) => ({ position, ...row }),
   );
 
   const from = agreed(said.map((a) => printedDay(layout, a.period_start)));

@@ -114,12 +114,15 @@ export const wholeRupees = (table: string[]) =>
   !table.some((line) => numbersIn(line).some((f) => f.paise));
 
 type Span = { start: number; end: number };
-/** A heading's cell, reaching as far right as the figures under it. */
-type Column = Span & { reach: number };
+type Heading = Span & { side: Direction | "balance" };
 export type Columns = {
-  /** Separate money-out and money-in columns, when the heading has both. */
-  pair: { debit: Span; credit: Span } | null;
-  money: Column[];
+  /**
+   * The Debit, Credit and Balance headings, left to right, when money out and
+   * money in have columns of their own.
+   */
+  headings: Heading[] | null;
+  /** Where the money columns lie: no figure outside this is under one. */
+  money: Span | null;
   amount: boolean;
   balance: boolean;
 };
@@ -133,48 +136,54 @@ const AMOUNT_COLUMN = /\b(?:amount|amt)\b/i;
 
 export function columnsOf(heading: string): Columns {
   // A cell is the words up to a gap of two or more spaces.
-  const cells = [...heading.matchAll(/\S+(?: \S+)*/g)].flatMap((m) => {
+  const cells = [...heading.matchAll(/\S+(?: \S+)*/g)].map((m) => {
     const text = m[0];
     const column = !NOT_A_COLUMN.test(text);
     const out = column && OUT_COLUMN.test(text);
     const into = column && IN_COLUMN.test(text);
     const balance = BALANCE_COLUMN.test(text);
     const amount = AMOUNT_COLUMN.test(text);
-    if (!out && !into && !balance && !amount) return [];
     const end = m.index + text.length;
-    return [{ start: m.index, end, reach: end, out, into, balance, amount }];
+    return { start: m.index, end, out, into, balance, amount };
   });
+  const isMoney = (c: (typeof cells)[number]) =>
+    c.out || c.into || c.balance || c.amount;
+  const money = cells.filter(isMoney);
   // "Debit / Credit" is one column, which says nothing of direction.
   const debit = cells.findLast((c) => c.out && !c.into);
   const credit = cells.findLast((c) => c.into && !c.out);
+  const balance = cells.findLast((c) => c.balance);
+  const headed = (cell: Span, side: Heading["side"]): Heading => ({
+    start: cell.start,
+    end: cell.end,
+    side,
+  });
+  const after = cells.slice(cells.findLastIndex(isMoney) + 1)[0];
   return {
-    pair: debit && credit ? { debit, credit } : null,
-    money: cells.map(({ start, end, reach }) => ({ start, end, reach })),
+    headings:
+      debit && credit
+        ? [
+            headed(debit, "debit"),
+            headed(credit, "credit"),
+            ...(balance ? [headed(balance, "balance")] : []),
+          ].sort((a, b) => a.start - b.start)
+        : null,
+    money:
+      money.length > 0
+        ? { start: money[0].start, end: after?.start ?? Infinity }
+        : null,
     amount: cells.some((c) => c.amount || c.out || c.into),
-    balance: cells.some((c) => c.balance),
+    balance: !!balance,
   };
 }
 
 /** How far a figure may sit from its heading and still be under it. */
 const COLUMN_SLACK = 3;
 
-const under = (figure: Figure, start: number, end: number) =>
-  figure.start < end + COLUMN_SLACK && figure.end > start - COLUMN_SLACK;
-
-/** Right-aligned figures may end well past a short heading. */
-function widen(columns: Columns, line: string): void {
-  for (const figure of numbersIn(line)) {
-    for (const column of columns.money) {
-      if (under(figure, column.start, column.end)) {
-        column.reach = Math.max(column.reach, figure.end);
-      }
-    }
-  }
-}
-
 /**
  * The money on a line. With paise printed, only figures with paise count.
- * Otherwise only those under a money column.
+ * Otherwise only those from the first money column on, up to any column that
+ * follows the last.
  */
 export function moneyOn(
   line: string,
@@ -182,28 +191,24 @@ export function moneyOn(
   columns: Columns | null,
 ): Figure[] {
   if (!whole) return numbersIn(line).filter((f) => f.paise);
-  return numbersIn(line).filter((f) =>
-    columns?.money.some((c) => under(f, c.start, c.reach)),
+  const money = columns?.money;
+  if (!money) return [];
+  return numbersIn(line).filter(
+    (f) => f.end > money.start - COLUMN_SLACK && f.start < money.end,
   );
 }
+
+/** Page labels and clock times, which a dated line may carry beside no money. */
+const NOT_MONEY = /\bpage\s+\d+(?:\s+of\s+\d+)?|\b\d{1,2}:\d{2}(?::\d{2})?\b/gi;
 
 /**
  * Whether a row's first line holds anything that could be money, wherever it
  * sits. A serial number before the date is not.
  */
 export const couldHoldMoney = (line: string) =>
-  numbersIn(line.replace(SERIAL, spaces)).some((f) => f.minor > 0);
-
-/** Which column a figure ending at `end` is in; null when it is not clear. */
-export function columnSide(
-  pair: NonNullable<Columns["pair"]>,
-  end: number,
-): Direction | null {
-  const debit = Math.abs(end - pair.debit.end);
-  const credit = Math.abs(end - pair.credit.end);
-  if (Math.abs(debit - credit) < COLUMN_SLACK) return null;
-  return debit < credit ? "debit" : "credit";
-}
+  numbersIn(line.replace(SERIAL, spaces).replace(NOT_MONEY, spaces)).some(
+    (f) => f.minor > 0,
+  );
 
 /** An overdrawn bank balance and a card in credit are both negative. */
 export function signed(figure: Figure, kind: Kind): number {
@@ -294,7 +299,6 @@ export function layoutOf(table: string[]): Layout {
   let latest: Columns | null = null;
   const columns = table.map((line) => {
     if (isHeading(line)) latest = columnsOf(line);
-    else if (latest) widen(latest, line);
     return latest;
   });
   return { table, whole: wholeRupees(table), columns };

@@ -1049,16 +1049,19 @@ describe("one day, either way round", () => {
     },
   );
 
-  it("refuses a column the claimed direction contradicts", async () => {
+  it("does not let a heading veto what the balances prove", async () => {
     const lines = [
       HEADS,
       "Opening Balance 1,000.00",
       day("100.00", "", "1,100.00"),
       "Closing Balance 1,100.00",
     ];
-    expect(await reasonOf([row(3, "02", "credit", "100.00")], lines)).toMatch(
-      MIXED,
-    );
+    expect(
+      await reasonOf([row(3, "02", "credit", "100.00")], lines),
+    ).toBeNull();
+    expect(
+      await reasonOf([row(3, "02", "debit", "100.00")], lines),
+    ).not.toBeNull();
   });
 });
 
@@ -1199,4 +1202,154 @@ describe("a short figure far right of its heading", () => {
     ];
     expect(await reasonOf(rows, printed, "card")).toBeNull();
   });
+});
+
+describe("columns found from the whole table", () => {
+  type Way = "debit" | "credit";
+  type Spent = { day: string; way: Way; amount: number };
+  type Align = "left" | "right" | "centre";
+  const aligned = (word: string, width: number, align: Align) => {
+    const left = { left: 0, right: width - word.length, centre: -1 }[align];
+    const before = left < 0 ? Math.floor((width - word.length) / 2) : left;
+    return `${" ".repeat(before)}${word}`.padEnd(width);
+  };
+  const spent = (day: string, way: Way, amount: number): Spent => ({
+    day,
+    way,
+    amount,
+  });
+  const cases: Record<string, Spent[]> = {
+    "several days": [
+      spent("02", "debit", 100),
+      spent("03", "credit", 300),
+      spent("04", "debit", 50),
+      spent("05", "credit", 25),
+    ],
+    "one day, two debits": [
+      spent("02", "debit", 100),
+      spent("02", "debit", 100),
+    ],
+    "one day, two credits": [
+      spent("02", "credit", 100),
+      spent("02", "credit", 100),
+    ],
+    "one day, mixed": [
+      spent("02", "debit", 100),
+      spent("02", "credit", 300),
+      spent("02", "debit", 50),
+    ],
+  };
+  const layouts = (["left", "right", "centre"] as const).flatMap((align) =>
+    [12, 16, 18, 24].flatMap((width) =>
+      [true, false].flatMap((paise) =>
+        (["both ends", "opening only", "no ends"] as const).flatMap((ends) =>
+          [false, true].map((newest) => ({
+            name: `${align} ${width} ${paise ? "paise" : "whole"}, ${ends}, ${newest ? "newest" : "oldest"} first`,
+            align,
+            width,
+            paise,
+            ends,
+            newest,
+          })),
+        ),
+      ),
+    ),
+  );
+
+  function printed(
+    rows: Spent[],
+    { align, width, paise, ends, newest }: (typeof layouts)[number],
+  ) {
+    const money = (n: number) =>
+      n.toLocaleString("en-IN", { minimumFractionDigits: paise ? 2 : 0 });
+    const words = `${"Date".padEnd(12)}${"Narration".padEnd(20)}`;
+    const heads =
+      words +
+      ["Debit", "Credit", "Balance"]
+        .map((h) => aligned(h, width, align))
+        .join("");
+    let balance = 1000;
+    const done = rows.map((r) => {
+      balance += r.way === "credit" ? r.amount : -r.amount;
+      const cell = (way: Way) =>
+        (r.way === way ? money(r.amount) : "").padStart(width);
+      return {
+        way: r.way,
+        day: r.day,
+        amount: money(r.amount),
+        text: `${`${r.day}/12/26`.padEnd(12)}${"SAMPLE".padEnd(20)}${cell("debit")}${cell("credit")}${money(balance).padStart(width)}`,
+      };
+    });
+    const listed = newest ? done.reverse() : done;
+    const start = ends === "no ends" ? [] : [`Opening Balance ${money(1000)}`];
+    const table = [
+      heads,
+      ...start,
+      ...listed.map((r) => r.text),
+      ...(ends === "both ends" ? [`Closing Balance ${money(balance)}`] : []),
+    ];
+    return { table, listed, first: start.length + 2 };
+  }
+
+  /** Whether the answer claiming `ways` is accepted, for every choice. */
+  async function accepted(rows: Spent[], layout: (typeof layouts)[number]) {
+    const { table, listed, first } = printed(rows, layout);
+    const results: { truth: boolean; ok: boolean; flips: number }[] = [];
+    for (let choice = 0; choice < 1 << listed.length; choice++) {
+      const answered = listed.map((r, i) => {
+        const flip = (choice >> i) & 1;
+        const other = r.way === "debit" ? "credit" : "debit";
+        return row(first + i, r.day, flip ? other : r.way, r.amount);
+      });
+      const ok = (await reasonOf(answered, table)) === null;
+      const flips = choice.toString(2).replaceAll("0", "").length;
+      results.push({ truth: choice === 0, ok, flips });
+    }
+    return results;
+  }
+
+  it.each(Object.keys(cases))(
+    "never accepts a wrong answer: %s",
+    async (name) => {
+      const wrong: string[] = [];
+      for (const layout of layouts) {
+        const results = await accepted(cases[name], layout);
+        if (results.some((r) => !r.truth && r.ok)) wrong.push(layout.name);
+      }
+      expect(wrong).toEqual([]);
+    },
+  );
+
+  it("accepts the truth over several days in every layout", async () => {
+    const refused: string[] = [];
+    for (const layout of layouts) {
+      const [truth] = await accepted(cases["several days"], layout);
+      if (!truth.ok) refused.push(layout.name);
+    }
+    expect(refused).toEqual([]);
+  });
+
+  /** One-day truths refused: nothing printed says which order or column. */
+  it("refuses a one-day truth only where nothing can prove it", async () => {
+    const refused: string[] = [];
+    for (const layout of layouts) {
+      for (const name of Object.keys(cases).slice(1)) {
+        const [truth] = await accepted(cases[name], layout);
+        if (!truth.ok) refused.push(`${name}: ${layout.name}`);
+      }
+    }
+    // A printed opening, or a heading over its own figures, always proves it.
+    expect(
+      refused.filter((r) => !r.includes("no ends") || r.includes("right")),
+    ).toEqual([]);
+    console.info(refused.join("\n"));
+  });
+
+  it.each(["Page 2 of 5", "10:35:22  Page 2"])(
+    "takes %s on a dated line for no money",
+    async (words) => {
+      const lines = [...table, `01/12/2026  ${words}`];
+      expect(await reasonOf([store, employer], lines)).toBeNull();
+    },
+  );
 });
