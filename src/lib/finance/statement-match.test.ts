@@ -92,13 +92,15 @@ describe("reference", () => {
     expect(out.lines).toEqual([matched(0, "r1")]);
   });
 
-  it("needs the same amount and side", () => {
+  it("does not match across a different amount or side", () => {
     const reference = "612345678901";
     const rows = [
       row({ id: "amount", day: "2026-11-02", reference, amount: 25001 }),
       row({ id: "side", day: "2026-11-02", reference, direction: "credit" }),
     ];
-    expect(run([line({ reference })], rows).lines).toEqual([missing(0)]);
+    expect(run([line({ reference })], rows).lines).toEqual([
+      unclear(0, "amount"),
+    ]);
   });
 
   it("does not pair differing references on the same day and amount", () => {
@@ -106,8 +108,8 @@ describe("reference", () => {
       [line({ reference: "612345678901" })],
       [row({ reference: "999999000111" })],
     );
-    expect(out.lines).toEqual([missing(0)]);
-    expect(out.booksOnly).toEqual([{ id: "r1", mayBeNext: false }]);
+    expect(out.lines).toEqual([unclear(0, "r1")]);
+    expect(out.booksOnly).toEqual([]);
   });
 
   it("takes a reference that contains the other as equal", () => {
@@ -129,6 +131,9 @@ describe("reference", () => {
     ["one digit repeated", "000000000000"],
     ["hidden", "[hidden] 1234"],
     ["masked by the bank", "XXXXXXXX1234"],
+    ["two x before digits", "XX1234"],
+    ["two x after digits", "1234XX"],
+    ["no digit", "autopay"],
   ])("ignores a %s reference", (_name, reference) => {
     // Not matched across days by it...
     expect(
@@ -164,6 +169,144 @@ describe("reference", () => {
     );
     expect(out.lines).toEqual([unclear(0, "b", "a")]);
     expect(out.booksOnly).toEqual([]);
+  });
+});
+
+describe("weak references", () => {
+  const far = (mine: string, theirs: string) =>
+    run(
+      [line({ reference: mine })],
+      [row({ day: "2026-11-02", reference: theirs })],
+    ).lines;
+
+  it.each([
+    ["digits inside a longer number", "000456", "612300045699"],
+    ["a word without digits", "autopay", "UPI/512345000111/AUTOPAY"],
+    ["digits that only end a number", "123456", "99123456"],
+    ["a bounded one with 5 digits", "AB12345", "X/AB12345"],
+  ])("does not take %s as the same", (_name, mine, theirs) => {
+    expect(far(mine, theirs)).toEqual([missing(0)]);
+    expect(far(theirs, mine)).toEqual([missing(0)]);
+  });
+
+  it.each([
+    ["6 equal characters", "A12345", "a12345"],
+    ["6 digits between marks", "123456", "CHQ/123456/PAY"],
+    ["6 digits after leading zeros", "123456", "CHQ/000123456"],
+    ["10 characters anywhere", "1234567890", "AB1234567890CD"],
+  ])("takes %s as the same", (_name, mine, theirs) => {
+    expect(far(mine, theirs)).toEqual([matched(0, "r1")]);
+    expect(far(theirs, mine)).toEqual([matched(0, "r1")]);
+  });
+});
+
+describe("a payment that may be recorded", () => {
+  const upi = "612345678901";
+  const bank = "S98765432";
+
+  it("asks when the bank printed its own reference", () => {
+    const out = run([line({ reference: bank })], [row({ reference: upi })]);
+    expect(out.lines).toEqual([unclear(0, "r1")]);
+    expect(out.booksOnly).toEqual([]);
+  });
+
+  it.each([`UPI/${upi}/PAY`, "UPI 6123 4567 8901 PAY"])(
+    "matches on any day by the row's reference in %s",
+    (description) => {
+      const out = run(
+        [line({ reference: bank, description })],
+        [row({ day: "2026-11-02", reference: upi })],
+      );
+      expect(out.lines).toEqual([matched(0, "r1")]);
+    },
+  );
+
+  it("pairs by day when the description names the row's reference", () => {
+    const description = `UPI/${upi}/PAY`;
+    const out = run(
+      [line({ reference: bank, description })],
+      [row({ id: "a", reference: upi }), row({ id: "b", reference: upi })],
+    );
+    expect(out.lines).toEqual([unclear(0, "a", "b")]);
+  });
+
+  it("does not read a reference under 10 characters from the description", () => {
+    const out = run(
+      [line({ reference: bank, description: "UPI/123456789/PAY" })],
+      [row({ day: "2026-11-02", reference: "123456789" })],
+    );
+    expect(out.lines).toEqual([missing(0)]);
+  });
+
+  it("is missing only with no such row within 3 days", () => {
+    const out = run(
+      [line({ reference: bank })],
+      [row({ day: "2026-11-14", reference: upi })],
+    );
+    expect(out.lines).toEqual([missing(0)]);
+  });
+
+  it("finds one of two missing when the other has the line's reference", () => {
+    const out = run(
+      [
+        line({ position: 0, reference: bank }),
+        line({ position: 1, reference: upi }),
+      ],
+      [row({ reference: upi })],
+    );
+    expect(out.lines).toEqual([missing(0), matched(1, "r1")]);
+  });
+
+  it("looks at leftover lines and rows together", () => {
+    const lines = [
+      line({ position: 0, reference: bank }),
+      line({ position: 1, reference: "S11112222", day: "2026-11-12" }),
+    ];
+    const rows = [
+      row({ id: "a", reference: upi }),
+      row({ id: "b", reference: "512345000111", status: "ignored" }),
+    ];
+    const expected = [unclear(0, "a", "b"), unclear(1, "a", "b")];
+    expect(run(lines, rows).lines).toEqual(expected);
+    expect(run([...lines].reverse(), [...rows].reverse()).lines).toEqual(
+      expected,
+    );
+  });
+
+  it("asks when a long reference fits a row with another amount", () => {
+    const out = run(
+      [line({ reference: upi })],
+      [row({ day: "2026-11-02", reference: upi, amount: 26000 })],
+    );
+    expect(out.lines).toEqual([unclear(0, "r1")]);
+    expect(out.booksOnly).toEqual([]);
+  });
+
+  it("asks the same when the long reference is in the description", () => {
+    const out = run(
+      [line({ description: `UPI/${upi}/PAY` })],
+      [row({ day: "2026-11-02", reference: upi, amount: 26000 })],
+    );
+    expect(out.lines).toEqual([unclear(0, "r1")]);
+  });
+
+  it("does not ask for a short reference with another amount", () => {
+    const out = run(
+      [line({ reference: "123456" })],
+      [row({ day: "2026-11-02", reference: "123456", amount: 26000 })],
+    );
+    expect(out.lines).toEqual([missing(0)]);
+  });
+
+  it("does not offer a matched row for its reference", () => {
+    const out = run(
+      [
+        line({ position: 0, reference: upi }),
+        line({ position: 1, reference: upi, amount: 26000 }),
+      ],
+      [row({ reference: upi })],
+    );
+    expect(out.lines).toEqual([matched(0, "r1"), missing(1)]);
   });
 });
 
@@ -290,10 +433,16 @@ describe("day passes", () => {
       expect(out.lines).toEqual([unclear(0, "a", "b"), missing(1)]);
     });
 
-    it("is missing when the references differ", () => {
+    it("is unclear even when the references differ", () => {
       const rows = held.map((r) => ({ ...r, reference: "333333444444" }));
       const out = run([line(), on("2026-11-12", "111111222222")], rows);
-      expect(out.lines).toEqual([unclear(0, "a", "b"), missing(1)]);
+      expect(out.lines).toEqual([unclear(0, "a", "b"), unclear(1, "a", "b")]);
+    });
+
+    it("is unclear when the held rows are ignored ones", () => {
+      const rows = held.map((r) => ({ ...r, status: "ignored" }));
+      const out = run([line(), on("2026-11-12")], rows);
+      expect(out.lines).toEqual([unclear(0, "a", "b"), unclear(1, "a", "b")]);
     });
 
     it("is never offered a row a line has matched", () => {
@@ -535,6 +684,22 @@ describe("whole statements", () => {
     line({ position: 201, amount, day: "2026-11-12" }),
   );
   rows.push(row({ id: "held-a", amount }), row({ id: "held-b", amount }));
+  // Differing, repeated and contained references, and ignored rows.
+  const extra = (position: number, more: Partial<StatementLine>) =>
+    lines.push(line({ position, amount: 900_000 + position * 100, ...more }));
+  const recorded = (id: string, position: number, more: Partial<BookRow>) =>
+    rows.push(row({ id, amount: 900_000 + position * 100, ...more }));
+  extra(202, { reference: "S98765432" });
+  recorded("differs", 202, { reference: "612345678901" });
+  extra(203, { reference: "512345000111" });
+  recorded("twice-a", 203, { reference: "512345000111", day: "2026-11-02" });
+  recorded("twice-b", 203, { reference: "512345000111", day: "2026-11-20" });
+  extra(204, { reference: "UPI/712345678901/PAY" });
+  recorded("inside", 204, { reference: "712345678901", day: "2026-11-02" });
+  extra(205, {});
+  lines.push(line({ position: 206, amount: 920_500, day: "2026-11-12" }));
+  recorded("ignored-a", 205, { status: "ignored" });
+  recorded("ignored-b", 205, { status: "ignored" });
   const mixed = (l: StatementLine[], r: BookRow[]) =>
     run(l, r, { accountIds: ["bank", "two"], trackedSince: "2026-11-10" });
 
@@ -554,9 +719,14 @@ describe("whole statements", () => {
     const expected = mixed(lines, rows);
     expect(lines.length).toBeGreaterThanOrEqual(30);
     expect(new Set(expected.lines.map((l) => l.outcome)).size).toBe(4);
-    expect(expected.lines.slice(-2)).toEqual([
+    expect(expected.lines.slice(-7)).toEqual([
       unclear(200, "held-a", "held-b"),
       unclear(201, "held-a", "held-b"),
+      unclear(202, "differs"),
+      unclear(203, "twice-a", "twice-b"),
+      matched(204, "inside"),
+      unclear(205, "ignored-a", "ignored-b"),
+      unclear(206, "ignored-a", "ignored-b"),
     ]);
     for (const seed of [1, 7, 2026]) {
       expect(mixed(shuffle(lines, seed), shuffle(rows, seed))).toEqual(

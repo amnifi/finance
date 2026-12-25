@@ -16,8 +16,10 @@ const WINDOW_DAYS = 3;
 const FOREIGN_PARTS = 20;
 /** Shorter references are too common to tell two payments apart. */
 const MIN_REFERENCE = 6;
+/** Long enough to identify a payment wherever it is printed. */
+const LONG_REFERENCE = 10;
 /** Hidden from the AI, or starred out by the bank: not the whole number. */
-const MASKED = /\[hidden\]|[*\u2022]|x{4,}/;
+const MASKED = /\[hidden\]|[*\u2022]|x{4,}|xx+\d|\dxx+/;
 
 /** A transaction as the comparison needs it. */
 export type BookRow = {
@@ -61,23 +63,67 @@ type Leg = {
   held: boolean;
 };
 
-type Entry = { line: StatementLine; reference: string | null };
+type Entry = {
+  line: StatementLine;
+  reference: string | null;
+  /** The description as references are compared. */
+  words: string;
+};
+
+const compact = (text: string) => text.replace(/\s+/g, "").toLowerCase();
 
 /** The reference as compared, or null when it cannot identify a payment. */
 function usableReference(reference: string | null): string | null {
-  const text = (reference ?? "").replace(/\s+/g, "").toLowerCase();
-  if (text.length < MIN_REFERENCE || /^(.)\1*$/.test(text)) return null;
-  return MASKED.test(text) ? null : text;
+  const text = compact(reference ?? "");
+  if (text.length < MIN_REFERENCE || !/\d/.test(text)) return null;
+  return /^(.)\1*$/.test(text) || MASKED.test(text) ? null : text;
 }
 
-/** One holds the other: banks print "UPI/612345678901/PAY". */
-function sameReference(a: string | null, b: string | null): boolean {
-  return a !== null && b !== null && (a.includes(b) || b.includes(a));
+/**
+ * Whether `long` holds `short` as a reference of its own. A short one must
+ * stand apart, give or take leading zeros, or it is chance digits in a number.
+ */
+function holds(long: string, short: string): boolean {
+  if (long === short) return true;
+  if (short.length >= LONG_REFERENCE) return long.includes(short);
+  if (short.replace(/\D/g, "").length < MIN_REFERENCE) return false;
+  for (
+    let at = long.indexOf(short);
+    at >= 0;
+    at = long.indexOf(short, at + 1)
+  ) {
+    const before = long.slice(0, at).replace(/0+$/, "");
+    const after = long.charAt(at + short.length);
+    if (!/[a-z0-9]$/.test(before) && !/[a-z0-9]/.test(after)) return true;
+  }
+  return false;
 }
 
-/** Two usable references that differ are two payments. */
-function differentPayments(a: string | null, b: string | null): boolean {
-  return a !== null && b !== null && !sameReference(a, b);
+/**
+ * The length of the reference a line and a row share, 0 when they share none.
+ * A statement may print the bank's own number as the reference and the one
+ * the row recorded only in the description.
+ */
+function sharedReference(entry: Entry, leg: Leg): number {
+  const theirs = leg.reference;
+  if (theirs === null) return 0;
+  if (theirs.length >= LONG_REFERENCE && entry.words.includes(theirs)) {
+    return theirs.length;
+  }
+  const mine = entry.reference;
+  if (mine === null) return 0;
+  const [short, long] =
+    mine.length < theirs.length ? [mine, theirs] : [theirs, mine];
+  return holds(long, short) ? short.length : 0;
+}
+
+/** Usable references that differ: never paired by day. */
+function differingReferences(entry: Entry, leg: Leg): boolean {
+  return (
+    entry.reference !== null &&
+    leg.reference !== null &&
+    sharedReference(entry, leg) === 0
+  );
 }
 
 /** An amount in another currency says nothing about the rupee line. */
@@ -139,7 +185,11 @@ export function matchStatement(input: {
   const accounts = new Set(input.accountIds);
   const legs = rows.flatMap((row) => legsOf(row, accounts));
   const entries: Entry[] = input.lines
-    .map((line) => ({ line, reference: usableReference(line.reference) }))
+    .map((line) => ({
+      line,
+      reference: usableReference(line.reference),
+      words: compact(line.description),
+    }))
     .sort(byLine);
 
   const results = new Map<number, LineMatch>();
@@ -189,8 +239,7 @@ export function matchStatement(input: {
     const found = reach(
       free(tier),
       (entry, leg) =>
-        sameReference(entry.reference, leg.reference) &&
-        sameAmount(entry.line, leg.row),
+        sharedReference(entry, leg) > 0 && sameAmount(entry.line, leg.row),
     );
     const claims = new Map<Leg, number>();
     for (const mine of found.values()) {
@@ -213,7 +262,7 @@ export function matchStatement(input: {
       (entry, leg) =>
         sameAmount(entry.line, leg.row) &&
         daysApart(entry, leg) <= window &&
-        !differentPayments(entry.reference, leg.reference),
+        !differingReferences(entry, leg),
     );
     const reachedBy = new Map<Leg, Entry[]>();
     for (const [entry, mine] of found) {
@@ -265,26 +314,21 @@ export function matchStatement(input: {
     byDay(tier, WINDOW_DAYS);
   }
 
-  // A group with more rows than lines leaves a payment over, and it may be a
-  // line outside the group.
-  const spare = reach(
-    legs.filter((leg) => leg.held && leg.row.status !== "ignored"),
-    (entry, leg) =>
-      sameAmount(entry.line, leg.row) &&
-      daysApart(entry, leg) <= WINDOW_DAYS &&
-      !differentPayments(entry.reference, leg.reference),
-  );
-  for (const [entry, choices] of spare) unclear([entry], choices);
-
-  // What is left may still be recorded: a foreign charge at another rate, or a
-  // reference on several rows that are all too far off to pair by day. Lines
-  // are looked at together, so two can name the same row.
+  // Whatever is left that may already be recorded is asked about, not added:
+  // the same figure within the window, even under another reference or held by
+  // an unclear line; a foreign charge at another rate; or the line's reference
+  // on a free row. Lines are looked at together, so two can name one row.
   const doubtful = reach(
-    free(legs),
-    (entry, leg) =>
-      couldBeForeign(entry, leg) ||
-      (sameReference(entry.reference, leg.reference) &&
-        (leg.row.currency !== "INR" || leg.row.amount === entry.line.amount)),
+    legs.filter((leg) => !leg.taken || leg.held),
+    (entry, leg) => {
+      const amount = sameAmount(entry.line, leg.row);
+      if (amount && daysApart(entry, leg) <= WINDOW_DAYS) return true;
+      if (leg.held) return false;
+      if (couldBeForeign(entry, leg)) return true;
+      const shared = sharedReference(entry, leg);
+      if (shared >= LONG_REFERENCE) return true;
+      return shared > 0 && (amount || leg.row.currency !== "INR");
+    },
   );
   for (const [entry, choices] of doubtful) unclear([entry], choices);
 
