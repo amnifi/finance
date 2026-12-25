@@ -143,7 +143,6 @@ function answered(value: unknown): number | null {
 type Row = Omit<StatementLine, "position"> & {
   at: number;
   figure: Figure;
-  balanceFigure: Figure | null;
 };
 
 /** A reference counts only when printed whole, and long enough to mean one. */
@@ -205,7 +204,6 @@ function readRow(
   return {
     at,
     figure,
-    balanceFigure: balance,
     day,
     description: str(entry.description, 140) ?? "Statement line",
     reference: readReference(entry.reference, rowLines(table, at).join("\n")),
@@ -364,7 +362,6 @@ function sidesOf(rows: Row[], layout: Layout, kind: Kind): Sides {
   const sides = columnSides(
     rows.map((row) => ({
       amount: row.figure,
-      balance: row.balanceFigure,
       columns: layout.columns[row.at],
       proven: proven?.directions.get(row.at) ?? null,
     })),
@@ -625,10 +622,7 @@ async function extract(
     if (side && side !== row.direction) refuse(MIXED_UP);
   }
   const lines: StatementLine[] = rows.map(
-    (
-      { at: _at, figure: _figure, balanceFigure: _balance, ...row },
-      position,
-    ) => ({ position, ...row }),
+    ({ at: _at, figure: _figure, ...row }, position) => ({ position, ...row }),
   );
 
   const from = agreed(said.map((a) => printedDay(layout, a.period_start)));

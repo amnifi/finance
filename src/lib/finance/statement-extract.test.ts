@@ -6,6 +6,7 @@ import {
   extractStatement,
   verifyStatement,
 } from "./statement-extract";
+import { readPdf } from "./statement-pdf";
 import type { Statement, StatementLine } from "./statement-types";
 
 vi.mock("@/lib/ai/chat", async (original) => ({
@@ -1342,7 +1343,6 @@ describe("columns found from the whole table", () => {
     expect(
       refused.filter((r) => !r.includes("no ends") || r.includes("right")),
     ).toEqual([]);
-    console.info(refused.join("\n"));
   });
 
   it.each(["Page 2 of 5", "10:35:22  Page 2"])(
@@ -1352,4 +1352,257 @@ describe("columns found from the whole table", () => {
       expect(await reasonOf([store, employer], lines)).toBeNull();
     },
   );
+});
+
+/**
+ * The same checks on lines that `readPdf` makes from a real page, which places
+ * a figure with paise by its right edge and a whole one by its left.
+ */
+describe("columns read from a rendered PDF", () => {
+  type Way = "debit" | "credit";
+  type Align = "left" | "right" | "centre";
+  type Spent = { day: string; way: Way; amount: number };
+  type Page = {
+    figures: Align;
+    heads: Align;
+    width: number;
+    paise: boolean;
+    ends: "no ends" | "opening";
+    newest: boolean;
+  };
+  /** Text at a point; every Courier glyph is 0.6 of its size wide. */
+  type Drawn = { x: number; y: number; text: string; size?: number };
+
+  function makePdf(drawn: Drawn[]): Uint8Array {
+    const content = drawn
+      .map(
+        ({ x, y, text, size = 9 }) =>
+          `BT /F0 ${size} Tf ${x} ${y} Td (${text}) Tj ET`,
+      )
+      .join("\n");
+    const objects = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F0 3 0 R >> >> /Contents 5 0 R >>",
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    ];
+    let pdf = "%PDF-1.7\n";
+    const offsets = objects.map((body, i) => {
+      const offset = pdf.length;
+      pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+      return `${String(offset).padStart(10, "0")} 00000 n \n`;
+    });
+    const xref = pdf.length;
+    pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.join("")}`;
+    pdf += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+    return new TextEncoder().encode(pdf);
+  }
+
+  async function rendered(drawn: Drawn[]): Promise<string[]> {
+    const result = await readPdf(makePdf(drawn), null);
+    if (!result.ok) throw new Error(result.reason);
+    return result.lines.map((l) => l.text);
+  }
+
+  const money = (n: number, paise: boolean) =>
+    n.toLocaleString("en-IN", { minimumFractionDigits: paise ? 2 : 0 });
+  const START = 500_000;
+
+  async function page(rows: Spent[], layout: Page) {
+    const { figures, heads, width, paise, ends, newest } = layout;
+    const cell = (column: number, text: string, align: Align) => {
+      const spare = width - text.length * 5.4;
+      const shift = { left: 0, right: spare, centre: spare / 2 }[align];
+      return { x: 200 + column * (width + 6) + shift, text };
+    };
+    let balance = START;
+    const done = rows.map((r) => {
+      balance += r.way === "credit" ? r.amount : -r.amount;
+      return { ...r, balance };
+    });
+    const listed = newest ? done.reverse() : done;
+    const texts = [
+      [
+        { x: 30, text: "Date" },
+        { x: 90, text: "Narration" },
+        ...["Debit", "Credit", "Balance"].map((h, i) => cell(i, h, heads)),
+      ],
+      ...(ends === "opening"
+        ? [[{ x: 30, text: `Opening Balance ${money(START, paise)}` }]]
+        : []),
+      ...listed.map((r) => [
+        { x: 30, text: `${r.day}/12/26` },
+        { x: 90, text: "SAMPLE" },
+        cell(r.way === "debit" ? 0 : 1, money(r.amount, paise), figures),
+        cell(2, money(r.balance, paise), figures),
+      ]),
+    ];
+    const table = await rendered(
+      texts.flatMap((line, i) => line.map((t) => ({ ...t, y: 700 - i * 20 }))),
+    );
+    return { table, listed, first: table.length - listed.length + 1 };
+  }
+
+  /** The reason each answer was refused, the truth first; null if accepted. */
+  async function outcomes(
+    { table, listed, first }: Awaited<ReturnType<typeof page>>,
+    paise: boolean,
+  ) {
+    const reasons: (string | null)[] = [];
+    for (let choice = 0; choice < 1 << listed.length; choice++) {
+      const answered = listed.map((r, i) => {
+        const other = r.way === "debit" ? "credit" : "debit";
+        const way = (choice >> i) & 1 ? other : r.way;
+        return row(first + i, r.day, way, money(r.amount, paise));
+      });
+      reasons.push(await reasonOf(answered, table));
+    }
+    return reasons;
+  }
+
+  const ALIGNS = ["left", "right", "centre"] as const;
+  const layouts: Page[] = ALIGNS.flatMap((figures) =>
+    ALIGNS.flatMap((heads) =>
+      [66, 110].flatMap((width) =>
+        [true, false].flatMap((paise) =>
+          (["no ends", "opening"] as const).flatMap((ends) =>
+            [false, true].map((newest) => ({
+              figures,
+              heads,
+              width,
+              paise,
+              ends,
+              newest,
+            })),
+          ),
+        ),
+      ),
+    ),
+  );
+  const nameOf = (l: Page) =>
+    `${l.figures} figures, ${l.heads} headings, ${l.width}pt, ${l.paise ? "paise" : "whole"}, ${l.ends}, ${l.newest ? "newest" : "oldest"} first`;
+
+  const AMOUNTS: Record<string, [Way, number][]> = {
+    "only debits": [
+      ["debit", 50],
+      ["debit", 150_000],
+      ["debit", 120_000],
+    ],
+    "only credits": [
+      ["credit", 5],
+      ["credit", 125_000],
+      ["credit", 120_000],
+    ],
+    mixed: [
+      ["debit", 5],
+      ["credit", 125_000],
+      ["debit", 50],
+    ],
+  };
+  const cases = Object.entries(AMOUNTS).flatMap(([mix, list]) =>
+    [false, true].map((oneDay) => ({
+      name: `${mix}, ${oneDay ? "one day" : "several days"}`,
+      rows: list.map(([way, amount], i) => ({
+        day: oneDay ? "02" : `0${i + 2}`,
+        way,
+        amount,
+      })),
+    })),
+  );
+
+  it.each(cases)(
+    "never accepts a wrong answer: $name",
+    async ({ rows }) => {
+      const wrong: string[] = [];
+      for (const layout of layouts) {
+        const [, ...flipped] = await outcomes(
+          await page(rows, layout),
+          layout.paise,
+        );
+        if (flipped.includes(null)) wrong.push(nameOf(layout));
+      }
+      expect(wrong).toEqual([]);
+    },
+    30_000,
+  );
+
+  it("accepts the truth where a heading stands over its own figures", async () => {
+    const refused: string[] = [];
+    for (const layout of layouts) {
+      // Figures with paise, or an opening, under headings aligned as they are.
+      if (layout.figures !== "right" || layout.heads !== "right") continue;
+      if (!layout.paise && layout.ends === "no ends") continue;
+      for (const { name, rows } of cases) {
+        const [truth] = await outcomes(await page(rows, layout), layout.paise);
+        if (truth !== null) refused.push(`${name}: ${nameOf(layout)}`);
+      }
+    }
+    expect(refused).toEqual([]);
+  }, 30_000);
+
+  it.each(
+    ALIGNS.slice(0, 2).flatMap((heads) =>
+      [false, true].flatMap((newest) =>
+        [false, true].map((oneDay) => ({ heads, newest, oneDay })),
+      ),
+    ),
+  )(
+    "refuses a whole-rupee PDF of debits with its first row flipped: $heads headings, newest $newest, one day $oneDay",
+    async ({ heads, newest, oneDay }) => {
+      const rows = AMOUNTS["only debits"].map(([way, amount], i) => ({
+        day: oneDay ? "02" : `0${i + 2}`,
+        way,
+        amount,
+      }));
+      const layout: Page = {
+        figures: "right",
+        heads,
+        width: 80,
+        paise: false,
+        ends: "no ends",
+        newest,
+      };
+      const found = await outcomes(await page(rows, layout), false);
+      expect(found.slice(1)).not.toContain(null);
+      // The truth has nothing to prove its oldest row by.
+      expect(found[0]).toMatch(/opening balance/);
+    },
+  );
+
+  it("does not trust a figure that small print has pushed along", async () => {
+    const narration = `${"N".repeat(84)} X`;
+    const table = await rendered([
+      { x: 30, y: 700, text: "Date" },
+      { x: 90, y: 700, text: "Narration" },
+      { x: 253, y: 700, text: "Debit" },
+      { x: 286, y: 700, text: "Credit" },
+      { x: 420, y: 700, text: "Balance" },
+      { x: 30, y: 680, text: "02/12/26" },
+      // Ends on the page before the figure, but not on the rendered line.
+      { x: 40 + 40, y: 680, text: narration.slice(20), size: 4 },
+      { x: 253, y: 680, text: "50.00" },
+      { x: 420, y: 680, text: "4,99,950.00" },
+    ]);
+    const claim = [row(2, "02", "credit", "50.00")];
+    expect(await reasonOf(claim, table)).not.toBeNull();
+  });
+
+  it("does not place a figure that shares a text item with the narration", async () => {
+    // One item: the figure's place in the line is only a count of characters,
+    // which here falls under Debit though it is printed under Credit.
+    const table = await rendered([
+      { x: 30, y: 700, text: "Date" },
+      { x: 90, y: 700, text: "Narration" },
+      { x: 216, y: 700, text: "Debit" },
+      { x: 300, y: 700, text: "Credit" },
+      { x: 480, y: 700, text: "Balance" },
+      { x: 30, y: 680, text: "02/12/26" },
+      { x: 90, y: 680, text: `${"N".repeat(40)} 25,000` },
+      { x: 480, y: 680, text: "50,25,000" },
+    ]);
+    expect(table[1]).toContain("N 25,000");
+    const claim = [row(2, "02", "debit", "25,000")];
+    expect(await reasonOf(claim, table)).toMatch(/opening balance/);
+  });
 });

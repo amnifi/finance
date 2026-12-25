@@ -86,7 +86,16 @@ export type Figure = {
   start: number;
   end: number;
   paise: boolean;
+  /** Clear of the text before it, so the renderer did not push it along. */
+  spaced: boolean;
 };
+
+/**
+ * Whether what starts here is clear of the text before it. Text that would
+ * overlap is pushed two spaces past it, so a narrow gap may not be a position.
+ */
+const isSpaced = (line: string, at: number) =>
+  at === 0 || /\s{3}$/.test(line.slice(0, at));
 
 /** Every number on a line that could be money, left to right. */
 function numbersIn(line: string): Figure[] {
@@ -105,7 +114,9 @@ function numbersIn(line: string): Figure[] {
           ? "minus"
           : null;
     const start = m.index + prefix.length;
-    return [{ minor, mark, start, end: start + digits.length, paise: !!paise }];
+    const end = start + digits.length;
+    const spaced = isSpaced(line, m.index);
+    return [{ minor, mark, start, end, paise: !!paise, spaced }];
   });
 }
 
@@ -114,7 +125,7 @@ export const wholeRupees = (table: string[]) =>
   !table.some((line) => numbersIn(line).some((f) => f.paise));
 
 type Span = { start: number; end: number };
-type Heading = Span & { side: Direction | "balance" };
+type Heading = Span & { side: Direction | "balance"; spaced: boolean };
 export type Columns = {
   /**
    * The Debit, Credit and Balance headings, left to right, when money out and
@@ -144,7 +155,8 @@ export function columnsOf(heading: string): Columns {
     const balance = BALANCE_COLUMN.test(text);
     const amount = AMOUNT_COLUMN.test(text);
     const end = m.index + text.length;
-    return { start: m.index, end, out, into, balance, amount };
+    const spaced = isSpaced(heading, m.index);
+    return { start: m.index, end, spaced, out, into, balance, amount };
   });
   const isMoney = (c: (typeof cells)[number]) =>
     c.out || c.into || c.balance || c.amount;
@@ -153,11 +165,10 @@ export function columnsOf(heading: string): Columns {
   const debit = cells.findLast((c) => c.out && !c.into);
   const credit = cells.findLast((c) => c.into && !c.out);
   const balance = cells.findLast((c) => c.balance);
-  const headed = (cell: Span, side: Heading["side"]): Heading => ({
-    start: cell.start,
-    end: cell.end,
-    side,
-  });
+  const headed = (
+    { start, end, spaced }: Omit<Heading, "side">,
+    side: Heading["side"],
+  ): Heading => ({ start, end, spaced, side });
   const after = cells.slice(cells.findLastIndex(isMoney) + 1)[0];
   return {
     headings:
