@@ -6,6 +6,7 @@ import {
   CircleAlert,
   CircleCheck,
   CircleHelp,
+  CircleMinus,
   CirclePlus,
   Clock,
   FileText,
@@ -92,6 +93,7 @@ const STATUS_ICON: Record<FinanceStatementStatus, typeof Clock> = {
   not_balanced: TriangleAlert,
   failed: TriangleAlert,
   duplicate: FileText,
+  skipped: CircleMinus,
 };
 
 export function StatementStatusPill({
@@ -234,6 +236,8 @@ function StatementRow({
 }) {
   const href = statementHref(statement.id);
   const checked = statement.status === "checked";
+  const skipped = statement.status === "skipped";
+  const counts = checked ? listCounts(statement) : [];
   const period = periodText(statement.periodStart, statement.periodEnd);
   // What tells one row's "Review" from another's to a screen reader.
   const named = `${statementTitle(statement)}, ${period ?? formatDayWithYear(statement.receivedDay)}`;
@@ -262,9 +266,11 @@ function StatementRow({
         {period ?? `Received ${formatDayWithYear(statement.receivedDay)}`}
         {statement.sender ? ` · ${statement.sender}` : ""}
       </p>
-      {checked ? (
+      {checked && counts.length === 0 && statement.counts.dismissed === 0 ? (
+        <p className="text-sm text-muted-foreground">No transactions.</p>
+      ) : checked ? (
         <ul className="space-y-1">
-          {listCounts(statement).map((count) => {
+          {counts.map((count) => {
             const Icon = COUNT_ICON[count.kind];
             const action = countAction(count.kind, statement);
             return (
@@ -306,6 +312,7 @@ function StatementRow({
             ? "Reading it now. This page updates by itself."
             : problemText(statement, undefined, senderOff)}{" "}
           {!isReading(statement) &&
+          !skipped &&
           statement.sourceId &&
           !statement.mailboxRemoved ? (
             <Link

@@ -83,6 +83,12 @@ Two halves; both touch `statement-importer.ts` and `statement-detail.tsx`.
    scroll box, clear errors, also on checked statements.
 
 ## 3. Open problem: the HDFC statement
+**Found and fixed (2026-12-25):** the PDF holds two accounts, and the empty
+current account's zero balances were read as the savings account's. Each account
+is now read as its own statement (`statement-sections.ts`); see
+`../specs/2026-12-25-statement-accounts-and-fixes-design.md`, whose parts 2 to 4
+are next. What follows is how it looked before.
+
 An HDFC "Smart Statement" is refused as `not_balanced` with "a printed balance
 doesn't match the running balances". That sentence comes from the end of `ends()`
 in `statement-extract.ts` (`strays`). So the password worked, every row passed

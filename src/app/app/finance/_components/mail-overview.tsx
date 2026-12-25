@@ -166,7 +166,7 @@ export function MailOverview({
                     : "rose"
                 }
                 icon={FileWarning}
-                text={`Couldn’t check “${s.fileName}”`}
+                text={`Couldn’t check “${s.accountHint ?? s.fileName}”`}
                 detail={overviewDetail(s)}
                 action={
                   <NeedLink href={statementHref(s.id)}>

@@ -27,6 +27,7 @@ import {
   sidedAmount,
   sourceChanges,
   startNotice,
+  statementTitle,
   watchAfterSave,
 } from "./statement-view";
 
@@ -601,5 +602,25 @@ describe("what a refused statement read", () => {
     expect(runningText({ ...line, expected: 975_000 })).toBe("Balance ₹9,750");
     expect(runningText(wrong)).toBe("Balance ₹9,750, expected ₹9,000");
     expect(runningText({ balanceAfter: null, expected: 5 })).toBeNull();
+  });
+});
+
+describe("an account of a PDF that holds several", () => {
+  const row = { accountName: null, accountLast4: null, fileName: "s.pdf" };
+
+  it("is named as the PDF names it until its account is known", () => {
+    const accountHint = "Current account ··5678";
+    expect(statementTitle({ ...row, accountHint })).toBe(accountHint);
+    expect(statementTitle({ ...row, accountHint, accountName: "Shop" })).toBe(
+      "Shop",
+    );
+    expect(statementTitle({ ...row, accountHint: null })).toBe("s.pdf");
+  });
+
+  it("can still be read for an account once skipped", () => {
+    expect(fixFor("skipped", {})).toBe("account");
+    expect(
+      problemText({ status: "skipped", error: null, sourceId: "s" }),
+    ).toMatch(/^You skipped this account/);
   });
 });

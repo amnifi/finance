@@ -33,6 +33,7 @@ export const STATUS: Record<
   not_balanced: { label: "Doesn’t add up", tone: "rose" },
   failed: { label: "Failed", tone: "rose" },
   duplicate: { label: "Duplicate", tone: "slate" },
+  skipped: { label: "Skipped", tone: "slate" },
 };
 
 export type ListCount = {
@@ -102,7 +103,8 @@ export function fixFor(
   if (!source || mailboxRemoved) return null;
   if (status === "needs_password") return "password";
   // Also when the sender sets one: the statement may name another.
-  if (status === "needs_account") return "account";
+  // A skipped one can still be read for an account.
+  if (status === "needs_account" || status === "skipped") return "account";
   // `reading` too: one whose read never queued waits for this.
   return status === "reading" ||
     status === "unreadable" ||
@@ -190,15 +192,15 @@ export function pageNumber(param: string | string[] | undefined): number {
   return Number.isSafeInteger(page) && page > 0 ? page : 1;
 }
 
-/** The account a statement is for, or its file while that isn't known. */
+/** The account a statement is for, or what the PDF or its file calls it. */
 export function statementTitle(
   statement: Pick<
     StatementListItem,
     "accountName" | "accountLast4" | "fileName"
-  >,
+  > & { accountHint?: string | null },
 ): string {
-  const { accountName, accountLast4, fileName } = statement;
-  if (!accountName) return fileName;
+  const { accountName, accountLast4, accountHint, fileName } = statement;
+  if (!accountName) return accountHint ?? fileName;
   return accountLast4 ? `${accountName} ··${accountLast4}` : accountName;
 }
 
@@ -214,6 +216,8 @@ export const REMOVED_SENDER =
   "The sender was removed. Add it again, then check its older statements.";
 const REMOVED_BOTH =
   "The sender and the Gmail account for this were removed. Connect the account and add the sender again, then check its older statements.";
+const SKIPPED =
+  "You skipped this account, so it isn’t compared with your books. To read it after all, choose its account.";
 const THREW = "That didn’t work. Check your connection and try again.";
 
 /** The one sentence a statement that wasn't checked shows. */
@@ -224,6 +228,7 @@ export function problemText(
   fix?: string,
   senderOff = false,
 ): string {
+  if (statement.status === "skipped") return SKIPPED;
   if (!statement.sourceId) {
     return statement.mailboxRemoved ? REMOVED_BOTH : REMOVED_SENDER;
   }

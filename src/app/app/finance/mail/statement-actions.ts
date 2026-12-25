@@ -602,6 +602,51 @@ export async function retryStatement(input: {
   return refuse("Couldn't start reading it. Try again in a minute.");
 }
 
+/**
+ * Leaves out one account of a PDF that holds several, here and in every other
+ * statement of the sender still asking about it. Later ones follow it.
+ */
+export async function skipStatement(id: string): Promise<ActionResult> {
+  const ctx = await authorize("finance.statement.skip");
+  if (!ctx) return refuse(ACCESS_DENIED_ERROR);
+  if (!isText(id)) return refuse(STATEMENT_GONE);
+  const statement = await findStatement(ctx.ownerId, id);
+  if (!statement) return refuse(STATEMENT_GONE);
+  const { accountHint, sourceId } = statement;
+  if (statement.status !== "needs_account" || !accountHint) {
+    return refuse(
+      "Only an account that isn't yours in the app yet, from a PDF with several accounts, can be skipped.",
+    );
+  }
+  const alike = sourceId
+    ? and(
+        eq(financeStatements.sourceId, sourceId),
+        eq(financeStatements.accountHint, accountHint),
+      )
+    : eq(financeStatements.id, statement.id);
+  const skipped = await db
+    .update(financeStatements)
+    .set({ status: "skipped", error: null })
+    .where(
+      and(
+        eq(financeStatements.userId, ctx.ownerId),
+        eq(financeStatements.status, "needs_account"),
+        alike,
+      ),
+    )
+    .returning({ id: financeStatements.id });
+  for (const row of skipped) {
+    await audit(
+      ctx.user.id,
+      ctx.ownerId,
+      "finance.statement.skipped",
+      "finance_statement",
+      row.id,
+    );
+  }
+  return done();
+}
+
 /** Compares a checked statement's open lines with today's books. */
 export async function recheckStatementAction(
   id: string,

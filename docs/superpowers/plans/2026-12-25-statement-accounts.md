@@ -35,7 +35,7 @@ Rows of one file differ by `section`.
 - `statementSections(lines: PdfLine[]): StatementSection[]` where
   `StatementSection = { lines: PdfLine[]; last4: string | null; label: string | null; others: string[] }`
 - `quietStatement(lines: PdfLine[]): Statement | null`
-- [ ] Failing tests, code, passing tests, commit
+- [x] Failing tests, code, passing tests, commit
 
 ### Task 2: one row per account
 
@@ -43,7 +43,7 @@ Rows of one file differ by `section`.
 `skipped`; both unique keys take in `section`. Migration 0069. `read()` and
 `claimFile()` in `statement-importer.ts`.
 
-- [ ] Failing database tests (two rows, own accounts, hint, no doubles, second
+- [x] Failing database tests (two rows, own accounts, hint, no doubles, second
       mailbox, skipped again), code, passing tests, commit
 
 ### Task 3: skip, on screen and in the tools
@@ -51,4 +51,4 @@ Rows of one file differ by `section`.
 `skipStatement(id: string): Promise<ActionResult>`, tool `skip_statement`,
 `accountHint` in lists, "Add account" and "Skip" on the statement page.
 
-- [ ] Failing tests, code, passing tests, type check, lint, commit
+- [x] Failing tests, code, passing tests, type check, lint, commit

@@ -819,10 +819,12 @@ export const financeStatementStatusEnum = pgEnum("finance_statement_status", [
   "duplicate",
   "failed",
   "checked",
+  /** An account the owner doesn't want read. */
+  "skipped",
 ]);
 
 /**
- * One PDF statement read from a mailbox. A `duplicate` row keeps `fileHash`
+ * One account's statement in a PDF read from a mailbox. A `duplicate` row keeps `fileHash`
  * null, so the hash's unique key only ever covers the statement that was
  * kept, and it is hidden from lists. Money here may be negative or zero: an
  * overdrawn account's opening balance is a real figure.
@@ -842,6 +844,10 @@ export const financeStatements = pgTable(
     }),
     gmailMessageId: text("gmail_message_id").notNull(),
     partId: text("part_id").notNull(),
+    /** Which of the PDF's accounts, from 0 in printed order. */
+    section: integer("section").default(0).notNull(),
+    /** How a PDF of several accounts names this one: `Current account ··1234`. */
+    accountHint: text("account_hint"),
     fileName: text("file_name").notNull(),
     /** SHA-256 of the PDF bytes; the same statement reaching two mailboxes is kept once. */
     fileHash: text("file_hash"),
@@ -868,9 +874,10 @@ export const financeStatements = pgTable(
       table.userId,
       table.gmailMessageId,
       table.partId,
+      table.section,
     ),
     uniqueIndex("finance_statements_user_hash_key")
-      .on(table.userId, table.fileHash)
+      .on(table.userId, table.fileHash, table.section)
       .where(sql`${table.fileHash} is not null`),
     index("finance_statements_user_received_idx").on(
       table.userId,

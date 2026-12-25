@@ -83,6 +83,11 @@ import {
 } from "./statement-file";
 import type { BookRow, LineMatch } from "./statement-match";
 import { readPdf } from "./statement-pdf";
+import {
+  quietStatement,
+  type StatementSection,
+  statementSections,
+} from "./statement-sections";
 import { findStatementAccount, statementTable } from "./statement-text";
 import type {
   Statement,
@@ -155,10 +160,11 @@ type Check = {
 const failureClass = (error: unknown) =>
   error instanceof Error ? error.name : "unknown";
 
-/** A row not yet checked, and not the copy of another. */
+/** A row still to be checked: not the copy of another, and not skipped. */
 const unfinished = notInArray(financeStatements.status, [
   "checked",
   "duplicate",
+  "skipped",
 ]);
 /** A row whose sender or mailbox was removed: nothing can read it. */
 const orphaned = or(
@@ -458,8 +464,7 @@ export async function readStatement(
     .where(eq(financeStatements.id, statementId))
     .limit(1);
   if (!statement) return;
-  if (statement.status === "checked" || statement.status === "duplicate")
-    return;
+  if (["checked", "duplicate", "skipped"].includes(statement.status)) return;
   try {
     await read(statement);
   } catch (error) {
@@ -491,6 +496,19 @@ async function read(statement: FinanceStatement): Promise<void> {
   const pdf = await readPdf(bytes, await filePassword(source));
   if (!pdf.ok) return settle(statement, ...pdfProblem(pdf.reason, source));
 
+  const sections = statementSections(pdf.lines);
+  const section = sections[statement.section];
+  if (!section) {
+    return settle(
+      statement,
+      "unreadable",
+      "This account's part of the PDF couldn't be found again.",
+    );
+  }
+  const several = sections.length > 1;
+  if (several && statement.section === 0)
+    await addSections(statement, sections);
+
   const accounts = await db
     .select({
       id: financeAccounts.id,
@@ -509,9 +527,23 @@ async function read(statement: FinanceStatement): Promise<void> {
     );
   // One the owner chose for this statement, the sender's account, or the one
   // the statement names. Looked up among the owner's own.
-  const named = findStatementAccount(pdf.lines, accounts);
-  const accountId = statement.accountId ?? source.accountId ?? named;
+  const named = several
+    ? onlyAccount(accounts, section.last4)
+    : findStatementAccount(pdf.lines, accounts);
+  // The sender's account says nothing of which part of the PDF is its own.
+  const accountId =
+    statement.accountId ?? (several ? named : (source.accountId ?? named));
   const account = accounts.find((a) => a.id === accountId);
+  if (!account && several) {
+    if (await skippedBefore(statement, section.label)) {
+      return settle(statement, "skipped", null);
+    }
+    return settle(
+      statement,
+      "needs_account",
+      `This PDF also has ${section.label}, which doesn't match one of your accounts. Add the account or choose it here, or skip it.`,
+    );
+  }
   if (!account) {
     return settle(
       statement,
@@ -540,10 +572,15 @@ async function read(statement: FinanceStatement): Promise<void> {
     .select({ name: user.name, email: user.email })
     .from(user)
     .where(eq(user.id, ownerId));
-  const table = statementTable(pdf.lines, {
-    name: owner.name,
-    emails: [owner.email, mailbox.email],
-  });
+  const kind = account.type === "credit_card" ? "card" : "bank";
+  const quiet =
+    several && kind === "bank" ? quietStatement(section.lines) : null;
+  if (quiet) return write(statement, account.id, quiet);
+  const table = statementTable(
+    section.lines,
+    { name: owner.name, emails: [owner.email, mailbox.email] },
+    section.others,
+  );
   if (table.length === 0) {
     return settle(
       statement,
@@ -551,7 +588,6 @@ async function read(statement: FinanceStatement): Promise<void> {
       "No table of transactions was found in this PDF.",
     );
   }
-  const kind = account.type === "credit_card" ? "card" : "bank";
   const extracted = await extractStatement(ownerId, table, kind);
   if (!extracted.ok) {
     return settle(
@@ -562,6 +598,85 @@ async function read(statement: FinanceStatement): Promise<void> {
     );
   }
   await write(statement, account.id, extracted.statement);
+}
+
+/** The one account whose number ends so; null when none or several do. */
+function onlyAccount(
+  accounts: { id: string; last4: string | null }[],
+  last4: string | null,
+): string | null {
+  const [found, ...more] = accounts.filter(
+    (a) => a.last4 !== null && a.last4 === last4,
+  );
+  return found && more.length === 0 ? found.id : null;
+}
+
+/**
+ * Records the PDF's other accounts, each to be read as its own statement. Read
+ * again, it adds none twice, but queues any still waiting to be read.
+ */
+async function addSections(
+  statement: FinanceStatement,
+  sections: StatementSection[],
+): Promise<void> {
+  const { userId, gmailMessageId, partId } = statement;
+  await db
+    .update(financeStatements)
+    .set({ accountHint: sections[0].label })
+    .where(readable(statement));
+  await db
+    .insert(financeStatements)
+    .values(
+      sections.slice(1).map(({ label }, i) => ({
+        id: newFinanceStatementId(),
+        userId,
+        sourceId: statement.sourceId,
+        mailboxId: statement.mailboxId,
+        gmailMessageId,
+        partId,
+        section: i + 1,
+        accountHint: label,
+        fileName: statement.fileName,
+        receivedAt: statement.receivedAt,
+        status: "reading" as const,
+      })),
+    )
+    .onConflictDoNothing();
+  const waiting = await db
+    .select({ id: financeStatements.id })
+    .from(financeStatements)
+    .where(
+      and(
+        eq(financeStatements.userId, userId),
+        eq(financeStatements.gmailMessageId, gmailMessageId),
+        eq(financeStatements.partId, partId),
+        ne(financeStatements.section, 0),
+        eq(financeStatements.status, "reading"),
+      ),
+    );
+  for (const { id } of waiting) await enqueueStatementRead(id);
+}
+
+/** Whether the owner skipped this account in another PDF of the sender. */
+async function skippedBefore(
+  statement: FinanceStatement,
+  label: string | null,
+): Promise<boolean> {
+  if (!label || !statement.sourceId) return false;
+  const [found] = await db
+    .select({ id: financeStatements.id })
+    .from(financeStatements)
+    .where(
+      and(
+        eq(financeStatements.userId, statement.userId),
+        eq(financeStatements.sourceId, statement.sourceId),
+        eq(financeStatements.accountHint, label),
+        eq(financeStatements.status, "skipped"),
+        ne(financeStatements.id, statement.id),
+      ),
+    )
+    .limit(1);
+  return found !== undefined;
 }
 
 /**
@@ -597,6 +712,7 @@ async function claimFile(
       and(
         eq(financeStatements.userId, statement.userId),
         eq(financeStatements.fileHash, hash),
+        eq(financeStatements.section, statement.section),
         ne(financeStatements.id, statement.id),
       ),
     )

@@ -9,6 +9,7 @@ import {
   retryStatement,
   saveSecret,
   saveStatementSource,
+  skipStatement,
 } from "@/app/app/finance/mail/statement-actions";
 import { db } from "@/lib/db";
 import {
@@ -265,6 +266,7 @@ export async function statementCardNames(
       .select({
         id: s.id,
         fileName: s.fileName,
+        accountHint: s.accountHint,
         receivedAt: s.receivedAt,
         periodStart: s.periodStart,
         periodEnd: s.periodEnd,
@@ -284,7 +286,7 @@ export async function statementCardNames(
           : `received ${financeDayKey(statement.receivedAt)}`;
       names.push([
         statement.id,
-        `${account ?? cardText(statement.fileName)} · ${when}`,
+        `${account ?? cardText(statement.accountHint ?? statement.fileName)} · ${when}`,
       ]);
     }
   }
@@ -326,7 +328,7 @@ const listStatementsTool = tool({
   name: "list_statements",
   title: "Read statements",
   description:
-    "Bank statements read from mail, newest first, a page of at most 10. total counts them all: use offset to get the next page. Per statement: id, sourceId, sender, status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: the account isn't known, or the statement names another than its sender's, see error and retry_statement; not_balanced: the lines as read don't add up and nothing was changed, though the AI may have misread them rather than the bank's statement being wrong; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision, including added or matched lines whose transaction was deleted: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines.",
+    "Bank statements read from mail, newest first, a page of at most 10. A PDF that holds several accounts is one statement per account, and accountHint is how the PDF names each (null for a PDF of one account). total counts them all: use offset to get the next page. Per statement: id, sourceId, sender, status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: the account isn't known, or the statement names another than its sender's, see error and retry_statement, or skip_statement when accountHint is set and the owner doesn't want that account; skipped: an account the owner chose to leave out; not_balanced: the lines as read don't add up and nothing was changed, though the AI may have misread them rather than the bank's statement being wrong; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision, including added or matched lines whose transaction was deleted: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines.",
   input: z.object({
     limit: z.number().int().min(1).max(10).optional(),
     offset: z.number().int().min(0).optional(),
@@ -346,6 +348,7 @@ const listStatementsTool = tool({
         sender: s.sender,
         status: s.status,
         error: s.error,
+        accountHint: s.accountHint,
         fileName: s.fileName,
         receivedDay: s.receivedDay,
         accountId: s.accountId,
@@ -405,6 +408,7 @@ const getStatementTool = tool({
       balanceCheckInPeriod: statement.balanceCheckInPeriod,
       sourceId: statement.sourceId,
       sender: statement.sender,
+      accountHint: statement.accountHint,
       fileName: statement.fileName,
       receivedDay: statement.receivedDay,
       counts: {
@@ -536,7 +540,7 @@ const retryStatementTool = tool({
   name: "retry_statement",
   title: "Read statement again",
   description:
-    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the sender's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees; it may differ from the sender's account, counts for this statement only and leaves the sender as it is), unreadable, not_balanced or failed. A checked statement can't be read again. One whose sender was removed is refused: add the sender again (save_statement_source), then check_older_statements picks the statement up. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
+    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the sender's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees; it may differ from the sender's account, counts for this statement only and leaves the sender as it is), skipped (pass accountId to read it after all), unreadable, not_balanced or failed. A checked statement can't be read again. One whose sender was removed is refused: add the sender again (save_statement_source), then check_older_statements picks the statement up. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
     PASSWORD_RULE +
     " Get accountId from list_accounts and secretId from list_secrets.",
   input: z.object({
@@ -555,6 +559,20 @@ const retryStatementTool = tool({
       input.accountId
         ? "Statement queued to be read again. The account passed counts for this statement only; the sender keeps its own."
         : "Statement queued to be read again.",
+    ),
+});
+
+const skipStatementTool = tool({
+  name: "skip_statement",
+  title: "Skip statement account",
+  description:
+    "Leave out one account of a PDF that holds several (id from list_statements). Only for a statement with status needs_account and an accountHint: an account the PDF has and the app doesn't. It is skipped in every statement of the same sender that asks about it, and in later ones, until the account is added with save_account. Nothing in the books changes. Ask the owner first: the other choice is to add the account, then call retry_statement with its accountId, which also undoes a skip for that statement.",
+  input: z.object({ id }),
+  write: true,
+  run: (input) =>
+    result(
+      skipStatement(input.id),
+      "Account skipped, here and in this sender's later statements.",
     ),
 });
 
@@ -613,6 +631,7 @@ export const STATEMENT_TOOLS: FinanceTool[] = [
   deleteStatementSourceTool,
   checkOlderStatementsTool,
   retryStatementTool,
+  skipStatementTool,
   recheckStatementTool,
   resolveStatementLineTool,
 ];

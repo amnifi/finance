@@ -34,6 +34,7 @@ import {
   recheckStatementAction,
   resolveStatementLine,
   retryStatement,
+  skipStatement,
 } from "../mail/statement-actions";
 import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
@@ -400,6 +401,8 @@ function Problem({
   const [secretId, setSecretId] = useState(source?.secretId ?? "");
   const [accountId, setAccountId] = useState("");
   const fix = fixFor(statement.status, source, statement.mailboxRemoved);
+  // An account of a PDF that holds several, which the app may not have.
+  const unknown = statement.status === "needs_account" && statement.accountHint;
   // A button disabled while running drops focus, so a refusal gives it back.
   const button = useRef<HTMLButtonElement>(null);
   const refused = useRef(false);
@@ -452,41 +455,72 @@ function Problem({
       {fix === "account" ? (
         <p className="text-xs text-muted-foreground text-pretty">
           This choice counts for this statement only.
+          {unknown
+            ? " Skipping also skips this account in the sender’s other statements."
+            : ""}
         </p>
       ) : null}
-      {fix ? (
-        <Button
-          ref={button}
-          loading={pending}
-          disabled={
-            pending ||
-            retryBlocked(fix, {
-              secretId,
-              accountId,
-              senderSecretId: source?.secretId ?? null,
-            })
-          }
-          onClick={() =>
-            run(
-              () =>
-                retryStatement({
-                  id: statement.id,
-                  accountId: fix === "account" ? accountId : undefined,
-                  secretId:
-                    fix === "password" ? secretId || undefined : undefined,
-                }),
-              "Reading it again",
-              // Success moves focus on; a refusal returns it to the button.
-              (ok) => {
-                if (ok) onRetried();
-                else refused.current = true;
-              },
-            )
-          }
-        >
-          {fix === "retry" ? "Try again" : "Read again"}
-        </Button>
-      ) : null}
+      <div className="flex flex-wrap gap-2">
+        {fix ? (
+          <Button
+            ref={button}
+            loading={pending}
+            disabled={
+              pending ||
+              retryBlocked(fix, {
+                secretId,
+                accountId,
+                senderSecretId: source?.secretId ?? null,
+              })
+            }
+            onClick={() =>
+              run(
+                () =>
+                  retryStatement({
+                    id: statement.id,
+                    accountId: fix === "account" ? accountId : undefined,
+                    secretId:
+                      fix === "password" ? secretId || undefined : undefined,
+                  }),
+                "Reading it again",
+                // Success moves focus on; a refusal returns it to the button.
+                (ok) => {
+                  if (ok) onRetried();
+                  else refused.current = true;
+                },
+              )
+            }
+          >
+            {fix === "retry" ? "Try again" : "Read again"}
+          </Button>
+        ) : null}
+        {unknown ? (
+          <>
+            <Link
+              href="/app/finance/accounts"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              Add account
+            </Link>
+            <Button
+              variant="ghost"
+              disabled={pending}
+              onClick={() =>
+                run(
+                  () => skipStatement(statement.id),
+                  "Account skipped",
+                  (ok) => {
+                    if (ok) onRetried();
+                    else refused.current = true;
+                  },
+                )
+              }
+            >
+              Skip this account
+            </Button>
+          </>
+        ) : null}
+      </div>
       <Refusal error={error} />
     </section>
   );

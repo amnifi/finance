@@ -101,6 +101,8 @@ export type StatementListItem = {
   status: FinanceStatementStatus;
   error: string | null;
   fileName: string;
+  /** How a PDF of several accounts names this one; null for a PDF of one. */
+  accountHint: string | null;
   /** The day the mail arrived, `YYYY-MM-DD` in India. */
   receivedDay: string;
   accountId: string | null;
@@ -147,6 +149,7 @@ function statementRows(where: SQL | undefined, limit: number, offset: number) {
       status: s.status,
       error: s.error,
       fileName: s.fileName,
+      accountHint: s.accountHint,
       receivedAt: s.receivedAt,
       accountId: s.accountId,
       accountName: financeAccounts.name,
@@ -448,6 +451,7 @@ export type StatementProblem = {
   /** What the owner should do. */
   fix: string;
   fileName: string;
+  accountHint: string | null;
   receivedDay: string;
   accountName: string | null;
   accountLast4: string | null;
@@ -469,6 +473,7 @@ export async function statementProblems(
       status: s.status,
       error: s.error,
       fileName: s.fileName,
+      accountHint: s.accountHint,
       receivedAt: s.receivedAt,
       accountName: financeAccounts.name,
       accountLast4: financeAccounts.last4,

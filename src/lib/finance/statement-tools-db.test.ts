@@ -73,6 +73,7 @@ const STATEMENT_TOOLS = [
   "delete_statement_source",
   "check_older_statements",
   "retry_statement",
+  "skip_statement",
   "recheck_statement",
   "resolve_statement_line",
 ];
@@ -605,6 +606,7 @@ describe("statement tools: statements", () => {
       "balanceCheckInPeriod",
       "sourceId",
       "sender",
+      "accountHint",
       "fileName",
       "receivedDay",
       "counts",
@@ -1030,6 +1032,7 @@ describe("statement tools: statements", () => {
       "sender",
       "status",
       "error",
+      "accountHint",
       "fileName",
       "receivedDay",
       "accountId",
