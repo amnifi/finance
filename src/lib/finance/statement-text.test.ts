@@ -498,6 +498,49 @@ describe("review round 2", () => {
     );
   });
 
+  it("5: nothing before the first table heading is a row, across pages", () => {
+    const first = at([0, "04/12/2026"], [12, "SHOP"], [40, "250.00"]);
+    const text = [
+      ...[
+        at([0, "Statement Date"], [18, "Total Due"], [32, "Minimum Due"]),
+        at([0, "15/12/2026"], [18, "2,000.00"], [32, "100.00"]),
+        at([6, "MEENA KUMARI"]),
+        at([6, "12 MG Road"]),
+        "Card No: XXXX 1234",
+      ].map((t) => row(t)),
+      row(heading, 2),
+      row(first, 2),
+      row(at([12, "MEENA KUMARI"]), 2),
+    ];
+    expect(statementTable(text, owner)).toEqual([
+      at([18, "Total Due"], [32, "Minimum Due"]),
+      heading,
+      first,
+    ]);
+    expect(findStatementAccount(text, account)).toBe("a");
+  });
+
+  it("6: drops a wrapped line ending in a spaced PIN", () => {
+    expect(wrapped(at([12, "Pune 411 045"]), at([12, "more"]))).toEqual([]);
+  });
+
+  it("7: keeps narration that only contains the owner's name", () => {
+    const sent = statementTable(
+      [
+        "Asha Sample",
+        heading,
+        shop,
+        at([12, "payment to Asha Sample rent"]),
+      ].map((t) => row(t)),
+      owner,
+    );
+    expect(sent).toEqual([
+      heading,
+      shop,
+      at([12, "payment to [hidden]    rent"]),
+    ]);
+  });
+
   it.each(["(080) 12345678", "+91 80 1234 5678", "9876 543 210"])(
     "4: hides the phone %s",
     (phone) => {

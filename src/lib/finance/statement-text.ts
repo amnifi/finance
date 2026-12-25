@@ -65,7 +65,7 @@ const STARTS_WITH_BALANCE = new RegExp(
 );
 /** A line that names someone or somewhere, so it is never narration. */
 const ADDRESSEE = /\b(?:nominee|joint ?holder|address|[sdwc]\/o)\b/i;
-const PIN_LAST = /(?<!\d)\d{6}[.,]?\s*$/;
+const PIN_LAST = /(?<!\d)\d{3} ?\d{3}[.,]?\s*$/;
 /** A date, an amount or a word that only joins them to their label. */
 const VALUE = new RegExp(
   `\\s*(?:(${DATE_SOURCE}|${MONEY_SOURCE}|(?:(?:rs\\.?|inr|₹) ?)?(?:\\d{1,3}(?:,\\d{2,3})+|\\d{1,5})(?![\\w.,/-])(?: ?(?:cr|dr)(?![a-z]))?)|(?:to|from|date|as|on|of|is|amount|inr|rs\\.?|cr|dr)(?![a-z])|[:()₹=–-])`,
@@ -231,9 +231,11 @@ function headingAbove(page: string[], first: number): number {
 type Page = { lines: string[]; start: number; rows: Map<number, Row> };
 
 /**
- * Each page's rows and where its table starts. A table heading settles both:
- * nothing above it is a row, whatever it begins with. A later page without one
- * takes only lines laid out like the rows before it; page 1 takes any row.
+ * Each page's rows and where its table starts. The first table heading in the
+ * document settles what is above it, on earlier pages too: none of it is a row,
+ * whatever it begins with. A later page without a heading takes only lines laid
+ * out like the rows before it. A statement with no table heading at all takes
+ * any row on page 1.
  */
 function layoutOf(lines: PdfLine[]): Page[] {
   const dates = new Set<number>();
@@ -242,13 +244,21 @@ function layoutOf(lines: PdfLine[]): Page[] {
     [...dates].some((date) => near(date, row.date)) &&
     row.ends.some((end) => [...ends].some((known) => near(known, end)));
 
-  return pagesOf(lines).map((page, number) => {
-    const heading = page.findIndex(isTableHeading);
+  const pages = pagesOf(lines);
+  const headings = pages.map((page) => page.findIndex(isTableHeading));
+  const opening = headings.findIndex((heading) => heading >= 0);
+
+  return pages.map((page, number) => {
+    const heading = headings[number];
     const rows = new Map<number, Row>();
-    page.forEach((text, i) => {
-      const row = i > heading ? rowIn(text) : null;
-      if (row && (heading >= 0 || number === 0 || alike(row))) rows.set(i, row);
-    });
+    // A page before the first table heading is all above the table.
+    if (number >= opening) {
+      page.forEach((text, i) => {
+        const row = i > heading ? rowIn(text) : null;
+        const anyRow = heading >= 0 || (opening < 0 && number === 0);
+        if (row && (anyRow || alike(row))) rows.set(i, row);
+      });
+    }
     for (const row of rows.values()) {
       dates.add(row.date);
       for (const end of row.ends) ends.add(end);
@@ -264,9 +274,17 @@ function layoutOf(lines: PdfLine[]): Page[] {
   });
 }
 
-/** Page 1 above its table: where the account and the owner are named. */
-const headerOf = ([first]: Page[]): string[] =>
-  first?.lines.slice(0, first.start) ?? [];
+/** Everything above the first table: where the account and the owner are named. */
+function headerOf(pages: Page[]): string[] {
+  // With no table heading anywhere, only page 1 is looked at.
+  const opening = pages.findIndex((page) => page.lines.some(isTableHeading));
+  const last = Math.max(0, opening);
+  return pages
+    .slice(0, last + 1)
+    .flatMap((page, i) =>
+      i < last ? page.lines : page.lines.slice(0, page.start),
+    );
+}
 
 /**
  * The one account the statement is for, from the last four digits of a number
@@ -302,10 +320,17 @@ const squash = (text: string) =>
 
 /** Whether a line says again what the header said. */
 function repeatOf(header: string[]): (text: string) => boolean {
-  const pieces = header
+  const printed = header
     .flatMap((line) => [...line.matchAll(PIECE)])
-    .map((m) => squash(m[0]));
-  const long = [...new Set(pieces.filter((piece) => piece.length >= 8))];
+    .map((m) => m[0]);
+  const pieces = printed.map(squash);
+  // One or two words, such as a name, turn up in narration of their own.
+  const long = [
+    ...new Set(
+      printed.filter((piece) => piece.split(" ").length > 2).map(squash),
+    ),
+  ].filter((piece) => piece.length >= 8);
+
   const all = pieces.join(" ");
   return (text) => {
     const said = squash(text);
