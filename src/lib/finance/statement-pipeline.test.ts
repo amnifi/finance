@@ -856,6 +856,48 @@ describe("card summary boxes as cards print them", () => {
   });
 });
 
+describe("a title above a one-line summary box", () => {
+  const box = (title: string, unit = ""): Printed[] => [
+    text(title),
+    ...["Previous Balance", "Total Amount Due"].reduce<[Printed, Printed]>(
+      ([names, figures], name, i) => [
+        [...names, [30 + i * 170, name]],
+        [...figures, [30 + i * 170, unit + rupees([DUE, TOTAL_DUE][i])]],
+      ],
+      [[], []],
+    ),
+  ];
+
+  layout(
+    "Card Summary",
+    () => markedCard(box("Card Summary")),
+    "card",
+    cardTruth,
+  );
+
+  describe.each([
+    "Credit Card Summary",
+    "Your Card Summary",
+    "Payment Summary",
+    "Dues Summary",
+    "Summary of Charges",
+    "Credit Card Statement",
+    "Current Statement",
+  ])("%s", (title) => {
+    it.each(["", "Rs. "])(
+      "is no part of a label (figures %j)",
+      async (unit) => {
+        const run = await pipeline(
+          markedCard(box(title, unit)),
+          "card",
+          CARD_TXNS,
+        );
+        expectAccepted(run, "card", cardTruth);
+      },
+    );
+  });
+});
+
 /**
  * pdf.js hands over digit groups set in Courier one by one, and `readPdf`
  * leaves wide gaps between them.

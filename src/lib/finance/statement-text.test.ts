@@ -1328,3 +1328,31 @@ describe("whole-rupee amounts beside a wrapped line", () => {
     expect(sent).toContain(line);
   });
 });
+
+describe("the upper line of a summary box", () => {
+  const send = (upper: string) =>
+    under(
+      [
+        upper,
+        at([0, "Previous Balance"], [30, "Amount Due"]),
+        at([0, "2,000.00"], [30, "1,500.00"]),
+        ROW,
+      ].map((t) => row(t)),
+    ).join("\n");
+
+  it.each(["Minimum (5%)", "Minimum*1", "Min. 5%"])(
+    "keeps %j with the Amount Due under it",
+    (half) => {
+      expect(send(at([30, half]))).not.toContain("Amount Due 1,500.00");
+    },
+  );
+
+  it.each(["Credit Limit 1,00,000.00", "Statement Date 05/12/2026"])(
+    "leaves %j apart",
+    (line) => {
+      expect(send(line)).toContain(
+        "Previous Balance 2,000.00   Amount Due 1,500.00",
+      );
+    },
+  );
+});

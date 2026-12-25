@@ -85,9 +85,14 @@ const FIGURE_CELL =
 /** A currency or a Cr/Dr mark printed apart from its figure. */
 const CURRENCY = /^(?:rs\.?|inr|₹)$/i;
 const MARK = /^(?:\((?:cr|dr)\)|(?:cr|dr)\.?)$/i;
-/** A word that may be part of a box's label, unlike a title's. */
-const LABEL_WORD =
-  /\b(?:opening|closing|previous|total|min(?:imum)?|amount|balance|dues?|outstanding|last|payments?|purchases?|credits?|debits?|charges|limit|card|date|net|current)\b/i;
+/** The words a box's labels are made of. A title has others: `Card Summary`. */
+const LABEL_WORDS = new Set(
+  "opening closing previous total min minimum amount amt balance bal due dues outstanding last payment payments purchase purchases credit credits debit debits charges limit card number no date net current of rs inr".split(
+    " ",
+  ),
+);
+/** Half of `Minimum Amount Due`, whatever else its cell says. */
+const MINIMUM = /\bmin(?:imum)?\b/i;
 /** The signs a box may print between its figures. */
 const OPERATOR = /^[+=−-]$/;
 /** A line that names someone or somewhere, so it is never narration. */
@@ -281,22 +286,34 @@ const cellsOf = (text: string) =>
 type BoxCell = { at: number; text: string; from: number };
 type Column = { at: number; end: number; above: string; below: string };
 
+/** Whether a cell above a label may be the first half of it. */
+function partOfLabel(text: string): boolean {
+  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  return (
+    MINIMUM.test(text) ||
+    (words.length > 0 && words.every((word) => LABEL_WORDS.has(word)))
+  );
+}
+
 /** The label cells of one line, or of two, gathered into columns. */
-function labelColumns(above: string, labels: string): Column[] | null {
+function labelColumns(
+  above: { 0: string; index: number }[],
+  labels: string,
+): Column[] | null {
   const columns: Column[] = cellsOf(labels).map((m) => ({
     at: m.index,
     end: m.index + m[0].length,
     above: "",
     below: m[0],
   }));
-  for (const { 0: text, index } of cellsOf(above)) {
+  for (const { 0: text, index } of above) {
     const end = index + text.length;
     const [under, more] = columns.filter((c) => index < c.end && end > c.at);
     if (more) return null;
     if (under) {
       under.at = Math.min(under.at, index);
       under.above = text;
-    } else if (LABEL_WORD.test(text)) {
+    } else if (partOfLabel(text)) {
       columns.push({ at: index, end, above: text, below: "" });
     }
   }
@@ -310,7 +327,7 @@ function labelColumns(above: string, labels: string): Column[] | null {
 function balanceName({ above, below }: Column): string | null {
   const joined = `${above} ${below}`.trim();
   if (BALANCE_LABEL.test(joined)) return joined;
-  return !LABEL_WORD.test(above) && BALANCE_LABEL.test(below) ? below : null;
+  return !partOfLabel(above) && BALANCE_LABEL.test(below) ? below : null;
 }
 
 /** The figure line's cells, each figure with the currency and mark beside it. */
@@ -340,9 +357,11 @@ function boxedFacts(
   figures: string,
 ): string | null {
   if (/\d/.test(labels)) return null;
-  // A figure line or the table's own heading is no first line of labels.
+  // A line of figures, or the table's own heading, is no first line of labels,
+  // though a `Minimum` on it still belongs to what is under it.
   const other = /\d/.test(above) || isTableHeading(above);
-  const columns = labelColumns(other ? "" : above, labels);
+  const upper = cellsOf(above).filter((m) => !other || MINIMUM.test(m[0]));
+  const columns = labelColumns(upper, labels);
   const values = figureCells(figures);
   if (!columns) return null;
   const facts: string[] = [];
