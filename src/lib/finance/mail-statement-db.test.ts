@@ -250,7 +250,10 @@ describe("a card credit the owner confirmed from a statement", () => {
 
     expect((await rowOf(payment)).source).toBe("gmail");
     await expectUntouched(s, credit, payment);
-    expect((await rowOf(payment)).notes).toContain("twice");
+    // It may be another payment's credit: the owner is asked, not told.
+    expect((await rowOf(payment)).notes).toContain(
+      "Check whether both sides count the same payment, and ignore the card's credit only if they do.",
+    );
   });
 
   it("stays when the rematch job folds an alert into the tick", async () => {

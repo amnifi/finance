@@ -226,7 +226,7 @@ export const CARD_SIDE_CONFIRMED =
 
 export function cardSideNote(status: string): string {
   return status === "confirmed"
-    ? `${CARD_SIDE_CONFIRMED}, so it is counted twice on the card. Ignore or delete the card's credit.`
+    ? `${CARD_SIDE_CONFIRMED}. Check whether both sides count the same payment, and ignore the card's credit only if they do.`
     : `${CARD_SIDE_CONFIRMED}, so confirming this row too would count the payment twice.`;
 }
 

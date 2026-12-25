@@ -13,16 +13,21 @@ import {
   and,
   asc,
   eq,
+  exists,
   gte,
   inArray,
   isNotNull,
   isNull,
+  like,
   lt,
   ne,
+  not,
   notInArray,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { AiUnavailableError } from "@/lib/ai/chat";
 import { recordAudit } from "@/lib/audit";
 import { db } from "@/lib/db";
@@ -66,6 +71,7 @@ import {
   pairCardCredits,
   poolMembersOf,
 } from "./settlement-link";
+import { PAIRED_PREFIX } from "./settlement-match";
 import {
   type Claim,
   compare,
@@ -762,6 +768,28 @@ async function targetFor(
   };
 }
 
+/**
+ * A bank alert the importer set aside because a statement's row is that
+ * payment. It stands for that row only: matched to another statement's line,
+ * it would hide a second, equal payment. A row the owner ignored is not one.
+ */
+function pairedAlert(): SQL {
+  const t = financeTransactions;
+  const row = alias(financeTransactions, "statement_row");
+  return sql`(${t.status} = 'ignored' and ${t.emailImportId} is not null and ${exists(
+    db
+      .select({ one: sql`1` })
+      .from(row)
+      .where(
+        and(
+          eq(row.userId, t.userId),
+          eq(row.source, "statement"),
+          like(t.notes, sql`${PAIRED_PREFIX} || ${row.id} || ':%'`),
+        ),
+      ),
+  )})`;
+}
+
 /** The owner's transactions that could be a line, ignored ones included. */
 async function loadBooks(reader: Reader, target: Target): Promise<BookRow[]> {
   const t = financeTransactions;
@@ -779,6 +807,7 @@ async function loadBooks(reader: Reader, target: Target): Promise<BookRow[]> {
         ),
         gte(t.occurredAt, fromWallClock(`${from}T00:00`) as Date),
         lt(t.occurredAt, fromWallClock(`${after}T00:00`) as Date),
+        not(pairedAlert()),
       ),
     );
   return rows.map((row) => ({
@@ -952,15 +981,18 @@ async function addLine(
     draft.row.categoryId = categories.get(line.position) ?? null;
   }
   const t = financeTransactions;
-  const [added] = await tx
-    .insert(t)
-    .values(draft.row)
-    .onConflictDoNothing()
-    .returning({ id: t.id });
-  if (added) {
+  const insert = async (row: ImportDraft["row"]): Promise<Written | null> => {
+    const [added] = await tx
+      .insert(t)
+      .values(row)
+      .onConflictDoNothing()
+      .returning({ id: t.id });
+    if (!added) return null;
     await pairBill(tx, target.ownerId, added.id, draft);
     return { outcome: "added", transactionId: added.id };
-  }
+  };
+  const added = await insert(draft.row);
+  if (added) return added;
   const [existing] = await tx
     .select()
     .from(t)
@@ -972,6 +1004,18 @@ async function addLine(
         eq(t.reference, draft.row.reference as string),
       ),
     );
+  // The reference is on an alert set aside for another statement's row: the
+  // line is a payment of its own, added without it.
+  if (existing) {
+    const [aside] = await tx
+      .select({ id: t.id })
+      .from(t)
+      .where(and(eq(t.id, existing.id), pairedAlert()));
+    if (aside) {
+      const unreferenced = await insert({ ...draft.row, reference: null });
+      if (unreferenced) return unreferenced;
+    }
+  }
   const side = {
     holds,
     statementAccountId: target.accountId,

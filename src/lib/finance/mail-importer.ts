@@ -678,6 +678,8 @@ async function statementAdded(
         eq(t.amount, row.amount),
         eq(t.currency, "INR"),
         eq(t.source, "statement"),
+        // One the owner ignored is not a payment in the books.
+        inArray(t.status, ["needs_review", "confirmed"]),
         isNull(t.mergedInto),
         gte(t.occurredAt, new Date(row.occurredAt.getTime() - slack)),
         lte(t.occurredAt, new Date(row.occurredAt.getTime() + slack)),

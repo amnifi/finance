@@ -2497,6 +2497,93 @@ describe("a bank alert for a payment a statement lists", () => {
     expect(await booksOf(s.owner)).toHaveLength(2);
   });
 
+  /** The next statement, with one equal payment on 1 January. */
+  async function january(
+    s: Awaited<ReturnType<typeof setup>>,
+    reference: string | null = null,
+  ) {
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: true,
+      statement: {
+        periodStart: "2027-01-01",
+        periodEnd: "2027-01-31",
+        opening: 975_000,
+        closing: 950_000,
+        lines: [
+          {
+            position: 0,
+            day: "2027-01-01",
+            description: "SAMPLE GYM",
+            reference,
+            direction: "debit",
+            amount: 25_000,
+            balanceAfter: 950_000,
+          },
+        ],
+      },
+    });
+    return readOne(s, "bank-rc4");
+  }
+
+  it.each([
+    ["without a reference", null],
+    ["with the alert's reference", "612345678901"],
+  ])(
+    "adds the next statement's payment although its alert was paired, %s",
+    async (_name, reference) => {
+      const { s, rows } = await listed(["2026-12-31"]);
+      const [first] = await db
+        .select({ id: financeStatements.id })
+        .from(financeStatements)
+        .where(eq(financeStatements.userId, s.owner));
+      // The second payment, dated in December but listed in January.
+      const paired = await alert(s, {
+        day: "2026-12-31",
+        reference: reference ?? undefined,
+      });
+      expect(paired.row.notes).toEqual(pairedWith(rows[0]));
+
+      const next = await january(s, reference);
+
+      const [line] = await linesOf(next);
+      expect(line.outcome).toBe("added");
+      expect(line.transactionId).not.toBe(paired.row.id);
+      expect(
+        (await booksOf(s.owner)).filter((r) => r.status === "needs_review"),
+      ).toHaveLength(2);
+      const before = [await linesOf(first.id), await booksOf(s.owner)];
+      await recheckStatement(s.owner, first.id);
+      expect([await linesOf(first.id), await booksOf(s.owner)]).toEqual(before);
+    },
+  );
+
+  it("still matches a row the owner ignored themselves", async () => {
+    const s = await setup();
+    const ignored = await seedRow(s.owner, s.account, {
+      status: "ignored",
+      occurredAt: new Date("2027-01-01T06:30:00Z"),
+    });
+
+    const id = await january(s);
+
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "matched",
+      transactionId: ignored,
+    });
+  });
+
+  it("doesn't pair an alert with a statement row the owner ignored", async () => {
+    const { s, rows } = await listed(["2026-12-02"]);
+    await db
+      .update(financeTransactions)
+      .set({ status: "ignored" })
+      .where(eq(financeTransactions.id, rows[0]));
+
+    const found = await alert(s);
+
+    expect(found.row).toMatchObject({ status: "needs_review", notes: null });
+  });
+
   it("matches an alert imported before the statement instead", async () => {
     const s = await setup();
     const first = await alert(s);
