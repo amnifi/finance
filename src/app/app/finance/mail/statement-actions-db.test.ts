@@ -1615,7 +1615,18 @@ describe("reads", () => {
         secretId,
         secretName: "Bank",
         enabled: true,
+        lastCheckedAt: null,
+        lastError: null,
       },
+    ]);
+  });
+
+  it("says when a sender was last checked and what went wrong", async () => {
+    const person = await seedPerson();
+    const lastCheckedAt = new Date("2026-12-20T04:00:00Z");
+    await seedSource(person, { lastCheckedAt, lastError: "Reconnect it." });
+    expect(await listStatementSources(person.id)).toMatchObject([
+      { lastCheckedAt, lastError: "Reconnect it." },
     ]);
   });
 

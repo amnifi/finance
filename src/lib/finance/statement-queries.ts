@@ -49,6 +49,10 @@ export type StatementSourceView = {
   secretId: string | null;
   secretName: string | null;
   enabled: boolean;
+  /** When a check of this sender's mail last finished. */
+  lastCheckedAt: Date | null;
+  /** What that check couldn't do, in words for the owner. */
+  lastError: string | null;
 };
 
 export async function listStatementSources(
@@ -66,6 +70,8 @@ export async function listStatementSources(
       secretId: s.secretId,
       secretName: financeSecrets.name,
       enabled: s.enabled,
+      lastCheckedAt: s.lastCheckedAt,
+      lastError: s.lastError,
     })
     .from(s)
     .leftJoin(financeAccounts, eq(financeAccounts.id, s.accountId))
