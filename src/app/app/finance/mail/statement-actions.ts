@@ -1,6 +1,6 @@
 "use server";
 
-import { and, asc, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, notInArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
@@ -30,8 +30,12 @@ import { poolMembersOf } from "@/lib/finance/settlement-link";
 import {
   addStatementLine,
   compareStatement,
+  holdOn,
+  isOpenLine,
+  loadHolds,
   recheckStatement,
 } from "@/lib/finance/statement-importer";
+import { WINDOW_DAYS } from "@/lib/finance/statement-match";
 import { newFinanceStatementSourceId } from "@/lib/ids";
 
 /**
@@ -56,8 +60,6 @@ const STATEMENT_GONE = "That statement is gone.";
 const LINE_GONE = "That statement line is gone.";
 const IN_BOOKS = "This line is already in your books.";
 const NOT_THIS_LINE = "That transaction can't be this line.";
-/** How far apart a line and a row can be and still be one payment. */
-const MATCH_DAYS = 3;
 const NAME_TAKEN =
   "You already have a saved password with that name. Choose another.";
 
@@ -510,7 +512,7 @@ export async function retryStatement(input: {
   }
   if (!statement.mailboxId) {
     return refuse(
-      "The Gmail account this statement came from was removed, so it can't be read again.",
+      "The Gmail account this statement came from was disconnected. Connect it again, then check this sender's older statements.",
     );
   }
   const source = statement.sourceId
@@ -608,11 +610,6 @@ export async function recheckStatementAction(
 
 // -------------------------------------------------------------------- lines
 
-/** A line the owner can still decide: not one a recorded transaction holds. */
-const open = (line: FinanceStatementLine) =>
-  (line.outcome !== "added" && line.outcome !== "matched") ||
-  line.transactionId === null;
-
 async function findLine(ownerId: string, id: string) {
   const [row] = await db
     .select()
@@ -656,49 +653,13 @@ async function dismissLine(line: FinanceStatementLine): Promise<string | null> {
   return db.transaction(async (tx) => {
     const current = (await lockLine(tx, line)).line;
     if (!current) return LINE_GONE;
-    if (!open(current)) return IN_BOOKS;
+    if (!isOpenLine(current)) return IN_BOOKS;
     await tx
       .update(financeStatementLines)
       .set({ outcome: "dismissed", transactionId: null })
       .where(eq(financeStatementLines.id, current.id));
     return null;
   });
-}
-
-async function addAsNew(
-  line: FinanceStatementLine,
-): Promise<{ problem: string } | { transactionId: string }> {
-  if (!open(line)) return { problem: IN_BOOKS };
-  // A line whose row was deleted still says added or matched, which the
-  // importer takes as recorded. Dismissed is what it may add, and a recheck
-  // leaves it alone should this stop half way.
-  const reset = await db
-    .update(financeStatementLines)
-    .set({ outcome: "dismissed" })
-    .where(
-      and(
-        eq(financeStatementLines.userId, line.userId),
-        eq(financeStatementLines.id, line.id),
-        inArray(financeStatementLines.outcome, ["added", "matched"]),
-        isNull(financeStatementLines.transactionId),
-      ),
-    )
-    .returning({ id: financeStatementLines.id });
-  const added = await addStatementLine(line.userId, line.id);
-  if (added.ok) return { transactionId: added.transactionId };
-  if (reset.length > 0) {
-    await db
-      .update(financeStatementLines)
-      .set({ outcome: line.outcome })
-      .where(
-        and(
-          eq(financeStatementLines.id, line.id),
-          eq(financeStatementLines.outcome, "dismissed"),
-          isNull(financeStatementLines.transactionId),
-        ),
-      );
-  }
-  return { problem: added.reason };
 }
 
 /**
@@ -710,7 +671,7 @@ async function matchLine(
   line: FinanceStatementLine,
   transactionId: string,
 ): Promise<string | null> {
-  if (!open(line)) return IN_BOOKS;
+  if (!isOpenLine(line)) return IN_BOOKS;
   const ownerId = line.userId;
   let candidates: string[] | null = null;
   if (line.outcome === "unclear") {
@@ -723,7 +684,7 @@ async function matchLine(
   return db.transaction(async (tx) => {
     const { statement, line: current } = await lockLine(tx, line);
     if (!current || !statement?.accountId) return LINE_GONE;
-    if (!open(current)) return IN_BOOKS;
+    if (!isOpenLine(current)) return IN_BOOKS;
     // Changed meanwhile, so the check above no longer fits it.
     if (current.outcome !== line.outcome) return NOT_THIS_LINE;
     // On the transaction: a second connection here can't be had once every
@@ -771,37 +732,43 @@ async function matchLine(
         row.currency === "INR" &&
         row.amount === current.amount &&
         Math.abs(daysBetween(current.day, financeDayKey(row.occurredAt))) <=
-          MATCH_DAYS;
+          WINDOW_DAYS;
       if (!fits) return NOT_THIS_LINE;
     }
 
-    const holders = await tx
-      .select({
-        statementId: financeStatementLines.statementId,
-        day: financeStatementLines.day,
-      })
+    // This statement's own lines each hold a row outright.
+    const [mine] = await tx
+      .select({ id: financeStatementLines.id })
       .from(financeStatementLines)
-      .innerJoin(
-        financeStatements,
-        eq(financeStatements.id, financeStatementLines.statementId),
-      )
       .where(
         and(
           eq(financeStatementLines.userId, ownerId),
+          eq(financeStatementLines.statementId, current.statementId),
           eq(financeStatementLines.transactionId, row.id),
           ne(financeStatementLines.id, current.id),
-          inArray(financeStatements.accountId, accounts),
           bothSides
             ? eq(financeStatementLines.direction, current.direction)
             : undefined,
         ),
-      );
-    // As the comparison has it: overlapping statements print the same line, so
-    // another statement's row is free to a line of that same day only.
-    const taken =
-      holders.some((h) => h.statementId === current.statementId) ||
-      (holders.length > 0 && !holders.some((h) => h.day === current.day));
-    if (taken) return "Another statement line already has that transaction.";
+      )
+      .limit(1);
+    // Other statements' lines, by the rule the comparison uses.
+    const holds = await loadHolds(tx, {
+      ownerId,
+      statementId: current.statementId,
+      accountIds: accounts,
+    });
+    const elsewhere = holdOn({
+      row,
+      holds: holds.filter((h) => h.transactionId === row.id),
+      line: current,
+      statementAccountId: statement.accountId,
+      accountIds: accounts,
+    });
+    // Taking a row another line would have to give up isn't done from here.
+    if (mine || elsewhere.taken || elsewhere.release.length > 0) {
+      return "Another statement line already has that transaction.";
+    }
 
     await tx
       .update(financeStatementLines)
@@ -833,9 +800,9 @@ export async function resolveStatementLine(
   let problem: string | null = null;
   try {
     if (action === "add") {
-      const added = await addAsNew(line);
-      if ("problem" in added) problem = added.problem;
-      else transactionId = added.transactionId;
+      const added = await addStatementLine(ctx.ownerId, line.id);
+      if (added.ok) transactionId = added.transactionId;
+      else problem = added.reason;
     } else if (action === "dismiss") problem = await dismissLine(line);
     else if (action === null && transactionId) {
       problem = await matchLine(line, transactionId);

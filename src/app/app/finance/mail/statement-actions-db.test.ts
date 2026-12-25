@@ -19,6 +19,7 @@ import {
   financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
+import { ENQUEUE } from "@/lib/finance/mail-queue";
 import { createSecret, openSecret } from "@/lib/finance/secrets";
 import {
   getStatement,
@@ -48,6 +49,8 @@ import {
 const queue = vi.hoisted(() => ({
   jobs: [] as { name: string; data: Record<string, unknown> }[],
   down: false,
+  /** Redis away: BullMQ holds the command and never answers. */
+  hung: false,
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
@@ -55,6 +58,7 @@ vi.mock("bullmq", () => ({
   Queue: class {
     async add(name: string, data: Record<string, unknown>) {
       if (queue.down) throw new Error("queue down");
+      if (queue.hung) await new Promise(() => {});
       queue.jobs.push({ name, data });
     }
     async close() {}
@@ -70,6 +74,8 @@ const DENIED = "You don't have permission to do that.";
 beforeEach(() => {
   queue.jobs = [];
   queue.down = false;
+  queue.hung = false;
+  ENQUEUE.timeoutMs = 5_000;
 });
 
 async function seedPerson(access = true) {
@@ -379,6 +385,26 @@ describe("secrets", () => {
     expect(await openSecret(person.id, id)).toBe("new pass");
     expect((await statementRow(waiting)).status).toBe("reading");
     expect(JSON.stringify(log.mock.calls)).not.toContain("new pass");
+  });
+
+  it("answers soon, with the value saved, while Redis is away", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const person = await seedPerson();
+    const id = await seedSecret(person);
+    const source = await seedSource(person, { secretId: id });
+    for (let i = 0; i < 20; i++) {
+      await seedStatement(person, source, "needs_password");
+    }
+    queue.hung = true;
+    ENQUEUE.timeoutMs = 200;
+    // One wait for the lot, not one for each statement.
+    const started = Date.now();
+    const result = await as(person, () =>
+      saveSecret({ id, name: "Bank", value: "new pass" }),
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(result.ok).toBe(true);
+    expect(await openSecret(person.id, id)).toBe("new pass");
   });
 
   it("says nothing of the database's error, which can quote the row", async () => {
@@ -1201,6 +1227,53 @@ describe("resolving a line", () => {
     },
   );
 
+  /** An added line whose row was deleted: open to be added again. */
+  const orphaned = async (person: Person, outcome: "added" | "matched") => {
+    const statement = await seedChecked(person);
+    const lineId = await statement.line({
+      outcome,
+      reference: "612345678901",
+    });
+    return { ...statement, lineId, before: await lineRow(lineId) };
+  };
+
+  it.each(["added", "matched"] as const)(
+    "leaves a %s line as it was when adding is refused",
+    async (outcome) => {
+      const person = await seedPerson();
+      const { accountId, lineId, before } = await orphaned(person, outcome);
+      // Its reference is on another amount.
+      await seedTransaction(person, accountId, {
+        reference: "612345678901",
+        amount: 900,
+      });
+      expect((await resolve(person, { lineId, action: "add" })).ok).toBe(false);
+      expect(await lineRow(lineId)).toEqual(before);
+      expect(await audits(person)).toEqual([]);
+    },
+  );
+
+  it.each(["added", "matched"] as const)(
+    "leaves a %s line as it was when adding throws",
+    async (outcome) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const person = await seedPerson();
+      const { lineId, before } = await orphaned(person, outcome);
+      await db.execute(
+        sql`alter table finance_transactions add constraint test_refuse check (source <> 'statement')`,
+      );
+      const result = await resolve(person, { lineId, action: "add" });
+      await db.execute(
+        sql`alter table finance_transactions drop constraint test_refuse`,
+      );
+      expect(result).toEqual({
+        ok: false,
+        error: "Couldn't save that choice. Try again.",
+      });
+      expect(await lineRow(lineId)).toEqual(before);
+    },
+  );
+
   it("adds one review row after a dismissal, and moves no balance", async () => {
     const person = await seedPerson();
     const { accountId, line } = await seedChecked(person);
@@ -1427,7 +1500,7 @@ describe("a statement whose mailbox was removed", () => {
     ).toEqual({
       ok: false,
       error:
-        "The Gmail account this statement came from was removed, so it can't be read again.",
+        "The Gmail account this statement came from was disconnected. Connect it again, then check this sender's older statements.",
     });
     expect(await statementRow(id)).toMatchObject({
       status: "needs_password",

@@ -28,10 +28,10 @@ import {
   financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
-import { addDays } from "./cycle";
 import { financeDayKey } from "./model";
 import { poolMembersOf } from "./settlement-link";
 import { compareStatement } from "./statement-importer";
+import { mayBeNext } from "./statement-match";
 
 /** Statements one list call returns at most: each checked one is compared. */
 const LIST_MAX = 10;
@@ -367,8 +367,6 @@ export async function getStatement(
   ]);
   const these = (ids: string[], line?: FinanceStatementLine["direction"]) =>
     ids.flatMap((tx) => find(tx, line) ?? []);
-  // The last three days of the period, as the comparison counts them.
-  const lastDays = row.periodEnd ? addDays(row.periodEnd, -2) : "";
 
   return {
     ...statement,
@@ -389,7 +387,8 @@ export async function getStatement(
     })),
     booksOnly: these(compared.booksOnly).map((tx) => ({
       ...tx,
-      mayBeNext: tx.day >= lastDays,
+      // A compared statement has a period.
+      mayBeNext: mayBeNext(tx.day, row.periodEnd as string),
     })),
   };
 }
