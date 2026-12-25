@@ -365,7 +365,10 @@ export async function checkSource(
   };
   let reconnect = !mailboxes.some((m) => m.status === "active");
   for (const mailbox of mailboxes) {
-    if (mailbox.status !== "active") continue;
+    if (mailbox.status !== "active") {
+      if (mailbox.status === "needs_reauth") reconnect = true;
+      continue;
+    }
     try {
       await collect(check, mailbox);
     } catch (error) {
@@ -977,6 +980,18 @@ function compare(
   const free = withoutHeld(target, rows, [...overlap, ...others]);
 
   const early = new Map<number, LineMatch>();
+  // The books less the sides a line has been given so far.
+  const ungiven = (among: BookRow[]) =>
+    withoutHeld(
+      target,
+      among,
+      lines.flatMap(({ position, direction }) => {
+        const match = early.get(position);
+        return match?.outcome === "matched" && match.transactionId
+          ? [{ transactionId: match.transactionId, direction }]
+          : [];
+      }),
+    );
   // A line naming a free row by reference goes to it, on whatever day.
   const named = new Set(free.flatMap((row) => row.reference ?? []));
   const sameDay = lines.filter(
@@ -997,7 +1012,7 @@ function compare(
       held,
       [...held, ...free.filter((row) => row.day === day)],
     ]) {
-      const found = match(waiting, among).lines;
+      const found = match(waiting, ungiven(among)).lines;
       for (const line of found) {
         if (line.outcome === "matched" || line.outcome === "unclear") {
           early.set(line.position, line);
@@ -1011,12 +1026,9 @@ function compare(
     }
   }
 
-  const used = new Set(
-    [...early.values()].flatMap((line) => line.transactionId ?? []),
-  );
   const result = match(
     lines.filter((line) => !early.has(line.position)),
-    free.filter((row) => !used.has(row.id)),
+    ungiven(free),
   );
   const found = new Map(
     [...result.lines, ...early.values()].map((line) => [line.position, line]),
@@ -1071,6 +1083,9 @@ async function categoriesFor(
     ),
   );
 }
+
+/** One side of a transaction: a transfer between pooled cards has two. */
+type Side = { transactionId: string; direction: Holder["direction"] };
 
 type Written = {
   outcome: "matched" | "added" | "unclear" | "before_tracking";
@@ -1170,7 +1185,8 @@ async function addLine(
 
 /**
  * Stores what each line turned out to be, adding the missing ones. `held` are
- * the transactions other lines of this statement already have.
+ * the transaction sides other lines of this statement already have. No side
+ * goes to two lines, whatever the comparison says.
  */
 async function resolveLines(
   tx: Tx,
@@ -1178,11 +1194,14 @@ async function resolveLines(
   lines: StatementLine[],
   rows: BookRow[],
   categories: Map<number, string>,
-  held: Iterable<string>,
+  held: Side[],
 ): Promise<Map<number, Written>> {
   const holds = await loadHolds(tx, target);
   const found = compare(target, lines, rows, holds).lines;
-  const taken = new Set(held);
+  const side = ({ transactionId, direction }: Side) =>
+    `${transactionId}:${direction}`;
+  const given = new Set(held.map(side));
+  const taken = new Set(held.map((h) => h.transactionId));
   for (const { transactionId } of found.values()) {
     if (transactionId) taken.add(transactionId);
   }
@@ -1191,6 +1210,18 @@ async function resolveLines(
   for (const line of lines) {
     const match = found.get(line.position) as LineMatch;
     if (match.outcome !== "missing") {
+      const { transactionId } = match;
+      if (transactionId) {
+        const key = side({ transactionId, direction: line.direction });
+        if (given.has(key)) {
+          written.set(line.position, {
+            outcome: "unclear",
+            transactionId: null,
+          });
+          continue;
+        }
+        given.add(key);
+      }
       const row = rows.find((r) => r.id === match.transactionId);
       if (row) {
         await releaseLines(
@@ -1389,19 +1420,17 @@ async function openLines(
       ),
     )
     .orderBy(asc(financeStatementLines.position));
-  const kept = lines.filter(stays);
+  const held: Side[] = lines
+    .filter(stays)
+    .flatMap(({ transactionId, direction }) =>
+      transactionId ? [{ transactionId, direction }] : [],
+    );
   const books = await loadBooks(reader, target);
   return {
     lines,
     open: lines.filter((line) => !stays(line)),
-    held: kept.flatMap((l) => (l.transactionId ? [l.transactionId] : [])),
-    rows: withoutHeld(
-      target,
-      books,
-      kept.flatMap(({ transactionId, direction }) =>
-        transactionId ? [{ transactionId, direction }] : [],
-      ),
-    ),
+    held,
+    rows: withoutHeld(target, books, held),
   };
 }
 
@@ -1478,7 +1507,7 @@ export async function compareStatement(
   const holds = await loadHolds(db, target);
   const result = compare(target, open, rows, holds);
   const today = result.lines;
-  const accounted = new Set(held);
+  const accounted = new Set(held.map((h) => h.transactionId));
   return {
     lines: lines.flatMap((line) => {
       const match = today.get(line.position);

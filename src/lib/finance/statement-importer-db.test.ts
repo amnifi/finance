@@ -48,7 +48,7 @@ import {
   recheckStatement,
   StatementLimitError,
 } from "./statement-importer";
-import { mayBeNext, WINDOW_DAYS } from "./statement-match";
+import { matchStatement, mayBeNext, WINDOW_DAYS } from "./statement-match";
 import type { Statement } from "./statement-types";
 
 /** Every job the queue was asked to add, in order. */
@@ -83,6 +83,10 @@ vi.mock("./mailboxes", async (original) => ({
   mailboxAccessToken: vi.fn(),
 }));
 vi.mock("./mail-importer", () => ({ importMail: vi.fn() }));
+vi.mock("./statement-match", async (original) => {
+  const actual = await original<typeof import("./statement-match")>();
+  return { ...actual, matchStatement: vi.fn(actual.matchStatement) };
+});
 vi.mock("./statement-extract", async (original) => ({
   ...(await original<typeof import("./statement-extract")>()),
   extractStatement: vi.fn(),
@@ -1453,6 +1457,72 @@ describe("statements that follow or overlap each other", () => {
     );
   });
 
+  it("never gives one held row to two lines", async () => {
+    const s = await setup();
+    const named = await seedRow(s.owner, s.account, {
+      occurredAt: new Date("2026-11-30T06:30:00Z"),
+      reference: "612345678901",
+    });
+    const other = await onThirtieth(s);
+    const gym = (...references: (string | null)[]) => ({
+      ok: true as const,
+      statement: {
+        periodStart: "2026-11-30",
+        periodEnd: "2026-11-30",
+        opening: 1_000_000,
+        closing: 1_000_000 - references.length * 25_000,
+        lines: references.map((reference, i) =>
+          line("2026-11-30", i, reference),
+        ),
+      },
+    });
+    vi.mocked(extractStatement).mockResolvedValue(gym("612345678901", null));
+    await readOne(s, "bank-aes256");
+    vi.mocked(extractStatement).mockResolvedValue(
+      gym("612345678901", null, null),
+    );
+
+    const second = await readOne(s, "bank-rc4");
+
+    expect(await linesOf(second)).toMatchObject([
+      { outcome: "matched", transactionId: named },
+      { outcome: "unclear", transactionId: null },
+      { outcome: "unclear", transactionId: null },
+    ]);
+    expect((await booksOf(s.owner)).map((r) => r.id).sort()).toEqual(
+      [named, other].sort(),
+    );
+  });
+
+  it("refuses one row for two lines whatever the matcher says", async () => {
+    const s = await setup();
+    const row = await onThirtieth(s);
+    const { matchStatement: actual } =
+      await vi.importActual<typeof import("./statement-match")>(
+        "./statement-match",
+      );
+    vi.mocked(matchStatement).mockImplementation((input) => {
+      const found = actual(input);
+      return {
+        ...found,
+        lines: found.lines.map((l) => ({
+          ...l,
+          outcome: "matched" as const,
+          transactionId: row,
+          candidates: [],
+        })),
+      };
+    });
+
+    const id = await reads(s, "bank-aes256", ["2026-11-30", "2026-11-30"]);
+    vi.mocked(matchStatement).mockImplementation(actual);
+
+    expect(await linesOf(id)).toMatchObject([
+      { outcome: "matched", transactionId: row },
+      { outcome: "unclear", transactionId: null },
+    ]);
+  });
+
   it("does not report a row another statement holds as missing from this one", async () => {
     const s = await setup();
     await seedRow(s.owner, s.account, {
@@ -1698,6 +1768,19 @@ describe("a check that goes wrong", () => {
 
     expect((await sourceRow(s.source)).lastError).toContain("Reconnect");
     log.mockRestore();
+  });
+
+  it("says so for a mailbox already marked, though another one works", async () => {
+    const s = await setup();
+    const marked = await seedMailbox(s.owner);
+    await db
+      .update(financeMailboxes)
+      .set({ status: "needs_reauth" })
+      .where(eq(financeMailboxes.id, marked));
+
+    await checkSource(s.source, null);
+
+    expect((await sourceRow(s.source)).lastError).toContain("Reconnect");
   });
 });
 
