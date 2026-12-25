@@ -42,6 +42,27 @@ export async function consumeRateLimit(
   };
 }
 
+/**
+ * How long until a used-up window rolls over, in ms; 0 when nothing has been
+ * refused in it. Counts nothing.
+ */
+export async function rateLimitWait(
+  key: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<number> {
+  const windowMs = windowSeconds * 1000;
+  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+  const rows = await db.execute<{ count: number }>(sql`
+    SELECT count FROM rate_limit_counters
+    WHERE key = ${key}
+      AND window_start = ${new Date(windowStart).toISOString()}
+  `);
+  return Number(rows.rows[0]?.count ?? 0) > limit
+    ? Math.max(1000, windowStart + windowMs - Date.now())
+    : 0;
+}
+
 /** Called by the worker; windows older than an hour can never be consulted. */
 export async function pruneRateLimitCounters() {
   const result = await db.execute(sql`

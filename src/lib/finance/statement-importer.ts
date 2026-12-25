@@ -21,6 +21,7 @@ import {
   ne,
   notInArray,
   or,
+  sql,
 } from "drizzle-orm";
 import { AiUnavailableError } from "@/lib/ai/chat";
 import { recordAudit } from "@/lib/audit";
@@ -47,6 +48,7 @@ import {
 } from "@/lib/google/gmail";
 import { newFinanceStatementId, newFinanceStatementLineId } from "@/lib/ids";
 import { addDays, fromWallClock } from "./cycle";
+import { aiLimitWait } from "./ai-limit";
 import {
   type DraftContext,
   draftRow,
@@ -146,86 +148,185 @@ function senderOf(source: FinanceStatementSource): string {
   return source.sender.trim().toLowerCase().replace(/^\*?@/, "");
 }
 
-/** Records the unread statement PDFs of one mailbox, at most `room`. */
-async function collect(
-  source: FinanceStatementSource,
+/** What one check of a sender has done, across mailboxes. */
+type Check = {
+  source: FinanceStatementSource;
+  query: string;
+  /** How many more statements this run may record. */
+  room: number;
+  /** Rows taken over from a removed sender or mailbox. */
+  adopted: string[];
+  /** The class of the last failure, or null. */
+  failure: string | null;
+};
+
+const failureClass = (error: unknown) =>
+  error instanceof Error ? error.name : "unknown";
+
+/** A row not yet checked, and not the copy of another. */
+const unfinished = notInArray(financeStatements.status, [
+  "checked",
+  "duplicate",
+]);
+/** A row whose sender or mailbox was removed: nothing can read it. */
+const orphaned = or(
+  isNull(financeStatements.mailboxId),
+  isNull(financeStatements.sourceId),
+);
+
+/**
+ * Takes over the mail found here that was recorded but can't be read any
+ * more, and lets a copy of an unreadable statement be read in its place.
+ */
+async function adopt(
+  check: Check,
   mailbox: FinanceMailbox,
-  query: string,
-  room: number,
-  adopted: string[],
-): Promise<number> {
+  ids: string[],
+): Promise<void> {
+  const { source } = check;
+  const mine = and(
+    eq(financeStatements.userId, source.userId),
+    inArray(financeStatements.gmailMessageId, ids),
+  );
+  const changes = {
+    mailboxId: mailbox.id,
+    sourceId: sql<string>`coalesce(${financeStatements.sourceId}, ${source.id})`,
+    status: "reading" as const,
+    error: null,
+  };
+  const taken = await db
+    .update(financeStatements)
+    .set(changes)
+    .where(and(mine, unfinished, orphaned))
+    .returning({ id: financeStatements.id });
+  check.adopted.push(...taken.map((row) => row.id));
+
+  const [stuck] = await db
+    .select({ id: financeStatements.id })
+    .from(financeStatements)
+    .where(
+      and(
+        eq(financeStatements.userId, source.userId),
+        unfinished,
+        orphaned,
+        isNotNull(financeStatements.fileHash),
+      ),
+    )
+    .limit(1);
+  if (!stuck) return;
+  // Which file a duplicate holds is only known by reading it again.
+  const copies = await db
+    .update(financeStatements)
+    .set(changes)
+    .where(and(mine, eq(financeStatements.status, "duplicate")))
+    .returning({ id: financeStatements.id });
+  check.adopted.push(...copies.map((row) => row.id));
+}
+
+/** Records one mail's PDFs; false when they must wait for the next run. */
+async function record(
+  check: Check,
+  mailbox: FinanceMailbox,
+  token: string,
+  messageId: string,
+): Promise<boolean> {
+  const { source } = check;
+  const message = await getGmailMessage(token, messageId);
+  const from = message.verifiedFrom;
+  if (!from || !senderNamed(from, [senderOf(source)])) return true;
+  const pdfs = message.attachments.filter(
+    (a) =>
+      a.mimeType === "application/pdf" || /\.pdf$/i.test(a.filename.trim()),
+  );
+  if (pdfs.length === 0) return true;
+  // Recorded whole or not at all, since a recorded mail isn't read again. The
+  // first of a run is taken whatever its size, or it never would be.
+  if (check.room < CHECK_MAX && pdfs.length > check.room) return false;
+  const rows = await db
+    .insert(financeStatements)
+    .values(
+      pdfs.map((pdf) => ({
+        id: newFinanceStatementId(),
+        userId: source.userId,
+        sourceId: source.id,
+        mailboxId: mailbox.id,
+        gmailMessageId: message.id,
+        partId: pdf.partId,
+        fileName: pdf.filename.slice(0, 300),
+        receivedAt: new Date(message.date),
+        status: "reading" as const,
+      })),
+    )
+    .onConflictDoNothing()
+    .returning({ id: financeStatements.id });
+  check.room -= rows.length;
+  return true;
+}
+
+/** Records the unread statement PDFs of one mailbox. */
+async function collect(check: Check, mailbox: FinanceMailbox): Promise<void> {
   const token = await mailboxAccessToken(mailbox);
   const ids: string[] = [];
   let pageToken: string | null = null;
   do {
-    const page = await listGmailMessageIds(token, { query, pageToken });
+    const page = await listGmailMessageIds(token, {
+      query: check.query,
+      pageToken,
+    });
     ids.push(...page.ids);
     pageToken = page.nextPageToken;
   } while (pageToken && ids.length < SCAN_MAX);
-  if (ids.length === 0) return 0;
+  if (ids.length === 0) return;
 
   const recorded = await db
     .select({ id: financeStatements.gmailMessageId })
     .from(financeStatements)
     .where(
       and(
-        eq(financeStatements.userId, source.userId),
+        eq(financeStatements.userId, check.source.userId),
         inArray(financeStatements.gmailMessageId, ids),
       ),
     );
   const read = new Set(recorded.map((r) => r.id));
+  await adopt(check, mailbox, ids);
 
-  // Recorded under a mailbox since removed, and never read: this one has it.
-  const taken = await db
-    .update(financeStatements)
-    .set({ mailboxId: mailbox.id, status: "reading", error: null })
-    .where(
-      and(
-        eq(financeStatements.userId, source.userId),
-        inArray(financeStatements.gmailMessageId, ids),
-        isNull(financeStatements.mailboxId),
-        notInArray(financeStatements.status, ["checked", "duplicate"]),
-      ),
-    )
-    .returning({ id: financeStatements.id });
-  adopted.push(...taken.map((row) => row.id));
-
-  let added = 0;
   // Gmail lists the newest first.
   for (const id of ids.reverse()) {
-    if (added >= room) break;
+    if (check.room <= 0) break;
     if (read.has(id)) continue;
-    const message = await getGmailMessage(token, id);
-    const from = message.verifiedFrom;
-    if (!from || !senderNamed(from, [senderOf(source)])) continue;
-    const pdfs = message.attachments.filter(
-      (a) =>
-        a.mimeType === "application/pdf" || /\.pdf$/i.test(a.filename.trim()),
-    );
-    if (pdfs.length === 0) continue;
-    // A mail is recorded whole or not at all: a recorded one isn't read again.
-    if (added > 0 && added + pdfs.length > room) break;
-    const rows = await db
-      .insert(financeStatements)
-      .values(
-        pdfs.slice(0, room).map((pdf) => ({
-          id: newFinanceStatementId(),
-          userId: source.userId,
-          sourceId: source.id,
-          mailboxId: mailbox.id,
-          gmailMessageId: message.id,
-          partId: pdf.partId,
-          fileName: pdf.filename.slice(0, 300),
-          receivedAt: new Date(message.date),
-          status: "reading" as const,
-        })),
-      )
-      .onConflictDoNothing()
-      .returning({ id: financeStatements.id });
-    added += rows.length;
+    try {
+      if (!(await record(check, mailbox, token, id))) break;
+    } catch (error) {
+      // One mail that always fails mustn't hold back the newer ones.
+      check.failure = failureClass(error);
+    }
   }
-  return added;
 }
+
+/** Says on the sender how its check went, leaving `updatedAt` alone. */
+async function checkFinished(
+  source: FinanceStatementSource,
+  problem: string | null,
+): Promise<void> {
+  await db
+    .update(financeStatementSources)
+    .set({
+      lastCheckedAt: new Date(),
+      lastError: problem,
+      updatedAt: source.updatedAt,
+    })
+    .where(
+      and(
+        eq(financeStatementSources.id, source.id),
+        eq(financeStatementSources.userId, source.userId),
+      ),
+    );
+}
+
+const RECONNECT =
+  "A Gmail account couldn't be searched. Reconnect it under Mail, then check again.";
+const CHECK_FAILED =
+  "Some statement mail couldn't be checked. Check again later; if it keeps happening, reconnect the Gmail account.";
 
 /**
  * Searches every connected mailbox for a sender's statements and queues each
@@ -243,28 +344,34 @@ export async function checkSource(
     .limit(1);
   if (!source?.enabled) return;
   const query = statementQuery(source, since);
-  if (!query) return;
+  if (!query) {
+    return checkFinished(
+      source,
+      "This sender can't be searched for. Edit its address.",
+    );
+  }
 
   const mailboxes = await db
     .select()
     .from(financeMailboxes)
-    .where(
-      and(
-        eq(financeMailboxes.userId, source.userId),
-        eq(financeMailboxes.status, "active"),
-      ),
-    )
+    .where(eq(financeMailboxes.userId, source.userId))
     .orderBy(asc(financeMailboxes.createdAt));
-  let room = CHECK_MAX;
-  let failed = false;
-  const adopted: string[] = [];
+  const check: Check = {
+    source,
+    query,
+    room: CHECK_MAX,
+    adopted: [],
+    failure: null,
+  };
+  let reconnect = !mailboxes.some((m) => m.status === "active");
   for (const mailbox of mailboxes) {
-    if (room <= 0) break;
+    if (mailbox.status !== "active") continue;
     try {
-      room -= await collect(source, mailbox, query, room, adopted);
+      await collect(check, mailbox);
     } catch (error) {
       // A mailbox to reconnect is marked already; retrying won't help it.
-      if (!(error instanceof MailboxNeedsReauthError)) failed = true;
+      if (error instanceof MailboxNeedsReauthError) reconnect = true;
+      else check.failure = failureClass(error);
     }
   }
 
@@ -279,14 +386,21 @@ export async function checkSource(
         // An adopted row's sender may not be the one being checked.
         or(
           eq(financeStatements.sourceId, source.id),
-          inArray(financeStatements.id, adopted),
+          inArray(financeStatements.id, check.adopted),
         ),
         eq(financeStatements.status, "reading"),
       ),
     );
   for (const { id } of waiting) await enqueueStatementRead(id);
 
-  if (failed) {
+  await checkFinished(
+    source,
+    check.failure ? CHECK_FAILED : reconnect ? RECONNECT : null,
+  );
+  if (check.failure) {
+    console.error(
+      `[statements] checking source ${source.id} failed (${check.failure})`,
+    );
     throw new Error(`Checking statement source ${source.id} failed.`);
   }
 }
@@ -327,6 +441,14 @@ function failureReason(error: unknown): string {
   return "Something went wrong while reading this statement. Try again.";
 }
 
+/** The owner's hourly AI limit is used up; the read waits `waitMs`. */
+export class StatementLimitError extends Error {
+  constructor(public readonly waitMs: number) {
+    super("The hourly AI limit is used up.");
+    this.name = "StatementLimitError";
+  }
+}
+
 /**
  * Fetches, opens, reads and compares one statement. Trouble that says nothing
  * about the statement (Gmail, the AI model, the database) throws so the job
@@ -347,6 +469,15 @@ export async function readStatement(
   try {
     await read(statement);
   } catch (error) {
+    // A limit isn't a failure: the row waits, still to be read.
+    const wait =
+      error instanceof AiUnavailableError
+        ? await aiLimitWait("statement", statement.userId).catch(() => 0)
+        : 0;
+    if (wait > 0) {
+      await settle(statement, "reading", null).catch(() => {});
+      throw new StatementLimitError(wait);
+    }
     if (options.lastAttempt) {
       // A failure to say so must not replace the fixed message below.
       await settle(statement, "failed", failureReason(error)).catch(() => {});
@@ -426,7 +557,17 @@ async function read(statement: FinanceStatement): Promise<void> {
     ? await openSecret(ownerId, source.secretId)
     : null;
   const pdf = await readPdf(bytes, password);
-  if (!pdf.ok) return settle(statement, ...PDF_PROBLEMS[pdf.reason]);
+  if (!pdf.ok) {
+    // A password is chosen, but it no longer decrypts.
+    if (pdf.reason === "password_needed" && source.secretId) {
+      return settle(
+        statement,
+        "needs_password",
+        "The saved password can't be opened any more. Under Secrets, enter it again.",
+      );
+    }
+    return settle(statement, ...PDF_PROBLEMS[pdf.reason]);
+  }
 
   const accounts = await db
     .select({
@@ -502,7 +643,12 @@ async function claimFile(
     return false;
   };
   const [other] = await db
-    .select({ id: financeStatements.id })
+    .select({
+      id: financeStatements.id,
+      status: financeStatements.status,
+      mailboxId: financeStatements.mailboxId,
+      sourceId: financeStatements.sourceId,
+    })
     .from(financeStatements)
     .where(
       and(
@@ -512,7 +658,22 @@ async function claimFile(
       ),
     )
     .limit(1);
-  if (other) return duplicate();
+  if (other) {
+    const stuck =
+      other.status !== "checked" && !(other.mailboxId && other.sourceId);
+    if (!stuck) return duplicate();
+    // The kept copy can't be read any more, so this one takes its place.
+    await db
+      .update(financeStatements)
+      .set({ status: "duplicate", fileHash: null, error: null })
+      .where(
+        and(
+          eq(financeStatements.id, other.id),
+          eq(financeStatements.userId, statement.userId),
+          ne(financeStatements.status, "checked"),
+        ),
+      );
+  }
   try {
     await db
       .update(financeStatements)
@@ -635,6 +796,19 @@ function bothSides(accountIds: string[], row: Legs): boolean {
   );
 }
 
+/** The account the side of a row that reads as `direction` is on. */
+function cardOf(
+  target: { accountIds: string[] },
+  row: Legs,
+  direction: Holder["direction"],
+): string | null {
+  return direction === "credit" &&
+    row.settledAccountId !== null &&
+    target.accountIds.includes(row.settledAccountId)
+    ? row.settledAccountId
+    : row.accountId;
+}
+
 /** A held row dated as the line holding it, with only the sides held then. */
 function onlySides(
   target: Target,
@@ -705,11 +879,14 @@ export async function loadHolds(
 
 /**
  * Whether a line may take a row that other statements hold (`holds`, this
- * row's only). Overlapping statements print the same line, so a held row is
- * free to a line of that same day and to no other. A transfer between pooled
- * cards is a line on each side, held apart.
+ * row's only). A transfer between pooled cards is a line on each side, held
+ * apart.
  *
- * `release` are the other lines that give the row up if this one takes it.
+ * Overlapping statements of one account print the same line, so their row is
+ * free to a line of that same day and to no other. Cards sharing a limit may
+ * each have a statement: a row belongs to the statement of the card it is on.
+ * Another card's statement keeps a row on its own card, and gives up a row on
+ * this one: `release` are those lines, for `releaseLines`.
  */
 export function holdOn(input: {
   row: Legs;
@@ -718,14 +895,38 @@ export function holdOn(input: {
   statementAccountId: string;
   accountIds: string[];
 }): { taken: boolean; release: string[] } {
-  const { row, line } = input;
+  const { row, line, statementAccountId } = input;
   const holds = bothSides(input.accountIds, row)
     ? input.holds.filter((h) => h.direction === line.direction)
     : input.holds;
-  return {
-    taken: holds.length > 0 && !holds.some((h) => h.day === line.day),
-    release: [],
-  };
+  const overlap = holds.filter((h) => h.accountId === statementAccountId);
+  const sibling = holds.filter((h) => h.accountId !== statementAccountId);
+  const mine = cardOf(input, row, line.direction) === statementAccountId;
+  const taken =
+    (overlap.length > 0 && !overlap.some((h) => h.day === line.day)) ||
+    (sibling.length > 0 && !mine);
+  return { taken, release: taken ? [] : sibling.map((h) => h.lineId) };
+}
+
+/**
+ * Takes their row from lines that held another card's. They read as unclear,
+ * so the next recheck looks for them again.
+ */
+export async function releaseLines(
+  tx: Tx,
+  ownerId: string,
+  lineIds: string[],
+): Promise<void> {
+  if (lineIds.length === 0) return;
+  await tx
+    .update(financeStatementLines)
+    .set({ outcome: "unclear", transactionId: null })
+    .where(
+      and(
+        eq(financeStatementLines.userId, ownerId),
+        inArray(financeStatementLines.id, lineIds),
+      ),
+    );
 }
 
 /**
@@ -743,9 +944,9 @@ export function isOpenLine(line: {
 }
 
 /**
- * Compares lines with the books. A row another statement's line holds is kept
- * back, except for a line of that same day: overlapping statements print the
- * same line, but a line of another day is another payment.
+ * Compares lines with the books, keeping to `holdOn`. Rows an overlapping
+ * statement holds are offered to the lines of their own day first, so a free
+ * neighbour isn't taken instead.
  */
 function compare(
   target: Target,
@@ -761,33 +962,71 @@ function compare(
       trackedSince: target.trackedSince,
       period: target.period,
     });
-  const result = match(lines, withoutHeld(target, rows, holds));
-  const found = new Map(result.lines.map((line) => [line.position, line]));
+  const overlap = holds.filter((h) => h.accountId === target.accountId);
+  // A row held by another card's statement: kept from these lines when it is
+  // on that card, and given to them when it is on this one.
+  const others = holds.filter(
+    (h) =>
+      h.accountId !== target.accountId &&
+      !rows.some(
+        (row) =>
+          row.id === h.transactionId &&
+          cardOf(target, row, h.direction) === target.accountId,
+      ),
+  );
+  const free = withoutHeld(target, rows, [...overlap, ...others]);
 
-  // The lines nothing free accounts for, day by day, against what was kept
-  // back for that day.
-  const unfound = lines.filter((line) => {
-    const outcome = found.get(line.position)?.outcome;
-    return outcome === "missing" || outcome === "before_tracking";
-  });
-  for (const day of new Set(unfound.map((line) => line.day))) {
-    const kept = rows.flatMap((row) => {
-      const sides = holds.filter(
+  const early = new Map<number, LineMatch>();
+  // A line naming a free row by reference goes to it, on whatever day.
+  const named = new Set(free.flatMap((row) => row.reference ?? []));
+  const sameDay = lines.filter(
+    (line) => !(line.reference && named.has(line.reference)),
+  );
+  for (const day of new Set(sameDay.map((line) => line.day))) {
+    const held = rows.flatMap((row) => {
+      const sides = overlap.filter(
         (h) => h.transactionId === row.id && h.day === day,
       );
       return sides.length === 0 ? [] : [onlySides(target, row, sides, day)];
     });
-    const again = match(
-      unfound.filter((line) => line.day === day),
-      kept,
-    );
-    for (const line of again.lines) {
-      if (line.outcome === "matched" || line.outcome === "unclear") {
-        found.set(line.position, line);
+    if (held.length === 0) continue;
+    let waiting = sameDay.filter((line) => line.day === day);
+    // The held rows alone, then with the day's free rows for any lines left
+    // in doubt: two lines, one held row and one free, are one each.
+    for (const among of [
+      held,
+      [...held, ...free.filter((row) => row.day === day)],
+    ]) {
+      const found = match(waiting, among).lines;
+      for (const line of found) {
+        if (line.outcome === "matched" || line.outcome === "unclear") {
+          early.set(line.position, line);
+        }
       }
+      const doubtful = new Set(
+        found.flatMap((l) => (l.outcome === "unclear" ? [l.position] : [])),
+      );
+      waiting = waiting.filter((line) => doubtful.has(line.position));
+      if (waiting.length === 0) break;
     }
   }
-  return { ...result, lines: found };
+
+  const used = new Set(
+    [...early.values()].flatMap((line) => line.transactionId ?? []),
+  );
+  const result = match(
+    lines.filter((line) => !early.has(line.position)),
+    free.filter((row) => !used.has(row.id)),
+  );
+  const found = new Map(
+    [...result.lines, ...early.values()].map((line) => [line.position, line]),
+  );
+  const asked = new Set([...early.values()].flatMap((line) => line.candidates));
+  return {
+    ...result,
+    lines: found,
+    booksOnly: result.booksOnly.filter((row) => !asked.has(row.id)),
+  };
 }
 
 function draftFor(target: Target, line: StatementLine): ImportDraft {
@@ -908,20 +1147,24 @@ async function addLine(
         eq(t.reference, draft.row.reference as string),
       ),
     );
-  const same =
-    existing !== undefined &&
-    !taken.has(existing.id) &&
-    !holdOn({
+  const hold =
+    existing &&
+    holdOn({
       row: existing,
       holds: holds.filter((h) => h.transactionId === existing.id),
       line,
       statementAccountId: target.accountId,
       accountIds: target.accountIds,
-    }).taken &&
+    });
+  const same =
+    existing !== undefined &&
+    !taken.has(existing.id) &&
+    !hold?.taken &&
     !existing.balanceCheck &&
     existing.currency === "INR" &&
     existing.amount === line.amount;
   if (!same) return { outcome: "unclear", transactionId: null };
+  await releaseLines(tx, target.ownerId, hold?.release ?? []);
   return { outcome: "matched", transactionId: existing.id };
 }
 
@@ -948,6 +1191,20 @@ async function resolveLines(
   for (const line of lines) {
     const match = found.get(line.position) as LineMatch;
     if (match.outcome !== "missing") {
+      const row = rows.find((r) => r.id === match.transactionId);
+      if (row) {
+        await releaseLines(
+          tx,
+          target.ownerId,
+          holdOn({
+            row,
+            holds: holds.filter((h) => h.transactionId === row.id),
+            line,
+            statementAccountId: target.accountId,
+            accountIds: target.accountIds,
+          }).release,
+        );
+      }
       written.set(line.position, {
         outcome: match.outcome,
         transactionId: match.transactionId,
@@ -1067,7 +1324,12 @@ async function write(
         closing: content.closing,
         checkedAt: new Date(),
       })
-      .where(eq(financeStatements.id, statement.id));
+      .where(
+        and(
+          eq(financeStatements.id, statement.id),
+          eq(financeStatements.userId, statement.userId),
+        ),
+      );
     return written;
   });
   if (written) await auditChecked(statement, written);
@@ -1171,12 +1433,22 @@ export async function recheckStatement(
       await tx
         .update(financeStatementLines)
         .set(written.get(line.position) as Written)
-        .where(eq(financeStatementLines.id, line.id));
+        .where(
+          and(
+            eq(financeStatementLines.id, line.id),
+            eq(financeStatementLines.userId, ownerId),
+          ),
+        );
     }
     await tx
       .update(financeStatements)
       .set({ checkedAt: new Date() })
-      .where(eq(financeStatements.id, statementId));
+      .where(
+        and(
+          eq(financeStatements.id, statementId),
+          eq(financeStatements.userId, ownerId),
+        ),
+      );
     return written;
   });
   if (written) await auditChecked(statement, written);
@@ -1210,9 +1482,12 @@ export async function compareStatement(
   return {
     lines: lines.flatMap((line) => {
       const match = today.get(line.position);
-      return line.outcome === "unclear" && match?.outcome === "unclear"
-        ? [{ id: line.id, candidates: match.candidates }]
-        : [];
+      if (line.outcome !== "unclear" || !match) return [];
+      // One that would match cleanly today offers that row.
+      const candidates = match.transactionId
+        ? [match.transactionId]
+        : match.candidates;
+      return candidates.length ? [{ id: line.id, candidates }] : [];
     }),
     booksOnly: result.booksOnly
       .map((row) => row.id)
@@ -1289,7 +1564,12 @@ export async function addStatementLine(
     await tx
       .update(financeStatementLines)
       .set(written)
-      .where(eq(financeStatementLines.id, lineId));
+      .where(
+        and(
+          eq(financeStatementLines.id, lineId),
+          eq(financeStatementLines.userId, ownerId),
+        ),
+      );
     return { ok: true, transactionId: written.transactionId };
   });
 }

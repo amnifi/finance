@@ -1,4 +1,4 @@
-import { consumeRateLimit } from "@/lib/rate-limit";
+import { consumeRateLimit, rateLimitWait } from "@/lib/rate-limit";
 
 /**
  * How much one person may use the install's AI provider and search server in
@@ -21,13 +21,24 @@ export const AI_LIMITS = {
 
 const WINDOW_SECONDS = 3600;
 
+const keyFor = (kind: keyof typeof AI_LIMITS, userId: string) =>
+  `finance-ai-${kind}:${userId}`;
+
+/** Ms until a used-up share is back, 0 when it isn't used up. */
+export async function aiLimitWait(
+  kind: keyof typeof AI_LIMITS,
+  userId: string,
+): Promise<number> {
+  return rateLimitWait(keyFor(kind, userId), AI_LIMITS[kind], WINDOW_SECONDS);
+}
+
 /** Counts one use; a message for the person once the hour's share is gone. */
 export async function aiLimitReached(
   kind: keyof typeof AI_LIMITS,
   userId: string,
 ): Promise<string | null> {
   const limit = await consumeRateLimit(
-    `finance-ai-${kind}:${userId}`,
+    keyFor(kind, userId),
     AI_LIMITS[kind],
     WINDOW_SECONDS,
   );

@@ -3,14 +3,19 @@ import { createRedis } from "@/lib/redis";
 import type { MailSyncTrigger } from "./mail-sync-log";
 
 /**
- * Work on connected mailboxes: automatic mail syncs, one job per mailbox,
- * and statement checks. Its own queue rather than a maintenance job: a job
- * carries what it is for, runs for as long as the AI model takes, and must
- * not hold up the sweeper behind it.
+ * Automatic mail syncs, one job per mailbox. Its own queue rather than a
+ * maintenance job: a sync carries the mailbox it is for, runs for as long
+ * as the AI model takes, and must not hold up the sweeper behind it.
  *
  * Braced for Dragonfly's `--lock_on_hashtags`, as `MAINTENANCE_QUEUE` is.
  */
 export const MAIL_QUEUE = "{finance-mail}";
+
+/**
+ * Statement checks and reads. Apart from the mail queue, so a long statement
+ * never holds an alert sync back.
+ */
+export const STATEMENT_QUEUE = "{finance-statements}";
 
 export type MailSyncJob = {
   mailboxId: string;
@@ -23,23 +28,34 @@ export type StatementCheckJob = { sourceId: string; since: string | null };
 
 export type StatementReadJob = { statementId: string };
 
-export type MailJob = MailSyncJob | StatementCheckJob | StatementReadJob;
+export type StatementJob = StatementCheckJob | StatementReadJob;
 
-export type MailJobName = "sync" | "statement-check" | "statement-read";
+export type StatementJobName = "statement-check" | "statement-read";
 
-let queue: Queue<MailJob, void, MailJobName> | null = null;
+const JOB_OPTIONS: JobsOptions = {
+  removeOnComplete: 100,
+  removeOnFail: 100,
+  attempts: 3,
+  backoff: { type: "exponential", delay: 30_000 },
+};
+
+let queue: Queue<MailSyncJob, void, "sync"> | null = null;
+let statements: Queue<StatementJob, void, StatementJobName> | null = null;
 
 function mailQueue() {
-  queue ??= new Queue<MailJob, void, MailJobName>(MAIL_QUEUE, {
+  queue ??= new Queue<MailSyncJob, void, "sync">(MAIL_QUEUE, {
     connection: createRedis("bullmq"),
-    defaultJobOptions: {
-      removeOnComplete: 100,
-      removeOnFail: 100,
-      attempts: 3,
-      backoff: { type: "exponential", delay: 30_000 },
-    },
+    defaultJobOptions: JOB_OPTIONS,
   });
   return queue;
+}
+
+function statementQueue() {
+  statements ??= new Queue<StatementJob, void, StatementJobName>(
+    STATEMENT_QUEUE,
+    { connection: createRedis("bullmq"), defaultJobOptions: JOB_OPTIONS },
+  );
+  return statements;
 }
 
 /**
@@ -96,11 +112,9 @@ export async function enqueueMailSync(
 /**
  * A statement job is one per id while it waits. BullMQ drops the key when the
  * job finishes, so it can be asked for again; `keepLastIfActive` keeps one
- * asked for while it runs, which may follow a replaced password. A priority
- * puts every alert sync ahead of the waiting statement jobs.
+ * asked for while it runs, which may follow a replaced password.
  */
 const statementOptions = (id: string): JobsOptions => ({
-  priority: 1,
   deduplication: { id, keepLastIfActive: true },
 });
 
@@ -109,7 +123,7 @@ export async function enqueueStatementCheck(
   since: string | null,
 ): Promise<void> {
   await inTime(
-    mailQueue().add(
+    statementQueue().add(
       "statement-check",
       { sourceId, since },
       statementOptions(`statement-check:${sourceId}:${since ?? "recent"}`),
@@ -119,7 +133,7 @@ export async function enqueueStatementCheck(
 
 export async function enqueueStatementRead(statementId: string): Promise<void> {
   await inTime(
-    mailQueue().add(
+    statementQueue().add(
       "statement-read",
       { statementId },
       statementOptions(`statement-read:${statementId}`),
@@ -130,4 +144,6 @@ export async function enqueueStatementRead(statementId: string): Promise<void> {
 export async function closeMailQueue(): Promise<void> {
   await queue?.close();
   queue = null;
+  await statements?.close();
+  statements = null;
 }

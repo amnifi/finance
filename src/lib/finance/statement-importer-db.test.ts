@@ -13,6 +13,7 @@ import {
   financeInstitutions,
   financeMailboxes,
   financeMailQueries,
+  financeSecrets,
   financeStatementLines,
   financeStatementSources,
   financeStatements,
@@ -31,8 +32,11 @@ import {
   newFinanceStatementSourceId,
   newFinanceTransactionId,
 } from "@/lib/ids";
+import { AI_LIMITS, aiLimitReached } from "./ai-limit";
 import { mailboxesToSync, syncMailbox } from "./mail-automation";
 import { importMail } from "./mail-importer";
+import { MAIL_QUEUE, STATEMENT_QUEUE } from "./mail-queue";
+import { MailboxNeedsReauthError, mailboxAccessToken } from "./mailboxes";
 import { createSecret, updateSecret } from "./secrets";
 import { extractStatement } from "./statement-extract";
 import {
@@ -42,24 +46,33 @@ import {
   isOpenLine,
   readStatement,
   recheckStatement,
+  StatementLimitError,
 } from "./statement-importer";
 import { mayBeNext, WINDOW_DAYS } from "./statement-match";
 import type { Statement } from "./statement-types";
 
 /** Every job the queue was asked to add, in order. */
 const queue = vi.hoisted(() => ({
-  jobs: [] as { name: string; data: unknown; opts: unknown }[],
+  jobs: [] as {
+    queue?: string;
+    name: string;
+    data: unknown;
+    opts: unknown;
+  }[],
   down: false,
 }));
 
 vi.mock("bullmq", () => ({
   Queue: class {
+    constructor(readonly queueName: string) {}
     async add(name: string, data: unknown, opts: unknown) {
       if (queue.down) throw new Error("queue down");
-      queue.jobs.push({ name, data, opts });
+      queue.jobs.push({ queue: this.queueName, name, data, opts });
     }
     async addBulk(jobs: { name: string; data: unknown; opts: unknown }[]) {
-      queue.jobs.push(...jobs);
+      queue.jobs.push(
+        ...jobs.map((job) => ({ queue: this.queueName, ...job })),
+      );
     }
     async close() {}
   },
@@ -67,7 +80,7 @@ vi.mock("bullmq", () => ({
 vi.mock("@/lib/redis", () => ({ createRedis: () => ({}) }));
 vi.mock("./mailboxes", async (original) => ({
   ...(await original<typeof import("./mailboxes")>()),
-  mailboxAccessToken: async () => "token",
+  mailboxAccessToken: vi.fn(),
 }));
 vi.mock("./mail-importer", () => ({ importMail: vi.fn() }));
 vi.mock("./statement-extract", async (original) => ({
@@ -228,6 +241,7 @@ beforeEach(() => {
       statement: structuredClone(kind === "card" ? CARD : BANK),
     }));
   vi.mocked(importMail).mockReset();
+  vi.mocked(mailboxAccessToken).mockReset().mockResolvedValue("token");
 });
 
 async function seedOwner(name = "Asha Sample") {
@@ -970,6 +984,17 @@ describe("comparing for the owner", () => {
     return { s, id, rows, store: lines[0], salary: lines[1] };
   }
 
+  it("offers the row an unclear line would now match", async () => {
+    const { s, id, rows, store } = await withUnclear();
+    await db
+      .delete(financeTransactions)
+      .where(eq(financeTransactions.id, rows[0]));
+
+    expect((await compareStatement(s.owner, id))?.lines).toEqual([
+      { id: store.id, candidates: [rows[1]] },
+    ]);
+  });
+
   it("lists an unclear line's candidates and writes nothing", async () => {
     const { s, id, rows, store } = await withUnclear();
     const extra = await seedRow(s.owner, s.account, {
@@ -1398,6 +1423,36 @@ describe("statements that follow or overlap each other", () => {
     expect(await booksOf(s.owner)).toHaveLength(1);
   });
 
+  it("takes the overlapping statement's row before a free one nearby", async () => {
+    const s = await setup();
+    const held = await onThirtieth(s);
+    await reads(s, "bank-aes256", ["2026-11-30"]);
+    await seedRow(s.owner, s.account, {
+      occurredAt: new Date("2026-12-01T06:30:00Z"),
+    });
+
+    const second = await reads(s, "bank-rc4", ["2026-11-30"]);
+
+    expect(await linesOf(second)).toMatchObject([
+      { outcome: "matched", transactionId: held },
+    ]);
+  });
+
+  it("pairs a held and a free row of one day with two lines of it", async () => {
+    const s = await setup();
+    const held = await onThirtieth(s);
+    await reads(s, "bank-aes256", ["2026-11-30"]);
+    const free = await onThirtieth(s);
+
+    const second = await reads(s, "bank-rc4", ["2026-11-30", "2026-11-30"]);
+
+    const lines = await linesOf(second);
+    expect(lines.map((l) => l.outcome)).toEqual(["matched", "matched"]);
+    expect(lines.map((l) => l.transactionId).sort()).toEqual(
+      [held, free].sort(),
+    );
+  });
+
   it("does not report a row another statement holds as missing from this one", async () => {
     const s = await setup();
     await seedRow(s.owner, s.account, {
@@ -1433,6 +1488,112 @@ describe("statements that follow or overlap each other", () => {
       { outcome: "unclear", transactionId: null },
     ]);
     expect((await booksOf(s.owner)).map((r) => r.id)).toEqual([held]);
+  });
+});
+
+describe("two cards on one limit with statements of their own", () => {
+  /** Cards One and Two, and one recorded charge on Two. */
+  async function pool() {
+    const s = await setup();
+    const bankId = randomUUID();
+    const groupId = randomUUID();
+    await db
+      .insert(financeInstitutions)
+      .values({ id: bankId, userId: s.owner, name: "Sample Bank" });
+    await db.insert(financeCreditLimitGroups).values({
+      id: groupId,
+      userId: s.owner,
+      institutionId: bankId,
+      name: "Shared",
+      creditLimit: 1_000_000,
+    });
+    const card = {
+      type: "credit_card" as const,
+      institutionId: bankId,
+      limitGroupId: groupId,
+    };
+    const one = await seedAccount(s.owner, {
+      ...card,
+      name: "One",
+      last4: "4321",
+      dueDay: 20,
+    });
+    const two = await seedAccount(s.owner, {
+      ...card,
+      name: "Two",
+      last4: "8765",
+    });
+    const onTwo = await seedRow(s.owner, two, {
+      occurredAt: new Date("2026-12-04T06:30:00Z"),
+    });
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: true,
+      statement: {
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-31",
+        opening: 0,
+        closing: 25_000,
+        lines: [
+          {
+            position: 0,
+            day: "2026-12-04",
+            description: "SAMPLE MART",
+            reference: null,
+            direction: "debit",
+            amount: 25_000,
+            balanceAfter: null,
+          },
+        ],
+      },
+    });
+    const readFor = async (
+      accountId: string,
+      file: "card-aes128" | "bank-rc4",
+    ) => {
+      const id = await seedStatement(s, mail(file));
+      await db
+        .update(financeStatements)
+        .set({ accountId })
+        .where(eq(financeStatements.id, id));
+      await readStatement(id);
+      return id;
+    };
+    return { s, one, two, onTwo, readFor };
+  }
+
+  it("keeps the row with its own card's statement and adds the other charge", async () => {
+    const { s, one, two, onTwo, readFor } = await pool();
+    const second = await readFor(two, "card-aes128");
+
+    const first = await readFor(one, "bank-rc4");
+
+    expect(await linesOf(second)).toMatchObject([
+      { outcome: "matched", transactionId: onTwo },
+    ]);
+    const [line] = await linesOf(first);
+    expect(line.outcome).toBe("added");
+    expect(line.transactionId).not.toBe(onTwo);
+    expect((await booksOf(s.owner)).map((r) => r.accountId).sort()).toEqual(
+      [one, two].sort(),
+    );
+  });
+
+  it("takes the row back from the other card's statement", async () => {
+    const { s, one, two, onTwo, readFor } = await pool();
+    const first = await readFor(one, "card-aes128");
+    expect((await linesOf(first))[0].transactionId).toBe(onTwo);
+
+    const second = await readFor(two, "bank-rc4");
+
+    expect(await linesOf(second)).toMatchObject([
+      { outcome: "matched", transactionId: onTwo },
+    ]);
+    expect(await linesOf(first)).toMatchObject([
+      { outcome: "unclear", transactionId: null },
+    ]);
+    await recheckStatement(s.owner, first);
+    expect((await linesOf(first))[0].outcome).toBe("added");
+    expect(await booksOf(s.owner)).toHaveLength(2);
   });
 });
 
@@ -1477,6 +1638,196 @@ describe("a reconnected mailbox", () => {
       mailboxId: null,
     });
     expect(queue.jobs).toEqual([]);
+  });
+});
+
+const sourceRow = async (id: string) =>
+  (
+    await db
+      .select()
+      .from(financeStatementSources)
+      .where(eq(financeStatementSources.id, id))
+  )[0];
+
+describe("a check that goes wrong", () => {
+  it("carries on past a message that fails, and says so on the sender", async () => {
+    const s = await setup();
+    // Listed newest first, so the broken one is the oldest.
+    const fine = mail();
+    const broken = mail();
+    vi.mocked(getGmailMessage).mockImplementation(async (_token, id) => {
+      if (id === broken.id) throw new TypeError("secret wording of a mail");
+      return inbox.get(id) as GmailMessageDetail;
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(checkSource(s.source, null)).rejects.toThrow(s.source);
+
+    expect(
+      (await db.select().from(financeStatements)).map((r) => r.gmailMessageId),
+    ).toEqual([fine.id]);
+    expect(jobsNamed("statement-read")).toHaveLength(1);
+    const source = await sourceRow(s.source);
+    expect(source.lastCheckedAt).toBeInstanceOf(Date);
+    expect(source.lastError).toContain("Check again");
+    expect(log).toHaveBeenCalledWith(
+      `[statements] checking source ${s.source} failed (TypeError)`,
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret wording");
+    log.mockRestore();
+
+    vi.mocked(getGmailMessage).mockImplementation(
+      async (_token, id) => inbox.get(id) as GmailMessageDetail,
+    );
+    await checkSource(s.source, null);
+    expect(await sourceRow(s.source)).toMatchObject({
+      lastError: null,
+      updatedAt: source.updatedAt,
+    });
+    expect(await db.select().from(financeStatements)).toHaveLength(2);
+  });
+
+  it("asks for the mailbox to be reconnected", async () => {
+    const s = await setup();
+    vi.mocked(mailboxAccessToken).mockRejectedValue(
+      new MailboxNeedsReauthError("a@example.com"),
+    );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await checkSource(s.source, null);
+
+    expect((await sourceRow(s.source)).lastError).toContain("Reconnect");
+    log.mockRestore();
+  });
+});
+
+describe("a mail with several PDFs", () => {
+  const pdfs = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      filename: `statement-${i}.pdf`,
+      mimeType: "application/pdf",
+      size: 4_000,
+      partId: String(i + 1),
+      attachmentId: `att-${randomUUID()}`,
+    }));
+
+  it("waits for the next run when they don't all fit", async () => {
+    const s = await setup();
+    const pair = mail("bank-aes256", { attachments: pdfs(2) });
+    // Older than the pair: the newest is listed first.
+    for (let i = 0; i < 23; i++) mail();
+
+    await checkSource(s.source, null);
+    const rows = await db.select().from(financeStatements);
+    expect(rows).toHaveLength(23);
+    expect(rows.map((r) => r.gmailMessageId)).not.toContain(pair.id);
+
+    await checkSource(s.source, null);
+    expect(await db.select().from(financeStatements)).toHaveLength(25);
+  });
+
+  it("records them all when the mail is the first of the run", async () => {
+    const s = await setup();
+    mail("bank-aes256", { attachments: pdfs(30) });
+
+    await checkSource(s.source, null);
+
+    expect(await db.select().from(financeStatements)).toHaveLength(30);
+  });
+});
+
+describe("statements that can be read again", () => {
+  it("are adopted by a sender that was removed and added again", async () => {
+    const s = await setup("not-it");
+    mail();
+    await checkSource(s.source, null);
+    const [{ id }] = await db.select().from(financeStatements);
+    await readStatement(id);
+    await db
+      .delete(financeStatementSources)
+      .where(eq(financeStatementSources.id, s.source));
+    const added = await seedSource(s.owner, { secretId: s.secret });
+    queue.jobs.length = 0;
+
+    await checkSource(added, null);
+
+    expect(await statement(id)).toMatchObject({
+      sourceId: added,
+      status: "reading",
+      error: null,
+    });
+    expect(jobsNamed("statement-read").map((j) => j.data)).toEqual([
+      { statementId: id },
+    ]);
+  });
+
+  it("includes the other copy when the kept one can't be read any more", async () => {
+    const s = await setup("not-it");
+    const first = await readOne(s);
+    const other = { ...s, mailbox: await seedMailbox(s.owner) };
+    const second = await readOne(other);
+    expect((await statement(second)).status).toBe("duplicate");
+    await db.delete(financeMailboxes).where(eq(financeMailboxes.id, s.mailbox));
+    await updateSecret(s.owner, s.secret, { value: PASSWORD });
+    // The second mailbox finds only its own copy.
+    const { gmailMessageId } = await statement(second);
+    vi.mocked(listGmailMessageIds).mockResolvedValue({
+      ids: [gmailMessageId],
+      nextPageToken: null,
+    });
+
+    await checkSource(s.source, null);
+    await readStatement(second);
+
+    expect((await statement(second)).status).toBe("checked");
+    expect(await statement(first)).toMatchObject({
+      status: "duplicate",
+      fileHash: null,
+    });
+    expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+});
+
+describe("the hourly AI limit", () => {
+  it("is waited out, not counted as a failure", async () => {
+    const s = await setup();
+    const id = await seedStatement(s, mail());
+    for (let i = 0; i <= AI_LIMITS.statement; i++) {
+      await aiLimitReached("statement", s.owner);
+    }
+    vi.mocked(extractStatement).mockRejectedValue(
+      new AiUnavailableError("The hourly limit for this is used up."),
+    );
+
+    const thrown = await readStatement(id, { lastAttempt: true }).catch(
+      (error: unknown) => error,
+    );
+
+    expect(thrown).toBeInstanceOf(StatementLimitError);
+    const { waitMs } = thrown as StatementLimitError;
+    expect(waitMs).toBeGreaterThan(0);
+    expect(waitMs).toBeLessThanOrEqual(3_601_000);
+    expect(await statement(id)).toMatchObject({
+      status: "reading",
+      error: null,
+    });
+  });
+});
+
+describe("a saved password that can't be opened", () => {
+  it("is asked for again, not chosen", async () => {
+    const s = await setup();
+    await db
+      .update(financeSecrets)
+      .set({ valueEncrypted: "garbage" })
+      .where(eq(financeSecrets.id, s.secret));
+
+    const id = await readOne(s);
+
+    expect(await statement(id)).toMatchObject({
+      status: "needs_password",
+      error: expect.stringContaining("enter it again"),
+    });
   });
 });
 
@@ -1641,8 +1992,13 @@ describe("the mail sync", () => {
     await syncMailbox(s.mailbox);
 
     expect(queue.jobs).toMatchObject([
-      { name: "statement-check", data: { sourceId: s.source, since: null } },
+      {
+        queue: STATEMENT_QUEUE,
+        name: "statement-check",
+        data: { sourceId: s.source, since: null },
+      },
     ]);
+    expect(STATEMENT_QUEUE).not.toBe(MAIL_QUEUE);
   });
 
   it("succeeds when the statement check cannot be queued", async () => {

@@ -791,6 +791,10 @@ export const financeStatementSources = pgTable(
       onDelete: "no action",
     }),
     enabled: boolean("enabled").default(true).notNull(),
+    /** When a check of this sender's mail last finished. */
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    /** What that check couldn't do, in words for the owner. */
+    lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
