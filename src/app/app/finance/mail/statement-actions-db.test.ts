@@ -966,15 +966,26 @@ describe("resolving a line", () => {
     expect(held).toHaveLength(1);
   });
 
-  it("refuses a row another statement of the account holds", async () => {
+  it("shares another statement's row only with a line of the same day", async () => {
     const person = await seedPerson();
-    const { first, accountId, transactionId } = await seedUnclear(person);
+    const { accountId, line } = await seedChecked(person);
+    const transactionId = await seedTransaction(person, accountId);
     const other = await seedChecked(person, accountId);
     await other.line({ outcome: "matched", transactionId });
-    expect((await resolve(person, { lineId: first, transactionId })).ok).toBe(
+    const later = await line({ outcome: "dismissed", day: "2026-11-11" });
+    expect(await resolve(person, { lineId: later, transactionId })).toEqual({
+      ok: false,
+      error: "Another statement line already has that transaction.",
+    });
+    // Overlapping statements print one payment twice.
+    const same = await line({ outcome: "dismissed" });
+    expect((await resolve(person, { lineId: same, transactionId })).ok).toBe(
+      true,
+    );
+    const twin = await line({ outcome: "dismissed" });
+    expect((await resolve(person, { lineId: twin, transactionId })).ok).toBe(
       false,
     );
-    expect((await lineRow(first)).transactionId).toBeNull();
   });
 
   it("refuses a row that isn't a candidate", async () => {
@@ -1092,7 +1103,7 @@ describe("resolving a line", () => {
     expect(await balanceOf(accountId)).toBe(balance);
     expect((await audits(person)).map((a) => a.metadata)).toMatchObject([
       { choice: "dismiss" },
-      { choice: "add" },
+      { choice: "add", transactionId: (await transactionsOf(person))[0].id },
     ]);
   });
 

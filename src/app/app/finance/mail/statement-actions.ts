@@ -619,8 +619,10 @@ async function dismissLine(line: FinanceStatementLine): Promise<string | null> {
   });
 }
 
-async function addAsNew(line: FinanceStatementLine): Promise<string | null> {
-  if (!open(line)) return IN_BOOKS;
+async function addAsNew(
+  line: FinanceStatementLine,
+): Promise<{ problem: string } | { transactionId: string }> {
+  if (!open(line)) return { problem: IN_BOOKS };
   // A line whose row was deleted still says added or matched, which the
   // importer takes as recorded. Dismissed is what it may add, and a recheck
   // leaves it alone should this stop half way.
@@ -637,7 +639,7 @@ async function addAsNew(line: FinanceStatementLine): Promise<string | null> {
     )
     .returning({ id: financeStatementLines.id });
   const added = await addStatementLine(line.userId, line.id);
-  if (added.ok) return null;
+  if (added.ok) return { transactionId: added.transactionId };
   if (reset.length > 0) {
     await db
       .update(financeStatementLines)
@@ -650,7 +652,7 @@ async function addAsNew(line: FinanceStatementLine): Promise<string | null> {
         ),
       );
   }
-  return added.reason;
+  return { problem: added.reason };
 }
 
 /**
@@ -725,8 +727,11 @@ async function matchLine(
       if (!fits) return NOT_THIS_LINE;
     }
 
-    const [holder] = await tx
-      .select({ id: financeStatementLines.id })
+    const holders = await tx
+      .select({
+        statementId: financeStatementLines.statementId,
+        day: financeStatementLines.day,
+      })
       .from(financeStatementLines)
       .innerJoin(
         financeStatements,
@@ -742,9 +747,13 @@ async function matchLine(
             ? eq(financeStatementLines.direction, current.direction)
             : undefined,
         ),
-      )
-      .limit(1);
-    if (holder) return "Another statement line already has that transaction.";
+      );
+    // As the comparison has it: overlapping statements print the same line, so
+    // another statement's row is free to a line of that same day only.
+    const taken =
+      holders.some((h) => h.statementId === current.statementId) ||
+      (holders.length > 0 && !holders.some((h) => h.day === current.day));
+    if (taken) return "Another statement line already has that transaction.";
 
     await tx
       .update(financeStatementLines)
@@ -766,12 +775,15 @@ export async function resolveStatementLine(
   if (!line) return refuse(LINE_GONE);
 
   const action = "action" in input ? input.action : null;
-  const transactionId =
-    "transactionId" in input ? String(input.transactionId) : null;
-  let problem: string | null;
+  let transactionId =
+    "transactionId" in input ? String(input.transactionId) : undefined;
+  let problem: string | null = null;
   try {
-    if (action === "add") problem = await addAsNew(line);
-    else if (action === "dismiss") problem = await dismissLine(line);
+    if (action === "add") {
+      const added = await addAsNew(line);
+      if ("problem" in added) problem = added.problem;
+      else transactionId = added.transactionId;
+    } else if (action === "dismiss") problem = await dismissLine(line);
     else if (action === null && transactionId) {
       problem = await matchLine(line, transactionId);
     } else problem = "Choose what to do with this line.";
@@ -789,7 +801,7 @@ export async function resolveStatementLine(
     {
       choice: action ?? "match",
       statementId: line.statementId,
-      ...(action === null && { transactionId }),
+      transactionId,
     },
   );
   return done();
