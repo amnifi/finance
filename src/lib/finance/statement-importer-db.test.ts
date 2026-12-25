@@ -9,6 +9,7 @@ import { user } from "@/lib/db/schema/auth";
 import {
   financeAccounts,
   financeCreditLimitGroups,
+  financeEmailImports,
   financeInstitutions,
   financeMailboxes,
   financeMailQueries,
@@ -25,6 +26,7 @@ import {
 } from "@/lib/google/gmail";
 import {
   newFinanceAccountId,
+  newFinanceEmailImportId,
   newFinanceStatementId,
   newFinanceStatementSourceId,
   newFinanceTransactionId,
@@ -1050,6 +1052,312 @@ describe("comparing for the owner", () => {
       transactionId: old,
     });
     expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+});
+
+/** A bank line paying the card bill, and the card statement's two sides. */
+const PAID_DAY = "2026-12-03";
+const BILL_BANK: Statement = {
+  periodStart: "2026-12-01",
+  periodEnd: "2026-12-31",
+  opening: 1_000_000,
+  closing: 800_000,
+  lines: [
+    {
+      position: 0,
+      day: PAID_DAY,
+      description: "UPI-CRED CLUB card xx4321",
+      reference: null,
+      direction: "debit",
+      amount: 200_000,
+      balanceAfter: 800_000,
+    },
+  ],
+};
+
+describe("a card bill on both statements", () => {
+  async function withCard() {
+    const s = await setup();
+    const card = await seedAccount(s.owner, {
+      type: "credit_card",
+      name: "Card",
+      last4: "4321",
+      balance: 200_000,
+    });
+    vi.mocked(extractStatement).mockImplementation(
+      async (_owner, _table, kind) => ({
+        ok: true,
+        statement: structuredClone(kind === "card" ? CARD : BILL_BANK),
+      }),
+    );
+    return { s, card };
+  }
+
+  /** The card's "payment received" mail, imported and perhaps confirmed. */
+  async function mailCredit(
+    owner: string,
+    card: string,
+    status: "needs_review" | "confirmed",
+  ) {
+    const importId = newFinanceEmailImportId();
+    await db.insert(financeEmailImports).values({
+      id: importId,
+      userId: owner,
+      gmailMessageId: randomUUID(),
+      receivedAt: new Date("2026-12-03T07:00:00Z"),
+      status: "imported",
+    });
+    return seedRow(owner, card, {
+      direction: "credit",
+      amount: 200_000,
+      description: "Payment received",
+      occurredAt: new Date("2026-12-03T07:00:00Z"),
+      source: "gmail",
+      emailImportId: importId,
+      status,
+    });
+  }
+
+  const row = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(financeTransactions)
+        .where(eq(financeTransactions.id, id))
+    )[0];
+
+  const bankPayment = async (owner: string, bank: string) =>
+    (await booksOf(owner)).filter((r) => r.accountId === bank);
+
+  it("ignores the mail credit still waiting for review", async () => {
+    const { s, card } = await withCard();
+    const credit = await mailCredit(s.owner, card, "needs_review");
+
+    await readOne(s);
+
+    const [payment] = await bankPayment(s.owner, s.account);
+    expect(payment).toMatchObject({
+      type: "bill_settlement",
+      settledAccountId: card,
+      status: "needs_review",
+    });
+    expect(await row(credit)).toMatchObject({
+      status: "ignored",
+      notes: expect.stringContaining(payment.id),
+    });
+    expect(await balanceOf(card)).toBe(200_000);
+    expect(await balanceOf(s.account)).toBe(1_000_000);
+  });
+
+  it("ignores the credit a card statement added first", async () => {
+    const { s, card } = await withCard();
+    await readOne(s, "card-aes128");
+    const [credit] = (await booksOf(s.owner)).filter(
+      (r) => r.direction === "credit",
+    );
+    expect(credit).toMatchObject({ source: "statement", accountId: card });
+
+    await readOne(s);
+
+    expect((await row(credit.id)).status).toBe("ignored");
+    expect(await bankPayment(s.owner, s.account)).toHaveLength(1);
+  });
+
+  it("matches the card statement to a payment the bank statement added", async () => {
+    const { s } = await withCard();
+    await readOne(s);
+    const [payment] = await bankPayment(s.owner, s.account);
+
+    const id = await readOne(s, "card-aes128");
+
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "matched",
+      transactionId: payment.id,
+    });
+    expect(
+      (await booksOf(s.owner)).filter((r) => r.amount === 200_000),
+    ).toHaveLength(1);
+  });
+
+  it("leaves a confirmed credit alone and says so on the new row", async () => {
+    const { s, card } = await withCard();
+    const credit = await mailCredit(s.owner, card, "confirmed");
+    const before = await row(credit);
+
+    await readOne(s);
+
+    expect(await row(credit)).toEqual(before);
+    const [payment] = await bankPayment(s.owner, s.account);
+    expect(payment.notes).toContain("already confirmed");
+    expect(payment.notes).toContain("twice");
+    expect(await balanceOf(card)).toBe(200_000);
+    expect(await balanceOf(s.account)).toBe(1_000_000);
+  });
+});
+
+describe("statements that follow or overlap each other", () => {
+  const line = (
+    day: string,
+    position = 0,
+    reference: string | null = null,
+  ): Statement["lines"][number] => ({
+    position,
+    day,
+    description: "SAMPLE GYM",
+    reference,
+    direction: "debit",
+    amount: 25_000,
+    balanceAfter: 975_000 - position * 25_000,
+  });
+
+  /** A bank statement of these equal lines, as its own file. */
+  async function reads(
+    s: Awaited<ReturnType<typeof setup>>,
+    file: "bank-aes256" | "bank-rc4",
+    days: string[],
+  ) {
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: true,
+      statement: {
+        periodStart: days[0],
+        periodEnd: days[days.length - 1],
+        opening: 1_000_000,
+        closing: 1_000_000 - days.length * 25_000,
+        lines: days.map((day, i) => line(day, i)),
+      },
+    });
+    return readOne(s, file);
+  }
+
+  const onThirtieth = (s: { owner: string; account: string }) =>
+    seedRow(s.owner, s.account, {
+      occurredAt: new Date("2026-11-30T06:30:00Z"),
+    });
+
+  it("adds the second of two equal payments across a month end", async () => {
+    const s = await setup();
+    const held = await onThirtieth(s);
+    await reads(s, "bank-aes256", ["2026-11-30"]);
+
+    const december = await reads(s, "bank-rc4", ["2026-12-01"]);
+
+    const [found] = await linesOf(december);
+    expect(found.outcome).toBe("added");
+    expect(found.transactionId).not.toBe(held);
+    expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+
+  it("matches one row from two statements that print the same line", async () => {
+    const s = await setup();
+    // Recorded a day late, so the printed day is what the two share.
+    const held = await seedRow(s.owner, s.account, {
+      occurredAt: new Date("2026-12-01T06:30:00Z"),
+    });
+    const first = await reads(s, "bank-aes256", ["2026-11-30"]);
+
+    const second = await reads(s, "bank-rc4", ["2026-11-30"]);
+
+    for (const id of [first, second]) {
+      expect(await linesOf(id)).toMatchObject([
+        { outcome: "matched", transactionId: held },
+      ]);
+    }
+    expect(await booksOf(s.owner)).toHaveLength(1);
+  });
+
+  it("asks when a later statement prints one more equal line that day", async () => {
+    const s = await setup();
+    await onThirtieth(s);
+    await reads(s, "bank-aes256", ["2026-11-30"]);
+
+    const second = await reads(s, "bank-rc4", ["2026-11-30", "2026-11-30"]);
+
+    expect((await linesOf(second)).map((l) => l.outcome)).toEqual([
+      "unclear",
+      "unclear",
+    ]);
+    expect(await booksOf(s.owner)).toHaveLength(1);
+  });
+
+  it("does not report a row another statement holds as missing from this one", async () => {
+    const s = await setup();
+    await seedRow(s.owner, s.account, {
+      occurredAt: new Date("2026-12-01T06:30:00Z"),
+    });
+    await reads(s, "bank-aes256", ["2026-11-30"]);
+    const december = await reads(s, "bank-rc4", ["2026-12-01", "2026-12-31"]);
+
+    expect((await compareStatement(s.owner, december))?.booksOnly).toEqual([]);
+  });
+
+  it("does not match by reference a row another day's line holds", async () => {
+    const s = await setup();
+    const held = await seedRow(s.owner, s.account, {
+      occurredAt: new Date("2026-11-30T06:30:00Z"),
+      reference: "612345678901",
+    });
+    await reads(s, "bank-aes256", ["2026-11-30"]);
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: true,
+      statement: {
+        periodStart: "2026-12-30",
+        periodEnd: "2026-12-30",
+        opening: 1_000_000,
+        closing: 975_000,
+        lines: [line("2026-12-30", 0, "612345678901")],
+      },
+    });
+
+    const id = await readOne(s, "bank-rc4");
+
+    expect(await linesOf(id)).toMatchObject([
+      { outcome: "unclear", transactionId: null },
+    ]);
+    expect((await booksOf(s.owner)).map((r) => r.id)).toEqual([held]);
+  });
+});
+
+describe("a reconnected mailbox", () => {
+  it("takes over an unread statement whose mailbox was removed", async () => {
+    const s = await setup("not-it");
+    const message = mail();
+    await checkSource(s.source, null);
+    const [{ id }] = await db.select().from(financeStatements);
+    await readStatement(id);
+    await db.delete(financeMailboxes).where(eq(financeMailboxes.id, s.mailbox));
+    const reconnected = await seedMailbox(s.owner);
+    queue.jobs.length = 0;
+
+    await checkSource(s.source, null);
+
+    expect(await statement(id)).toMatchObject({
+      gmailMessageId: message.id,
+      mailboxId: reconnected,
+      status: "reading",
+      error: null,
+    });
+    expect(jobsNamed("statement-read").map((j) => j.data)).toEqual([
+      { statementId: id },
+    ]);
+  });
+
+  it("leaves a checked statement as it is", async () => {
+    const s = await setup();
+    mail();
+    await checkSource(s.source, null);
+    const [{ id }] = await db.select().from(financeStatements);
+    await readStatement(id);
+    await db.delete(financeMailboxes).where(eq(financeMailboxes.id, s.mailbox));
+    await seedMailbox(s.owner);
+    queue.jobs.length = 0;
+
+    await checkSource(s.source, null);
+
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      mailboxId: null,
+    });
+    expect(queue.jobs).toEqual([]);
   });
 });
 

@@ -227,15 +227,20 @@ export async function convertToPlan(
 
 /**
  * The card's side of a bill payment: a "payment received" credit imported
- * from mail on the card that was paid. It would reduce what the card owes a
- * second time, so it is ignored (and noted, so undoing the payment reopens
- * it). Returns how many it paired.
+ * from mail or a statement on the card that was paid. It would reduce what the
+ * card owes a second time, so it is ignored (and noted, so undoing the payment
+ * reopens it). Returns how many it paired.
+ *
+ * With `reviewOnly`, only a credit still waiting for review is ignored, which
+ * moves no balance; "confirmed" says the only credit found is already posted
+ * and was left alone.
  */
 export async function pairCardCredits(
   tx: Tx,
   ownerId: string,
   payment: { id: string; cardId: string; amount: number; at: Date },
-): Promise<number> {
+  options: { reviewOnly?: boolean } = {},
+): Promise<number | "confirmed"> {
   // The credit lands on whichever card on the bill's statement was paid.
   const cardIds = await poolMembersOf(tx, ownerId, payment.cardId);
   const rows = await tx
@@ -249,7 +254,7 @@ export async function pairCardCredits(
         eq(t.type, "transaction"),
         eq(t.amount, payment.amount),
         eq(t.currency, "INR"),
-        isNotNull(t.emailImportId),
+        or(isNotNull(t.emailImportId), eq(t.source, "statement")),
         inArray(t.status, ["needs_review", "confirmed"]),
         gte(t.occurredAt, new Date(payment.at.getTime() - MATCH_WINDOW_MS)),
         lte(t.occurredAt, new Date(payment.at.getTime() + MATCH_WINDOW_MS)),
@@ -271,17 +276,26 @@ export async function pairCardCredits(
     currency: row.currency,
     occurredAt: row.occurredAt,
     status: row.status,
-    fromMail: row.emailImportId !== null,
+    // Read from a bank's own paper, mail or statement: not typed by hand.
+    fromMail: row.emailImportId !== null || row.source === "statement",
     linked: false,
     words: `${row.description} ${row.counterparty ?? ""}`,
   }));
-  const side = cardSideOf(
-    { cardIds, amount: payment.amount, at: payment.at },
-    credits,
-    isCardPaymentCredit,
+  const sideAmong = (among: CardCredit[]) =>
+    cardSideOf(
+      { cardIds, amount: payment.amount, at: payment.at },
+      among,
+      isCardPaymentCredit,
+    );
+  const side = sideAmong(
+    options.reviewOnly
+      ? credits.filter((c) => c.status === "needs_review")
+      : credits,
   );
   const credit = side ? rows.find((row) => row.id === side.id) : undefined;
-  if (!credit) return 0;
+  if (!credit) {
+    return options.reviewOnly && sideAmong(credits) ? "confirmed" : 0;
+  }
   await changeStatus(tx, ownerId, credit, "ignored", PERSONAL);
   await tx
     .update(t)
