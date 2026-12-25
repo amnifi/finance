@@ -1983,12 +1983,10 @@ export async function saveTransaction(
           ),
         );
       await postToBalance(tx, ctx.ownerId, values, 1);
-      if (existing.source === "statement") {
-        await settleChecks(tx, ctx.ownerId, existing, {
-          ...existing,
-          ...values,
-        });
-      }
+      await settleChecks(tx, ctx.ownerId, existing, {
+        ...existing,
+        ...values,
+      });
       // Bills taken out in the dialog are deleted once this commits.
       const dropped = await tx
         .select({ id: financeAttachments.id })
@@ -2092,9 +2090,7 @@ export async function setTransactionStatus(
       sharing = decided.sharing;
     }
     await changeStatus(tx, ctx.ownerId, existing, status, sharing);
-    if (existing.source === "statement") {
-      await settleChecks(tx, ctx.ownerId, existing, { ...existing, status });
-    }
+    await settleChecks(tx, ctx.ownerId, existing, { ...existing, status });
     return { ok: true };
   });
   if (!result.ok) return result;
@@ -2186,9 +2182,7 @@ export async function setTransactionsStatus(
           status,
           sharings.get(row.id) ?? PERSONAL,
         );
-        if (row.source === "statement") {
-          await settleChecks(tx, ctx.ownerId, row, { ...row, status });
-        }
+        await settleChecks(tx, ctx.ownerId, row, { ...row, status });
       }
       return { moved: movable.map((row) => row.id) };
     },
@@ -2342,9 +2336,9 @@ export async function deleteTransaction(
       return { ok: false, error: "That transaction no longer exists." };
     }
     await postToBalance(tx, ctx.ownerId, deleted, -1);
-    if (statementId !== undefined || deleted.source === "statement") {
-      await settleChecks(tx, ctx.ownerId, deleted, null);
-    }
+    await settleChecks(tx, ctx.ownerId, deleted, null, {
+      fixed: statementId !== undefined,
+    });
     return { ok: true };
   });
   if (!result.ok) return result;

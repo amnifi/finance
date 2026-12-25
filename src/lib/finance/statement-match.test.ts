@@ -385,8 +385,8 @@ describe("day passes", () => {
       ],
     );
     expect(out.lines).toEqual([
-      unclear(0, "a", "b", "c"),
-      unclear(1, "a", "b", "c"),
+      unclear(0, "a"),
+      unclear(1, "a"),
       unclear(2, "a", "b", "c"),
     ]);
   });
@@ -403,10 +403,26 @@ describe("day passes", () => {
         row({ id: "c", day: "2026-11-13" }),
       ],
     );
+    expect(out.lines).toEqual([unclear(0, "a", "b"), unclear(1, "b", "c")]);
+  });
+
+  it("offers a line only rows it could be itself, not its neighbours'", () => {
+    const out = run(
+      [
+        line({ position: 0, day: "2026-11-10" }),
+        line({ position: 1, day: "2026-11-14" }),
+      ],
+      [
+        row({ id: "a", day: "2026-11-11" }),
+        row({ id: "b", day: "2026-11-12" }),
+        row({ id: "c", day: "2026-11-16" }),
+      ],
+    );
     expect(out.lines).toEqual([
-      unclear(0, "a", "b", "c"),
+      unclear(0, "a", "b"),
       unclear(1, "a", "b", "c"),
     ]);
+    expect(out.booksOnly).toEqual([]);
   });
 
   it("is unclear when date order would pair differing references", () => {

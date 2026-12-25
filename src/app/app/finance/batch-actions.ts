@@ -397,9 +397,7 @@ export async function saveTransactionSheet(
         : [];
     for (const row of removed) {
       await postToBalance(tx, ctx.ownerId, row, -1);
-      if (row.source === "statement") {
-        await settleChecks(tx, ctx.ownerId, row, null);
-      }
+      await settleChecks(tx, ctx.ownerId, row, null);
     }
 
     for (const { key, id, row } of updated) {
@@ -441,7 +439,9 @@ export async function saveTransactionSheet(
         })
         .where(and(eq(t.id, id), eq(t.userId, ctx.ownerId)));
       // Its review status is left alone: confirming stays a separate step.
-      await postToBalance(tx, ctx.ownerId, { ...existing, ...values }, 1);
+      const saved = { ...existing, ...values, ...ledger.get(key) };
+      await postToBalance(tx, ctx.ownerId, saved, 1);
+      await settleChecks(tx, ctx.ownerId, existing, saved);
     }
 
     // Bound here, in the transaction that writes the rows, to the family the

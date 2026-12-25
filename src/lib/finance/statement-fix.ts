@@ -185,12 +185,6 @@ export function sumsTo(
   return tries > SUGGEST_TRIES ? null : found;
 }
 
-/** The one set of lines that adds up to `total`; null when none or several. */
-function onlySum(total: number, lines: FixLine[]): FixLine[] | null {
-  const found = sumsTo(total, lines, 2);
-  return found?.length === 1 ? found[0] : null;
-}
-
 /**
  * Whether two amounts look like one figure typed wrong: a digit changed, two
  * neighbours swapped, or a zero too many or too few. Round figures such as
@@ -236,7 +230,10 @@ function suggestOne(entry: FixEntry, lines: FixLine[]): FixSuggestion | null {
       line.direction === entry.direction &&
       apart(line.day, entry.day) <= WINDOW_DAYS,
   );
-  const several = onlySum(entry.amount, near);
+  const sums = sumsTo(entry.amount, near, 2);
+  // Several sets add up, or too many lines to tell: no fix is plain.
+  if (!sums || sums.length > 1) return null;
+  const [several] = sums;
   const single = lines.filter((line) => nearMiss(entry, line));
   // Two ways to explain it is a question for the owner, not a suggestion.
   if (several && single.length > 0) return null;

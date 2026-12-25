@@ -3,10 +3,16 @@ import { and, asc, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deleteTransaction,
+  saveTransaction,
   setTransactionStatus,
   setTransactionsStatus,
 } from "@/app/app/finance/actions";
+import { saveTransactionSheet } from "@/app/app/finance/batch-actions";
 import { fixStatementEntry } from "@/app/app/finance/mail/statement-actions";
+import {
+  paySettlementItem,
+  undoSettlementItem,
+} from "@/app/app/finance/settlement-actions";
 import { actAs } from "@/lib/actions";
 import { db } from "@/lib/db";
 import { appAccess } from "@/lib/db/schema/access";
@@ -15,12 +21,16 @@ import { user } from "@/lib/db/schema/auth";
 import {
   financeAccounts,
   financeCategories,
+  financeSettlementItems,
+  financeSettlements,
   financeStatementLines,
   financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import {
   newFinanceAccountId,
+  newFinanceSettlementId,
+  newFinanceSettlementItemId,
   newFinanceStatementId,
   newFinanceStatementLineId,
   newFinanceTransactionId,
@@ -41,7 +51,7 @@ const at = (day: string) => new Date(`${day}T06:30:00Z`);
  * October at the bank: opens at 1,000.00, and closes at `closing`. The books
  * start empty; `balance` is set by hand to what the rows seeded add up to.
  */
-beforeEach(async () => {
+async function fresh() {
   const id = randomUUID();
   [person] = (await db
     .insert(user)
@@ -58,7 +68,8 @@ beforeEach(async () => {
     createdAt: at("2026-10-01"),
   });
   statementId = newFinanceStatementId();
-});
+}
+beforeEach(fresh);
 
 async function statement(closing: number) {
   await db.insert(financeStatements).values({
@@ -248,6 +259,191 @@ describe("confirming a line a balance check already counted", () => {
     expect(await checks()).toMatchObject([{ amount: 100_000 }]);
     expect(await balance()).toBe(100_400);
     expect(await off()).toBe(0);
+  });
+});
+
+describe("undoing what a check gave up", () => {
+  const form = (values: Record<string, string>) => {
+    const data = new FormData();
+    for (const [key, value] of Object.entries(values)) data.set(key, value);
+    return data;
+  };
+  const state = async () => ({
+    balance: await balance(),
+    checks: (await checks()).map((c) => [
+      c.id,
+      c.direction,
+      c.amount,
+      c.categoryId,
+      c.description,
+      c.occurredAt.getTime(),
+      c.createdAt.getTime(),
+    ]),
+  });
+
+  it("brings back a check that was used up, as it was", async () => {
+    await covered();
+    const id = await waiting("2026-10-04", -30_000);
+    const before = await state();
+    for (let round = 0; round < 2; round++) {
+      await as(() => setTransactionStatus(id, "confirmed"));
+      expect(await checks()).toEqual([]);
+      expect(await balance()).toBe(70_000);
+      await as(() => setTransactionStatus(id, "needs_review"));
+      expect(await state()).toEqual(before);
+    }
+    await as(() => setTransactionStatus(id, "confirmed"));
+    await as(() => deleteTransaction(id));
+    expect(await state()).toEqual(before);
+  });
+
+  it("undoes two lines that shared a check, in either order", async () => {
+    await covered();
+    const one = await waiting("2026-10-04", -10_000);
+    const two = await waiting("2026-10-05", -20_000);
+    const before = await state();
+    await as(() => setTransactionsStatus([one, two], "confirmed"));
+    expect(await checks()).toEqual([]);
+    await as(() => setTransactionStatus(one, "ignored"));
+    expect(await checks()).toMatchObject([{ amount: 10_000 }]);
+    await as(() => setTransactionStatus(two, "ignored"));
+    expect(await state()).toEqual(before);
+  });
+
+  it("undoes one that fixed a check typed wrong", async () => {
+    await statement(100_400);
+    await setBalance(100_400);
+    await check("2026-10-07", 100_800);
+    await setBalance(100_400);
+    const id = await waiting("2026-10-23", 400);
+    const before = await state();
+    await as(() => setTransactionStatus(id, "confirmed"));
+    await as(() => setTransactionStatus(id, "needs_review"));
+    expect(await state()).toEqual(before);
+  });
+
+  it("leaves a check alone when a row no check counted is reopened", async () => {
+    await statement(90_000);
+    await setBalance(100_000);
+    await check("2026-10-07", 100_000);
+    const id = await waiting("2026-10-04", -10_000);
+    // Recorded wrong by the check's own day, so the line puts it right.
+    await as(() => setTransactionStatus(id, "confirmed"));
+    const after = await balance();
+    await as(() => setTransactionStatus(id, "needs_review"));
+    expect(await balance()).toBe(100_000);
+    await as(() => setTransactionStatus(id, "confirmed"));
+    expect(await balance()).toBe(after);
+  });
+
+  it("does not bring back a check the owner deleted", async () => {
+    const { checkId } = await covered();
+    const id = await waiting("2026-10-04", -10_000);
+    await line("2026-10-04", -20_000, null);
+    await as(() => setTransactionStatus(id, "confirmed"));
+    await as(() => deleteTransaction(checkId));
+    await as(() => setTransactionStatus(id, "needs_review"));
+    expect(await checks()).toEqual([]);
+    expect(await balance()).toBe(100_000);
+  });
+
+  it("goes back when a settlement's payment is undone", async () => {
+    await covered();
+    const id = await waiting("2026-10-04", -30_000);
+    const before = await state();
+    const categoryId = randomUUID();
+    await db.insert(financeCategories).values({
+      id: categoryId,
+      userId: person.id,
+      kind: "expense",
+      name: "Rent",
+    });
+    const settlementId = newFinanceSettlementId();
+    const itemId = newFinanceSettlementItemId();
+    await db.insert(financeSettlements).values({
+      id: settlementId,
+      userId: person.id,
+      month: "2026-10",
+      periodStart: at("2026-10-01"),
+    });
+    await db.insert(financeSettlementItems).values({
+      id: itemId,
+      settlementId,
+      userId: person.id,
+      name: "Sample payment",
+      type: "transaction",
+      accountId,
+      categoryId,
+      amount: 30_000,
+      payAt: at("2026-10-04"),
+    });
+    const paid = await as(() =>
+      paySettlementItem(itemId, undefined, undefined, { transactionId: id }),
+    );
+    expect(paid).toMatchObject({ ok: true });
+    expect(await checks()).toEqual([]);
+    expect(await balance()).toBe(70_000);
+    expect(await as(() => undoSettlementItem(itemId))).toEqual({ ok: true });
+    expect(await state()).toEqual(before);
+  });
+
+  it("ends the same whether edited in the form or on the sheet", async () => {
+    const ends = [];
+    for (const way of ["form", "sheet"] as const) {
+      if (way === "sheet") await fresh();
+      // 300.00 was missing; the line says 250.00 and another 50.00 is open.
+      await covered();
+      const id = await waiting("2026-10-04", -25_000);
+      await line("2026-10-04", -5_000, null);
+      await as(() => setTransactionStatus(id, "confirmed"));
+      expect(await checks()).toMatchObject([{ amount: 5_000 }]);
+      const result =
+        way === "form"
+          ? await as(() =>
+              saveTransaction(
+                form({
+                  id,
+                  type: "transaction",
+                  direction: "debit",
+                  amount: "300",
+                  occurredAt: "2026-10-04T12:00",
+                  description: "Sample",
+                  accountId,
+                  scope: "personal",
+                }),
+              ),
+            )
+          : await as(() =>
+              saveTransactionSheet(
+                [
+                  {
+                    key: 1,
+                    id,
+                    row: {
+                      date: "2026-10-04",
+                      description: "Sample",
+                      accountId,
+                      settledAccountId: null,
+                      type: "transaction",
+                      direction: "debit",
+                      amount: 30_000,
+                      currency: "INR",
+                      categoryId: null,
+                      counterparty: null,
+                      notes: null,
+                    },
+                  },
+                ],
+                [],
+              ),
+            );
+      expect(result).toMatchObject({ ok: true });
+      ends.push([await balance(), (await checks()).length]);
+    }
+    expect(ends).toEqual([
+      [70_000, 0],
+      [70_000, 0],
+    ]);
   });
 });
 

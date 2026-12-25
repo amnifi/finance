@@ -64,16 +64,21 @@ money, the check changes by the same amount and the balance stays the same.
 Dates alone can't say what a check counts, so the bank's figures decide
 (`balance-cover.ts`). The check changes only if that brings the books closer to
 the bank on the check's day and on the statement's last day, and takes them
-further away on no later day the bank's balance is known. Where no statement
-covers the check's day, it changes only if it was recorded after the money moved
-and the entry wasn't in the books then. So a fix never leaves the books further
-from the bank than they were because of a check. An entry tied to a line counts
-on the day the bank printed.
+further away on no later day the bank's balance is known. Entries still waiting
+on statement lines are counted in those figures, so the order they are confirmed
+in doesn't matter. Where no statement covers the check's day, it changes only if
+it was recorded after the money moved and the entry wasn't in the books then. An
+entry tied to a line counts on the day the bank printed.
 
-It applies when a row read from a statement is confirmed, reopened or deleted,
-anywhere in the app, and to corrections and deletions made on a statement's page.
-Any other edit leaves checks alone. Cards and loans have no balance checks, so
-their page shows the bank's figures only.
+Each change to a check is kept (`finance_check_adjustments`). When the entry is
+reopened, ignored, edited or deleted, or its settlement payment is undone, the
+check gets the amount back first; one that was used up comes back as it was. A
+check the owner deleted stays deleted.
+
+It applies to a row read from a statement and to an entry corrected or deleted on
+a statement's page, whichever screen or tool changes it later. Any other entry
+leaves checks alone. Cards and loans have no balance checks, so their page shows
+the bank's figures only.
 
 ## Part 4: AI for the leftovers
 

@@ -126,6 +126,16 @@ describe("suggestFixes", () => {
     expect(suggest([...three, line("d", 200_000)])).toEqual({});
   });
 
+  it("suggests no correction when several sets of lines add up exactly", () => {
+    const amounts = [10_000, 2_300, 8_000, 4_300, 12_400];
+    expect(
+      suggest(
+        amounts.map((amount) => line(String(amount), amount)),
+        [entry({ amount: 12_300 })],
+      ),
+    ).toEqual({});
+  });
+
   it("stays quiet when two entries want the same lines", () => {
     expect(suggest(three, [entry(), entry({ id: "f" })])).toEqual({});
   });

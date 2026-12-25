@@ -397,6 +397,7 @@ export const confirmMove = (tx: Moved): BalanceMove => ({
   delta: signed(tx.amount, tx.direction),
   day: tx.day,
   recordedAt: null,
+  waiting: true,
 });
 
 export const deleteMove = (tx: Moved): BalanceMove => ({
@@ -451,11 +452,17 @@ export function effectText(
     const left = check.amount - move.delta;
     const from = formatMoney(Math.abs(check.amount));
     const side = (amount: number) => (amount < 0 ? "missing" : "found");
-    return `Your balance stays the same: the balance check of ${formatDayWithYear(check.day)} already counts this, so it ${
+    // A check dated after the statement leaves the statement's own days moved.
+    const then = at.books + move.delta;
+    const own =
+      check.day > at.end
+        ? ` On ${formatDayWithYear(at.end)} your books go from ${formatMoney(at.books)} to ${formatMoney(then)}; the bank says ${formatMoney(at.bank)}.`
+        : "";
+    return `Your balance ${own ? "today " : ""}stays the same: the balance check of ${formatDayWithYear(check.day)} already counts this, so it ${
       left === 0
         ? "is removed"
         : `goes from ${from} ${side(check.amount)} to ${formatMoney(Math.abs(left))} ${side(left)}`
-    }.`;
+    }.${own}`;
   }
   const after = at.books + move.delta;
   return `On ${formatDayWithYear(at.end)} your books go from ${formatMoney(at.books)} to ${formatMoney(after)}. ${

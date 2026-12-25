@@ -12,10 +12,25 @@
  * money only: a card or a loan has no balance checks.
  */
 
-/** Minor units. `off` and `books` count what is confirmed. */
+/** Minor units. `books` counts what is confirmed. */
 export type CoverView = {
-  /** Each checked statement of the account: balances at the end of `end`. */
-  statements: { start: string; end: string; books: number; bank: number }[];
+  /**
+   * Each checked statement of the account: balances at the end of `end`.
+   * `waiting` is what its lines' entries still to be confirmed would add.
+   */
+  statements: {
+    start: string;
+    end: string;
+    books: number;
+    bank: number;
+    waiting: number;
+  }[];
+  /**
+   * Every day the bank's balance is known, with the books less the bank once
+   * the entries waiting on statement lines are confirmed. Counting those keeps
+   * one that nothing covers yet from hiding what a check does cover.
+   */
+  days: { day: string; off: number }[];
   checks: BalanceCheck[];
 };
 
@@ -28,8 +43,6 @@ export type BalanceCheck = {
   madeDay: string;
   /** Money found is positive, money missing negative. */
   amount: number;
-  /** Books less bank at the end of `day`; null when no statement tells. */
-  off: number | null;
 };
 
 export type BalanceMove = {
@@ -41,6 +54,10 @@ export type BalanceMove = {
    * is new to the books.
    */
   recordedAt: string | null;
+  /** It is an entry waiting on a statement line, so `days` has it already. */
+  waiting?: boolean;
+  /** For a new entry: when it was in the books before, and taken out again. */
+  spells?: { from: string; to: string }[];
 };
 
 const closer = (off: number, by: number) => Math.abs(off - by) < Math.abs(off);
@@ -50,7 +67,7 @@ const closer = (off: number, by: number) => Math.abs(off - by) < Math.abs(off);
  * `posted` says the view already has the move in it.
  */
 export function coverOf(
-  { statements, checks }: CoverView,
+  { statements, days, checks }: CoverView,
   move: BalanceMove,
   posted = false,
 ): BalanceCheck | null {
@@ -58,18 +75,14 @@ export function coverOf(
   if (delta === 0) return null;
   const period = statements.find((s) => s.start <= day && day <= s.end);
   const after = (off: number, on: string) =>
-    posted || day > on ? off : off + delta;
+    posted || move.waiting || day > on ? off : off + delta;
   const absent = (check: BalanceCheck) =>
     check.madeDay > day &&
-    (move.recordedAt === null || move.recordedAt <= check.madeAt);
+    (move.recordedAt === null
+      ? !move.spells?.some((s) => s.from <= check.madeAt && check.madeAt < s.to)
+      : move.recordedAt <= check.madeAt);
 
-  // Every day the bank's balance is known, with the books' distance from it.
-  const known = [
-    ...statements.map((s) => ({ day: s.end, off: s.books - s.bank })),
-    ...checks.flatMap(({ day: on, off }) =>
-      off === null ? [] : [{ day: on, off }],
-    ),
-  ].map((point) => ({ ...point, off: after(point.off, point.day) }));
+  const known = days.map((d) => ({ day: d.day, off: after(d.off, d.day) }));
 
   const covers = (check: BalanceCheck) => {
     // Changing a check moves the books on its own day and all later ones.
@@ -83,7 +96,7 @@ export function coverOf(
     );
     if (!own.every(({ off }) => closer(off, delta))) return false;
     // With no bank balance for its day, only how it was made can tell.
-    return check.off !== null || absent(check);
+    return absent(check) || moved.some((point) => point.day === check.day);
   };
   // The first check made after the money moved took it in; failing that, the
   // last one before may be wrong by it.

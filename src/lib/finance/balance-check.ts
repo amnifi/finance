@@ -1,15 +1,29 @@
-import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+} from "drizzle-orm";
 import type { db } from "@/lib/db";
 import { auditLogs } from "@/lib/db/schema/audit";
 import {
   financeAccounts,
   financeAttachments,
   financeCategories,
+  financeCheckAdjustments,
   financeStatementLines,
   financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
-import { newAuditLogId, newFinanceCategoryId } from "@/lib/ids";
+import {
+  newAuditLogId,
+  newFinanceCategoryId,
+  newFinanceCheckAdjustmentId,
+} from "@/lib/ids";
 import { type CoverView, coverOf } from "./balance-cover";
 import { addDays } from "./cycle";
 import { postToBalance } from "./ledger";
@@ -90,7 +104,7 @@ export async function loadCoverView(
     .where(
       and(
         eq(t.userId, ownerId),
-        eq(t.status, "confirmed"),
+        inArray(t.status, ["confirmed", "needs_review"]),
         or(eq(t.accountId, accountId), eq(t.settledAccountId, accountId)),
       ),
     );
@@ -130,31 +144,59 @@ export async function loadCoverView(
       printed.set(transactionId, day);
     }
   }
-  const moves = rows.map((row) => ({
-    day: printed.get(row.id) ?? financeDayKey(row.occurredAt),
-    delta: postings(row, (id) =>
+  const deltaOf = (row: (typeof rows)[number]) =>
+    postings({ ...row, status: "confirmed" }, (id) =>
       id === accountId ? account.type : undefined,
-    ).reduce((sum, { delta }) => sum + delta, 0),
-  }));
+    ).reduce((sum, { delta }) => sum + delta, 0);
+  const dayOf = (row: (typeof rows)[number]) =>
+    printed.get(row.id) ?? financeDayKey(row.occurredAt);
+  const confirmed = rows.filter((row) => row.status === "confirmed");
+  const moves = confirmed.map((r) => ({ day: dayOf(r), delta: deltaOf(r) }));
+  // Only what a statement line stands for: the bank has that for certain.
+  const waiting = rows
+    .filter(
+      (row) =>
+        row.status === "needs_review" &&
+        row.currency === "INR" &&
+        printed.has(row.id),
+    )
+    .map((r) => ({ day: dayOf(r), delta: deltaOf(r) }));
   const booksOn = (day: string) =>
     account.balance -
     moves.reduce((sum, m) => (m.day > day ? sum + m.delta : sum), 0);
-  const bankOn = (day: string): number | null => {
-    const at = statements.find(
-      (st) =>
-        // The day before a period starts ends on its opening balance.
-        addDays(st.periodStart as string, -1) <= day &&
-        day <= (st.periodEnd as string),
-    );
-    if (!at) return null;
-    return lines.reduce(
-      (sum, line) =>
-        line.statementId === at.id && line.day <= day
-          ? sum + (line.direction === "debit" ? -line.amount : line.amount)
-          : sum,
-      at.opening as number,
-    );
-  };
+  const waitingOn = (day: string) =>
+    waiting.reduce((sum, m) => (m.day <= day ? sum + m.delta : sum), 0);
+
+  const bank = new Map<string, number>();
+  for (const st of statements) {
+    const start = st.periodStart as string;
+    const end = st.periodEnd as string;
+    const mine = lines.filter((line) => line.statementId === st.id);
+    const known = new Set([
+      // The day before a period starts ends on its opening balance.
+      addDays(start, -1),
+      ...mine.map((line) => line.day),
+      ...confirmed
+        .filter((row) => row.balanceCheck)
+        .map((row) => financeDayKey(row.occurredAt))
+        .filter((day) => start <= day && day <= end),
+      end,
+    ]);
+    for (const day of known) {
+      // Where two statements overlap, the first says it.
+      if (bank.has(day)) continue;
+      bank.set(
+        day,
+        mine.reduce(
+          (sum, line) =>
+            line.day <= day
+              ? sum + (line.direction === "debit" ? -line.amount : line.amount)
+              : sum,
+          st.opening as number,
+        ),
+      );
+    }
+  }
 
   return {
     statements: statements.map((st) => ({
@@ -162,21 +204,23 @@ export async function loadCoverView(
       end: st.periodEnd as string,
       books: booksOn(st.periodEnd as string),
       bank: st.closing as number,
+      waiting: waitingOn(st.periodEnd as string),
     })),
-    checks: rows
+    days: [...bank]
+      .map(([day, amount]) => ({
+        day,
+        off: booksOn(day) + waitingOn(day) - amount,
+      }))
+      .sort((a, b) => a.day.localeCompare(b.day)),
+    checks: confirmed
       .filter((row) => row.balanceCheck && row.accountId === accountId)
-      .map((row) => {
-        const day = financeDayKey(row.occurredAt);
-        const bank = bankOn(day);
-        return {
-          id: row.id,
-          day,
-          madeAt: row.createdAt.toISOString(),
-          madeDay: financeDayKey(row.createdAt),
-          amount: row.direction === "debit" ? -row.amount : row.amount,
-          off: bank === null ? null : booksOn(day) - bank,
-        };
-      }),
+      .map((row) => ({
+        id: row.id,
+        day: financeDayKey(row.occurredAt),
+        madeAt: row.createdAt.toISOString(),
+        madeDay: financeDayKey(row.createdAt),
+        amount: row.direction === "debit" ? -row.amount : row.amount,
+      })),
   };
 }
 
@@ -188,19 +232,37 @@ type MovedRow = PostingRow & {
   balanceCheck: boolean;
 };
 
+type Adjustment = typeof financeCheckAdjustments.$inferSelect;
+
 /**
- * Called once a statement's fix is posted: takes what it moved back out of the
- * balance check that already counted it. `before` is the entry as it was and
- * `after` as it is now; null for one that wasn't, or is no longer, there.
+ * Called wherever an entry's posting changes, once the change is posted.
+ * `before` is the entry as it was and `after` as it is now; null for one that
+ * wasn't, or is no longer, there.
+ *
+ * What a balance check gave up for the entry earlier goes back first. Then, for
+ * an entry read from a statement or one fixed on a statement's page
+ * (`fixed`), a check that already counted the entry as it is now gives up the
+ * same amount. So undoing a change undoes both halves of it, and every way of
+ * making the same edit ends the same. Any other entry leaves checks alone.
  */
 export async function settleChecks(
   tx: Tx,
   ownerId: string,
   before: MovedRow | null,
   after: MovedRow | null,
+  { fixed = false }: { fixed?: boolean } = {},
 ): Promise<void> {
-  const row = after ?? before;
+  const row = before ?? after;
   if (!row || row.balanceCheck) return;
+  const a = financeCheckAdjustments;
+  const read = row.source === "statement";
+  const history = await tx
+    .select()
+    .from(a)
+    .where(and(eq(a.userId, ownerId), eq(a.transactionId, row.id)))
+    .orderBy(asc(a.createdAt), asc(a.id));
+  if (!read && !fixed && !history.some((h) => h.undoneAt === null)) return;
+
   const ids = [
     ...new Set(
       [before, after].flatMap((r) =>
@@ -219,7 +281,7 @@ export async function settleChecks(
       ),
     )
     .orderBy(asc(financeAccounts.id));
-  const typeOf = (id: string) => accounts.find((a) => a.id === id)?.type;
+  const typeOf = (id: string) => accounts.find((acc) => acc.id === id)?.type;
   const moved = (r: MovedRow | null, accountId: string) =>
     r
       ? postings(r, typeOf)
@@ -228,51 +290,167 @@ export async function settleChecks(
       : 0;
 
   for (const { id: accountId, type } of accounts) {
-    const delta = moved(after, accountId) - moved(before, accountId);
-    if (delta === 0 || isLiability(type)) continue;
+    const was = moved(before, accountId);
+    const now = moved(after, accountId);
+    if (was === now || isLiability(type)) continue;
+    const mine = history.filter((h) => h.accountId === accountId);
+    const active = mine.filter((h) => h.undoneAt === null);
+
+    const undone: (Adjustment & { checkId: string })[] = [];
+    for (const old of active) {
+      const { checkId, amount } = old;
+      if (checkId && (await changeCheck(tx, ownerId, checkId, -amount))) {
+        undone.push({ ...old, checkId });
+        await auditCheck(tx, ownerId, checkId, row.id);
+      }
+      await tx.update(a).set({ undoneAt: new Date() }).where(eq(a.id, old.id));
+    }
+    // What the entry put on the balance that no check had made up for.
+    const base = was - undone.reduce((sum, h) => sum + h.amount, 0);
+    const delta = now - base;
+    // Taken back out, or gone: what it did is undone and nothing is new.
+    if (delta === 0 || (now === 0 && !fixed)) continue;
+
+    const note = (checkId: string | null, amount: number, removed: Removed) =>
+      tx.insert(a).values({
+        id: newFinanceCheckAdjustmentId(),
+        userId: ownerId,
+        accountId,
+        transactionId: row.id,
+        checkId,
+        amount,
+        removedCheck: removed,
+      });
+    const since = active[0]?.createdAt ?? row.createdAt;
     const view = await loadCoverView(tx, ownerId, accountId);
-    // A row added from a statement was missing when any check was made.
-    const known = before && row.source !== "statement";
     const check =
       view &&
       coverOf(
         view,
         {
           delta,
-          day: financeDayKey(row.occurredAt),
-          recordedAt: known ? before.createdAt.toISOString() : null,
+          day: financeDayKey((after ?? row).occurredAt),
+          recordedAt: base === 0 ? null : since.toISOString(),
+          spells: mine.flatMap((h) =>
+            h.undoneAt
+              ? [
+                  {
+                    from: h.createdAt.toISOString(),
+                    to: h.undoneAt.toISOString(),
+                  },
+                ]
+              : [],
+          ),
         },
         true,
       );
-    if (!check) continue;
-    await changeCheck(tx, ownerId, check.id, delta);
-    // Commits with the change, whichever action made it.
-    await tx.insert(auditLogs).values({
-      id: newAuditLogId(),
-      actorType: "system",
-      userId: ownerId,
-      action: "finance.balance_check.adjusted",
-      targetType: "finance_transaction",
-      targetId: check.id,
-      metadata: { becauseOf: row.id },
-    });
+    if (check) {
+      const done = await changeCheck(tx, ownerId, check.id, delta);
+      await note(check.id, delta, done?.removed ?? null);
+      await auditCheck(tx, ownerId, check.id, row.id);
+    } else if (undone.length > 0) {
+      // Nothing proves the new amount, but what was proven before still holds.
+      for (const { checkId, amount } of undone) {
+        const done = await changeCheck(tx, ownerId, checkId, amount);
+        await note(checkId, amount, done?.removed ?? null);
+      }
+    } else if (read && now !== 0) {
+      await note(null, 0, null);
+    }
   }
 }
 
-/** Takes `delta` out of a check, which goes when nothing is left of it. */
+/** Commits with the change, whichever action made it. */
+async function auditCheck(
+  tx: Tx,
+  ownerId: string,
+  checkId: string,
+  because: string,
+) {
+  await tx.insert(auditLogs).values({
+    id: newAuditLogId(),
+    actorType: "system",
+    userId: ownerId,
+    action: "finance.balance_check.adjusted",
+    targetType: "finance_transaction",
+    targetId: checkId,
+    metadata: { becauseOf: because },
+  });
+}
+
+type CheckRow = typeof financeTransactions.$inferSelect;
+type Removed = Record<string, unknown> | null;
+
+/**
+ * The check as it stands, or as it was when a change here removed it. Null when
+ * the owner deleted it: then there is nothing to change.
+ */
+async function findCheck(tx: Tx, ownerId: string, checkId: string) {
+  const t = financeTransactions;
+  const a = financeCheckAdjustments;
+  const [row] = await tx
+    .select()
+    .from(t)
+    .where(and(eq(t.id, checkId), eq(t.userId, ownerId)))
+    .for("update");
+  if (row) return { row, there: true };
+  const kept = and(
+    eq(a.userId, ownerId),
+    eq(a.checkId, checkId),
+    isNotNull(a.removedCheck),
+  );
+  const [last] = await tx
+    .select({ check: a.removedCheck })
+    .from(a)
+    .where(kept)
+    .orderBy(desc(a.createdAt))
+    .limit(1);
+  if (!last?.check) return null;
+  // Used once: deleted by the owner after this, it stays deleted.
+  await tx.update(a).set({ removedCheck: null }).where(kept);
+  const saved = last.check as unknown as CheckRow;
+  const [category] = saved.categoryId
+    ? await tx
+        .select({ id: financeCategories.id })
+        .from(financeCategories)
+        .where(
+          and(
+            eq(financeCategories.id, saved.categoryId),
+            eq(financeCategories.userId, ownerId),
+          ),
+        )
+    : [];
+  return {
+    row: {
+      ...saved,
+      categoryId: category?.id ?? null,
+      occurredAt: new Date(saved.occurredAt),
+      createdAt: new Date(saved.createdAt),
+      updatedAt: new Date(),
+    },
+    there: false,
+  };
+}
+
+/**
+ * Takes `delta` out of a check; a negative one puts it back. A check with
+ * nothing left goes, and its row is returned as `removed` to be kept. Null when
+ * there is no such check any more.
+ */
 async function changeCheck(
   tx: Tx,
   ownerId: string,
   checkId: string,
   delta: number,
-): Promise<void> {
+): Promise<{ removed: Removed } | null> {
   const t = financeTransactions;
   const mine = and(eq(t.id, checkId), eq(t.userId, ownerId));
-  const [check] = await tx.select().from(t).where(mine).for("update");
-  if (!check) throw new Error("The balance check is gone.");
+  const found = await findCheck(tx, ownerId, checkId);
+  if (!found) return null;
+  const { row: check, there } = found;
   const was = check.direction === "debit" ? -check.amount : check.amount;
-  const left = was - delta;
-  await postToBalance(tx, ownerId, check, -1);
+  const left = (there ? was : 0) - delta;
+  if (there) await postToBalance(tx, ownerId, check, -1);
   if (left === 0) {
     // Files on it are left for the sweep, which removes their stored copies.
     await tx
@@ -285,28 +463,26 @@ async function changeCheck(
         ),
       );
     await tx.delete(t).where(mine);
-    return;
+    return { removed: JSON.parse(JSON.stringify(check)) };
   }
   const flipped = left < 0 !== was < 0;
   const next = {
+    ...check,
     amount: Math.abs(left),
     direction: left < 0 ? ("debit" as const) : ("credit" as const),
+    ...(flipped
+      ? {
+          categoryId: left < 0 ? await unaccountedCategory(tx, ownerId) : null,
+          description:
+            check.description === checkDescription(was)
+              ? checkDescription(left)
+              : check.description,
+        }
+      : {}),
+    updatedAt: new Date(),
   };
-  await tx
-    .update(t)
-    .set({
-      ...next,
-      ...(flipped
-        ? {
-            categoryId:
-              left < 0 ? await unaccountedCategory(tx, ownerId) : null,
-            ...(check.description === checkDescription(was)
-              ? { description: checkDescription(left) }
-              : {}),
-          }
-        : {}),
-      updatedAt: new Date(),
-    })
-    .where(mine);
-  await postToBalance(tx, ownerId, { ...check, ...next }, 1);
+  if (there) await tx.update(t).set(next).where(mine);
+  else await tx.insert(t).values(next);
+  await postToBalance(tx, ownerId, next, 1);
+  return { removed: null };
 }

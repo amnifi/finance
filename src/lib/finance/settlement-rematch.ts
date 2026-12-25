@@ -21,6 +21,7 @@ import {
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import { newAuditLogId } from "@/lib/ids";
+import { settleChecks } from "./balance-check";
 import { postToBalance } from "./ledger";
 import { lockPayments, pairCardCredits } from "./settlement-link";
 import { AUTO_TOLERANCE, DAY_MS } from "./settlement-match";
@@ -135,7 +136,10 @@ export async function foldAlertIntoTick(
 
   // An imported row that was counted is taken back out of the balances: the
   // ticked row is the payment now.
-  if (best.status === "confirmed") await postToBalance(tx, ownerId, best, -1);
+  if (best.status === "confirmed") {
+    await postToBalance(tx, ownerId, best, -1);
+    await settleChecks(tx, ownerId, best, null);
+  }
   await tx
     .update(t)
     .set({
@@ -165,6 +169,7 @@ export async function foldAlertIntoTick(
     .where(eq(t.id, row.id))
     .returning();
   await postToBalance(tx, ownerId, updated, 1);
+  await settleChecks(tx, ownerId, row, updated);
   await tx
     .update(items)
     .set({ amount: best.amount, matchedAt: now, updatedAt: now })

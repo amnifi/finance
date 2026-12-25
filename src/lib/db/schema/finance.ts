@@ -936,6 +936,45 @@ export const financeStatementLines = pgTable(
 );
 
 /**
+ * What fixing an entry took out of a balance check, so changing the entry back
+ * puts it back. One with no check says only that an entry read from a statement
+ * was confirmed then: a check made since has counted it.
+ */
+export const financeCheckAdjustments = pgTable(
+  "finance_check_adjustments",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => financeAccounts.id, { onDelete: "cascade" }),
+    // Neither is a foreign key: undoing has to work after either row is gone.
+    transactionId: text("transaction_id").notNull(),
+    checkId: text("check_id"),
+    /** Minor units taken out of the check; money in is positive. */
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    /** The check's row, when nothing was left of it and it was removed. */
+    removedCheck: jsonb("removed_check").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    undoneAt: timestamp("undone_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("finance_check_adjustments_transaction_idx").on(
+      table.userId,
+      table.transactionId,
+    ),
+    index("finance_check_adjustments_check_idx").on(
+      table.userId,
+      table.checkId,
+    ),
+  ],
+);
+
+/**
  * A bill or receipt attached to a transaction. The file itself lives in the
  * install's storage connectors (Drive, S3 or both, chosen by a site admin);
  * this row is what the app knows about it, and `finance_attachment_copies`

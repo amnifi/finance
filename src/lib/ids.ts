@@ -68,3 +68,4 @@ export const newFinanceSecretId = () => prefixedId("fsc");
 export const newFinanceStatementSourceId = () => prefixedId("fss");
 export const newFinanceStatementId = () => prefixedId("fsm");
 export const newFinanceStatementLineId = () => prefixedId("fsn");
+export const newFinanceCheckAdjustmentId = () => prefixedId("fca");

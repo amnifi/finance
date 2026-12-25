@@ -32,6 +32,7 @@ import {
 import { audit, authorize, done } from "@/lib/finance/action-context";
 import { loadCycles } from "@/lib/finance/analytics";
 import { deleteBills } from "@/lib/finance/attachments";
+import { settleChecks } from "@/lib/finance/balance-check";
 import { billCards, startingBillAmounts } from "@/lib/finance/cards";
 import { BASE_CURRENCY, parseCurrency } from "@/lib/finance/currencies";
 import {
@@ -996,6 +997,7 @@ async function syncTransaction(
     .where(eq(financeTransactions.id, transactionId))
     .returning();
   await postToBalance(tx, ownerId, updated, 1);
+  await settleChecks(tx, ownerId, old, updated);
 }
 
 export async function saveSettlementItem(
@@ -2014,6 +2016,7 @@ export async function undoSettlementItem(id: string): Promise<ActionResult> {
         .where(eq(financeSettlementItems.id, id));
       if (!row) return "unlinked" as const;
       await postToBalance(tx, ctx.ownerId, row, -1);
+      await settleChecks(tx, ctx.ownerId, row, null);
       await tx
         .update(financeTransactions)
         .set({
@@ -2051,6 +2054,7 @@ export async function undoSettlementItem(id: string): Promise<ActionResult> {
     // The foreign key clears the item's link as the row goes.
     if (deleted) {
       await postToBalance(tx, ctx.ownerId, deleted, -1);
+      await settleChecks(tx, ctx.ownerId, deleted, null);
       // The date stays for the next tick.
       await tx
         .update(financeSettlementItems)

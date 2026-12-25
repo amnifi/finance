@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { type BalanceCheck, type CoverView, coverOf } from "./balance-cover";
 
-const check = (over: Partial<BalanceCheck> = {}): BalanceCheck => ({
+/** A check, with the books less the bank on its day; null when unknown. */
+type Known = BalanceCheck & { off: number | null };
+const check = (over: Partial<Known> = {}): Known => ({
   id: "c",
   day: "2026-10-07",
   madeAt: "2026-10-07T18:15:00.000Z",
@@ -11,11 +13,19 @@ const check = (over: Partial<BalanceCheck> = {}): BalanceCheck => ({
   ...over,
 });
 const view = (
-  checks: BalanceCheck[],
+  checks: Known[],
   books = 1_000_000,
   bank = 1_000_000,
+  between: CoverView["days"] = [],
 ): CoverView => ({
-  statements: [{ start: "2026-10-01", end: "2026-10-31", books, bank }],
+  statements: [
+    { start: "2026-10-01", end: "2026-10-31", books, bank, waiting: 0 },
+  ],
+  days: [
+    ...checks.flatMap(({ day, off }) => (off === null ? [] : [{ day, off }])),
+    ...between,
+    { day: "2026-10-31", off: books - bank },
+  ],
   checks,
 });
 const move = (
@@ -102,6 +112,41 @@ describe("coverOf", () => {
     const both = view([early, check({ off: 400 })]);
     expect(coverOf(both, move(-200_000, "2026-10-14"))).toBeNull();
     expect(coverOf(both, move(200, "2026-10-23"))?.id).toBe("c");
+  });
+
+  it("leaves a check alone when a day in between would get worse", () => {
+    const cover = (off: number) =>
+      coverOf(
+        view([check()], 1_000_000, 1_000_000, [{ day: "2026-10-15", off }]),
+        move(-500, "2026-10-04"),
+      );
+    expect(cover(0)?.id).toBe("c");
+    // The bank says the books were 5.00 over on the 15th: this explains it.
+    expect(cover(500)).toBeNull();
+  });
+
+  it("counts an entry still waiting on a line in the days already", () => {
+    const over = view([check({ off: -500 })], 999_500);
+    const waiting = { ...move(-500, "2026-10-04"), waiting: true };
+    expect(coverOf(over, waiting)?.id).toBe("c");
+    expect(coverOf(view([check()]), waiting)).toBeNull();
+  });
+
+  it("knows a check made while the entry was in the books before", () => {
+    const late = check({
+      day: "2026-12-07",
+      madeAt: "2026-12-07T10:00:00.000Z",
+      madeDay: "2026-12-07",
+      off: null,
+    });
+    const books = view([late], 1_000_500);
+    const again = (from: string, to: string) =>
+      coverOf(books, {
+        ...move(-500, "2026-10-04"),
+        spells: [{ from, to }],
+      });
+    expect(again("2026-12-01T00:00:00Z", "2026-12-20T00:00:00Z")).toBeNull();
+    expect(again("2026-11-01T00:00:00Z", "2026-11-20T00:00:00Z")?.id).toBe("c");
   });
 
   it("does nothing without a check or a move", () => {

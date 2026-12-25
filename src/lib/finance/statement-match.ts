@@ -216,15 +216,22 @@ export function matchStatement(input: {
     leg.taken = true;
     settle(entry, "matched", leg.row.id);
   };
-  const unclear = (group: Entry[], choices: Leg[]) => {
+  const unclear = (
+    group: Entry[],
+    choices: Leg[],
+    /** Which of the group's choices a line can be by itself. */
+    could: (entry: Entry, leg: Leg) => boolean = () => true,
+  ) => {
     for (const leg of choices) {
       leg.taken = true;
       leg.held = true;
     }
-    const named = choices.map((leg) => leg.row).sort(byRow);
-    const candidates = [...new Set(named.map((row) => row.id))];
     for (const entry of group) {
-      settle(entry, "unclear", null, [...candidates]);
+      const named = choices
+        .filter((leg) => could(entry, leg))
+        .map((leg) => leg.row)
+        .sort(byRow);
+      settle(entry, "unclear", null, [...new Set(named.map((row) => row.id))]);
     }
   };
 
@@ -307,7 +314,13 @@ export function matchStatement(input: {
       if (group.length === ordered.length && pairs.length === group.length) {
         for (const { entry, leg } of pairs) match(entry, leg);
       } else {
-        unclear(group, ordered);
+        unclear(
+          group,
+          ordered,
+          (entry, leg) =>
+            leg.side === entry.line.direction &&
+            daysApart(entry, leg) <= WINDOW_DAYS,
+        );
       }
     }
   };

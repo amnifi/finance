@@ -385,19 +385,33 @@ describe("an entry the statement lacks", () => {
     recordedAt: "2026-11-14T00:00:00.000Z",
   } as const;
   const period = { periodStart: "2026-11-01", periodEnd: "2026-11-30" };
-  const view = (books: number, check?: number) => ({
+  const view = (
+    books: number,
+    check?: number,
+    day = "2026-11-20",
+    waiting = 0,
+  ) => ({
     statements: [
-      { start: "2026-11-01", end: "2026-11-30", books, bank: 1_000_000 },
+      {
+        start: "2026-11-01",
+        end: "2026-11-30",
+        books,
+        bank: 1_000_000,
+        waiting,
+      },
+    ],
+    days: [
+      ...(check && day <= "2026-11-30" ? [{ day, off: waiting }] : []),
+      { day: "2026-11-30", off: books + waiting - 1_000_000 },
     ],
     checks: check
       ? [
           {
             id: "c",
-            day: "2026-11-20",
-            madeAt: "2026-11-20T00:00:00.000Z",
-            madeDay: "2026-11-20",
+            day,
+            madeAt: `${day}T00:00:00.000Z`,
+            madeDay: day,
             amount: check,
-            off: 0,
           },
         ]
       : [],
@@ -439,9 +453,25 @@ describe("an entry the statement lacks", () => {
       effectText(view(1_000_000, 300_000), period, deleteMove(entry)),
     ).toMatch(/stays the same: .*20 Nov.*₹3,000.* found to ₹408.* found/);
     expect(
-      effectText(view(1_000_000, -259_200), period, confirmMove(entry)),
+      effectText(
+        view(1_000_000, -259_200, "2026-11-20", -259_200),
+        period,
+        confirmMove(entry),
+      ),
     ).toMatch(/is removed/);
     expect(effectText(null, period, deleteMove(entry))).toBeNull();
+  });
+
+  it("still says the statement's day moves when a later check covers it", () => {
+    const text = effectText(
+      view(1_259_200, -200_000, "2026-12-05", -259_200),
+      period,
+      confirmMove(entry),
+    );
+    expect(text).toMatch(/^Your balance today stays the same: .*5 Dec/);
+    expect(text).toMatch(
+      /On 30 Nov.* from ₹12,592.* to ₹10,000.*bank says ₹10,000/,
+    );
   });
 });
 

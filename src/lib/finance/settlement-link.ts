@@ -250,7 +250,7 @@ export async function convertToPlan(
     .where(and(eq(t.id, row.id), eq(t.userId, ownerId)))
     .returning();
   await postToBalance(tx, ownerId, updated, 1);
-  if (row.source === "statement") await settleChecks(tx, ownerId, row, updated);
+  await settleChecks(tx, ownerId, row, updated);
   return updated;
 }
 
@@ -482,6 +482,7 @@ export async function mergeAlertIntoTick(
     .where(eq(t.id, tick.transactionId))
     .returning();
   await postToBalance(tx, ownerId, merged, 1);
+  await settleChecks(tx, ownerId, found.row, merged);
   await tx
     .update(items)
     .set({

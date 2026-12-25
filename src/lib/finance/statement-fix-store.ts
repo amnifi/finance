@@ -289,7 +289,7 @@ async function fix(
     entry.id,
     chosen.map((line) => line.id),
   );
-  await settleChecks(tx, ownerId, entry, now);
+  await settleChecks(tx, ownerId, entry, now, { fixed: true });
   return {
     ok: true,
     change: plan.change,
