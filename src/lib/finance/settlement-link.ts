@@ -27,7 +27,9 @@ import { billCards } from "./model";
 import { PERSONAL, type Sharing } from "./scope";
 import {
   AUTO_TOLERANCE,
+  CARD_SIDE_CONFIRMED,
   type CardCredit,
+  cardSideNote,
   cardSideOf,
   DAY_MS,
   findSuggestions,
@@ -231,9 +233,10 @@ export async function convertToPlan(
  * card owes a second time, so it is ignored (and noted, so undoing the payment
  * reopens it). Returns how many it paired.
  *
- * With `reviewOnly`, only a credit still waiting for review is ignored, which
- * moves no balance; "confirmed" says the only credit found is already posted
- * and was left alone.
+ * A confirmed credit read from a statement is never changed: the owner agreed
+ * to it. Nor is any confirmed credit with `reviewOnly`, so that no balance
+ * moves. "confirmed" says the only credit found was left alone for that; the
+ * payment's note then says so.
  */
 export async function pairCardCredits(
   tx: Tx,
@@ -287,14 +290,21 @@ export async function pairCardCredits(
       among,
       isCardPaymentCredit,
     );
-  const side = sideAmong(
-    options.reviewOnly
-      ? credits.filter((c) => c.status === "needs_review")
-      : credits,
+  const kept = new Set(
+    rows
+      .filter(
+        (row) =>
+          row.status === "confirmed" &&
+          (options.reviewOnly || row.source === "statement"),
+      )
+      .map((row) => row.id),
   );
+  const side = sideAmong(credits.filter((c) => !kept.has(c.id)));
   const credit = side ? rows.find((row) => row.id === side.id) : undefined;
   if (!credit) {
-    return options.reviewOnly && sideAmong(credits) ? "confirmed" : 0;
+    if (!sideAmong(credits.filter((c) => kept.has(c.id)))) return 0;
+    await noteCardSide(tx, ownerId, payment.id);
+    return "confirmed";
   }
   await changeStatus(tx, ownerId, credit, "ignored", PERSONAL);
   await tx
@@ -302,6 +312,23 @@ export async function pairCardCredits(
     .set({ notes: pairedNote(payment.id, credit.description) })
     .where(eq(t.id, credit.id));
   return 1;
+}
+
+/** Says on a payment, once, that its card credit is posted already. */
+async function noteCardSide(tx: Tx, ownerId: string, paymentId: string) {
+  const [payment] = await tx
+    .select({ status: t.status, notes: t.notes })
+    .from(t)
+    .where(and(eq(t.userId, ownerId), eq(t.id, paymentId)));
+  if (!payment || payment.notes?.includes(CARD_SIDE_CONFIRMED)) return;
+  await tx
+    .update(t)
+    .set({
+      notes: [payment.notes, cardSideNote(payment.status)]
+        .filter(Boolean)
+        .join(" "),
+    })
+    .where(and(eq(t.userId, ownerId), eq(t.id, paymentId)));
 }
 
 /** Reopens the card-side credits a payment had ignored, as it is undone. */

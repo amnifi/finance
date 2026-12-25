@@ -907,24 +907,12 @@ async function pairBill(
 ): Promise<void> {
   const { card, row } = draft;
   if (card.kind !== "card-bill" || !card.cardId) return;
-  const paired = await pairCardCredits(
+  await pairCardCredits(
     tx,
     ownerId,
     { id, cardId: card.cardId, amount: row.amount, at: row.occurredAt },
     { reviewOnly: true },
   );
-  if (paired !== "confirmed") return;
-  await tx
-    .update(financeTransactions)
-    .set({
-      notes: `${row.notes} The card's side of this payment is already confirmed, so confirming this row too would count the payment twice.`,
-    })
-    .where(
-      and(
-        eq(financeTransactions.id, id),
-        eq(financeTransactions.userId, ownerId),
-      ),
-    );
 }
 
 /**

@@ -30,6 +30,7 @@ import {
 } from "./mail-sync-log";
 import { MailboxNeedsReauthError, mailboxAccessToken } from "./mailboxes";
 import { loadScopeContext, sharingFor } from "./scope-store";
+import { CARD_SIDE_CONFIRMED } from "./settlement-match";
 
 /**
  * Imports new mail without anyone on the Mail page.
@@ -239,6 +240,8 @@ async function confirmImported(
     for (const row of rows) {
       const sharing = sharingFor(scopeContext, row);
       if (holdReason(row, nearby, !sharing.ok) || !sharing.ok) continue;
+      // Its card was paid down already: confirming would do it again.
+      if (row.notes?.includes(CARD_SIDE_CONFIRMED)) continue;
       await changeStatus(tx, ownerId, row, "confirmed", sharing.sharing);
       done.push(row.id);
     }
