@@ -397,12 +397,11 @@ describe("an entry the statement lacks", () => {
         end: "2026-11-30",
         books,
         bank: 1_000_000,
-        waiting,
       },
     ],
     days: [
-      ...(check && day <= "2026-11-30" ? [{ day, off: waiting }] : []),
-      { day: "2026-11-30", off: books + waiting - 1_000_000 },
+      ...(check && day <= "2026-11-30" ? [{ day, off: 0, waiting }] : []),
+      { day: "2026-11-30", off: books - 1_000_000, waiting },
     ],
     checks: check
       ? [
@@ -470,7 +469,7 @@ describe("an entry the statement lacks", () => {
     );
     expect(text).toMatch(/^Your balance today stays the same: .*5 Dec/);
     expect(text).toMatch(
-      /On 30 Nov.* from ₹12,592.* to ₹10,000.*bank says ₹10,000/,
+      /On 30 Nov.* from ₹12,592.* to ₹10,000.*That is what the bank says/,
     );
   });
 });

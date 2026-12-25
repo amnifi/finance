@@ -447,6 +447,46 @@ describe("undoing what a check gave up", () => {
   });
 });
 
+describe("the order lines are confirmed in", () => {
+  // The check of the 7th is out by 100.00: money that moved before it.
+  it.each([
+    ["one before the check, one after", [["2026-10-20", -5_000]]],
+    ["two before it, and it counts one", [["2026-10-03", -5_000]]],
+    [
+      "money in, too",
+      [
+        ["2026-10-05", 2_000],
+        ["2026-10-21", -7_000],
+      ],
+    ],
+  ] as [string, [string, number][]][])(
+    "doesn't matter: %s",
+    async (_, more) => {
+      const lines: [string, number][] = [["2026-10-04", -10_000], ...more];
+      const bank = 100_000 + lines.reduce((sum, [, amount]) => sum + amount, 0);
+      const orders = [lines, [...lines].reverse()];
+      for (const order of orders) {
+        await fresh();
+        await statement(bank);
+        await setBalance(90_000);
+        await check("2026-10-07", -10_000);
+        const ids: string[] = [];
+        for (const [day, amount] of order) ids.push(await waiting(day, amount));
+        for (const id of ids) {
+          await as(() => setTransactionStatus(id, "confirmed"));
+        }
+        expect(await balance()).toBe(bank);
+        expect(await checks()).toEqual([]);
+        for (const id of ids) {
+          await as(() => setTransactionStatus(id, "needs_review"));
+        }
+        expect(await balance()).toBe(90_000);
+        expect(await checks()).toMatchObject([{ amount: 10_000 }]);
+      }
+    },
+  );
+});
+
 describe("money no check counted", () => {
   it("moves the balance to the bank's", async () => {
     await statement(90_000);

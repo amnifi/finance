@@ -64,9 +64,11 @@ money, the check changes by the same amount and the balance stays the same.
 Dates alone can't say what a check counts, so the bank's figures decide
 (`balance-cover.ts`). The check changes only if that brings the books closer to
 the bank on the check's day and on the statement's last day, and takes them
-further away on no later day the bank's balance is known. Entries still waiting
-on statement lines are counted in those figures, so the order they are confirmed
-in doesn't matter. Where no statement covers the check's day, it changes only if
+further away on no later day the bank's balance is known. It changes by
+exactly what the bank shows it is out by, up to the amount of the fix. For money
+from before the check, the books may also be read as they will be once every
+entry waiting on a statement line is confirmed, so one still open doesn't hide
+what the check covers. Where no statement covers the check's day, it changes only if
 it was recorded after the money moved and the entry wasn't in the books then. An
 entry tied to a line counts on the day the bank printed.
 

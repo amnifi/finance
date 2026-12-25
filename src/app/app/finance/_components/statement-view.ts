@@ -447,29 +447,31 @@ export function effectText(
   const at = view && balanceAt(view, period);
   if (!at) return null;
   if (move.delta === 0) return "Your balance stays the same.";
-  const check = coverOf(view, move);
-  if (check) {
-    const left = check.amount - move.delta;
-    const from = formatMoney(Math.abs(check.amount));
-    const side = (amount: number) => (amount < 0 ? "missing" : "found");
-    // A check dated after the statement leaves the statement's own days moved.
-    const then = at.books + move.delta;
-    const own =
-      check.day > at.end
-        ? ` On ${formatDayWithYear(at.end)} your books go from ${formatMoney(at.books)} to ${formatMoney(then)}; the bank says ${formatMoney(at.bank)}.`
-        : "";
-    return `Your balance ${own ? "today " : ""}stays the same: the balance check of ${formatDayWithYear(check.day)} already counts this, so it ${
-      left === 0
-        ? "is removed"
-        : `goes from ${from} ${side(check.amount)} to ${formatMoney(Math.abs(left))} ${side(left)}`
-    }.${own}`;
-  }
-  const after = at.books + move.delta;
-  return `On ${formatDayWithYear(at.end)} your books go from ${formatMoney(at.books)} to ${formatMoney(after)}. ${
-    after === at.bank
-      ? "That is what the bank says."
-      : `The bank says ${formatMoney(at.bank)}.`
-  }`;
+  const booksGo = (by: number) =>
+    `On ${formatDayWithYear(at.end)} your books go from ${formatMoney(at.books)} to ${formatMoney(at.books + by)}. ${
+      at.books + by === at.bank
+        ? "That is what the bank says."
+        : `The bank says ${formatMoney(at.bank)}.`
+    }`;
+  const cover = coverOf(view, move);
+  if (!cover) return booksGo(move.delta);
+  const { check, amount } = cover;
+  const left = check.amount - amount;
+  const side = (value: number) => (value < 0 ? "missing" : "found");
+  const change =
+    left === 0
+      ? "is removed"
+      : `goes from ${formatMoney(Math.abs(check.amount))} ${side(check.amount)} to ${formatMoney(Math.abs(left))} ${side(left)}`;
+  const whose = `the balance check of ${formatDayWithYear(check.day)} already counts`;
+  const whole = amount === move.delta;
+  // A check dated after the statement leaves the statement's own days moved.
+  const later = check.day > at.end;
+  const said = whole
+    ? `Your balance ${later ? "today " : ""}stays the same: ${whose} this, so it ${change}.`
+    : `Your balance moves by ${formatMoney(Math.abs(move.delta - amount))}: ${whose} ${formatMoney(Math.abs(amount))} of this, so it ${change}.`;
+  return whole && !later
+    ? said
+    : `${said} ${booksGo(later ? move.delta : move.delta - amount)}`;
 }
 
 /** What a refused statement read, or only what is wrong with it. */

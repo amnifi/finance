@@ -204,12 +204,12 @@ export async function loadCoverView(
       end: st.periodEnd as string,
       books: booksOn(st.periodEnd as string),
       bank: st.closing as number,
-      waiting: waitingOn(st.periodEnd as string),
     })),
     days: [...bank]
       .map(([day, amount]) => ({
         day,
-        off: booksOn(day) + waitingOn(day) - amount,
+        off: booksOn(day) - amount,
+        waiting: waitingOn(day),
       }))
       .sort((a, b) => a.day.localeCompare(b.day)),
     checks: confirmed
@@ -299,14 +299,28 @@ export async function settleChecks(
     const undone: (Adjustment & { checkId: string })[] = [];
     for (const old of active) {
       const { checkId, amount } = old;
-      if (checkId && (await changeCheck(tx, ownerId, checkId, -amount))) {
+      const put =
+        checkId === null
+          ? null
+          : await changeCheck(tx, ownerId, checkId, -amount);
+      if (checkId && put) {
         undone.push({ ...old, checkId });
         await auditCheck(tx, ownerId, checkId, row.id);
       }
-      await tx.update(a).set({ undoneAt: new Date() }).where(eq(a.id, old.id));
+      await tx
+        .update(a)
+        .set({
+          undoneAt: new Date(),
+          // Even putting some back can leave nothing, until more goes back.
+          ...(put?.removed ? { removedCheck: put.removed } : {}),
+        })
+        .where(eq(a.id, old.id));
     }
-    // What the entry put on the balance that no check had made up for.
-    const base = was - undone.reduce((sum, h) => sum + h.amount, 0);
+    // An entry read from a statement was in none of the checks it was taken from.
+    const base =
+      read && undone.length > 0
+        ? 0
+        : was - undone.reduce((sum, h) => sum + h.amount, 0);
     const delta = now - base;
     // Taken back out, or gone: what it did is undone and nothing is new.
     if (delta === 0 || (now === 0 && !fixed)) continue;
@@ -323,7 +337,7 @@ export async function settleChecks(
       });
     const since = active[0]?.createdAt ?? row.createdAt;
     const view = await loadCoverView(tx, ownerId, accountId);
-    const check =
+    const cover =
       view &&
       coverOf(
         view,
@@ -344,9 +358,10 @@ export async function settleChecks(
         },
         true,
       );
-    if (check) {
-      const done = await changeCheck(tx, ownerId, check.id, delta);
-      await note(check.id, delta, done?.removed ?? null);
+    if (cover) {
+      const { check, amount } = cover;
+      const done = await changeCheck(tx, ownerId, check.id, amount);
+      await note(check.id, amount, done?.removed ?? null);
       await auditCheck(tx, ownerId, check.id, row.id);
     } else if (undone.length > 0) {
       // Nothing proves the new amount, but what was proven before still holds.
