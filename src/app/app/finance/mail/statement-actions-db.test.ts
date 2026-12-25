@@ -1584,6 +1584,7 @@ describe("showing a statement", () => {
       currency: "INR",
       direction: "debit",
       type: "transaction",
+      recordedAt: expect.any(String),
       accountName: `Sample savings ${accountId}`,
       status: "confirmed",
     });

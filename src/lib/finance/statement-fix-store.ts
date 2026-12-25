@@ -10,6 +10,7 @@ import {
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import { newFinanceTransactionId } from "@/lib/ids";
+import { settleChecks } from "./balance-check";
 import { fromWallClock } from "./cycle";
 import { postToBalance, recordTransactions } from "./ledger";
 import { financeDayKey, NO_CONVERSION, toWallClock } from "./model";
@@ -39,7 +40,7 @@ export type FixResult =
 
 const refuse = (error: string): FixResult => ({ ok: false, error });
 
-const ENTRY_GONE =
+export const ENTRY_GONE =
   "That entry isn't one this statement lacks any more. Open the statement again.";
 
 /** Refusals found after something was written, so all of it is undone. */
@@ -278,13 +279,17 @@ async function fix(
     }
   }
   for (const row of added) await absorb(tx, ownerId, entry.id, row);
-  if (action === "correct") await rewrite(tx, ownerId, entry, plan.change);
+  const now =
+    action === "correct"
+      ? await rewrite(tx, ownerId, entry, plan.change)
+      : entry;
   await hold(
     tx,
     ownerId,
     entry.id,
     chosen.map((line) => line.id),
   );
+  await settleChecks(tx, ownerId, entry, now);
   return {
     ok: true,
     change: plan.change,
@@ -358,7 +363,7 @@ async function rewrite(
   entry: FinanceTransaction,
   change: FixChange,
 ) {
-  if (Object.keys(change).length === 0) return;
+  if (Object.keys(change).length === 0) return entry;
   const next = {
     type: entry.type,
     status: entry.status,
@@ -375,6 +380,11 @@ async function rewrite(
     entry,
   );
   if (!decided.ok) throw new Undo(decided.error);
+  const occurredAt = change.day
+    ? (fromWallClock(
+        `${change.day}${toWallClock(entry.occurredAt).slice(10)}`,
+      ) as Date)
+    : entry.occurredAt;
   await postToBalance(tx, ownerId, entry, -1);
   await tx
     .update(financeTransactions)
@@ -385,13 +395,7 @@ async function rewrite(
       ...(change.amount === undefined ? {} : NO_CONVERSION),
       // A category for spending says nothing about money in.
       ...(change.direction ? { categoryId: null } : {}),
-      ...(change.day
-        ? {
-            occurredAt: fromWallClock(
-              `${change.day}${toWallClock(entry.occurredAt).slice(10)}`,
-            ) as Date,
-          }
-        : {}),
+      occurredAt,
       updatedAt: new Date(),
     })
     .where(
@@ -401,6 +405,11 @@ async function rewrite(
       ),
     );
   await postToBalance(tx, ownerId, next, 1);
+  return {
+    ...entry,
+    ...next,
+    occurredAt,
+  };
 }
 
 /** One more part of a split entry, filed and shared as the entry is. */

@@ -53,13 +53,27 @@ A fix is suggested only when exactly one plainly fits: the only 2 to 6 lines tha
 add up, or the one line a single mistake explains (date, direction or a digit).
 
 Known limits: an overlapping statement read later that prints the same combined
-lines adds them for review again. A correction in a period that a balance check
-already covers counts the money twice until part 3; the page warns.
+lines adds them for review again.
 
-## Part 3: the balance (later)
+## Part 3: the balance
 
-The books' balance is shown beside the bank's before and after a fix. When a
-balance-check entry already covers the money, it shrinks by the same amount.
+The statement's page shows the books beside the bank on its last day, and each
+button says what the balance becomes. When a balance check already counts the
+money, the check changes by the same amount and the balance stays the same.
+
+Dates alone can't say what a check counts, so the bank's figures decide
+(`balance-cover.ts`). The check changes only if that brings the books closer to
+the bank on the check's day and on the statement's last day, and takes them
+further away on no later day the bank's balance is known. Where no statement
+covers the check's day, it changes only if it was recorded after the money moved
+and the entry wasn't in the books then. So a fix never leaves the books further
+from the bank than they were because of a check. An entry tied to a line counts
+on the day the bank printed.
+
+It applies when a row read from a statement is confirmed, reopened or deleted,
+anywhere in the app, and to corrections and deletions made on a statement's page.
+Any other edit leaves checks alone. Cards and loans have no balance checks, so
+their page shows the bank's figures only.
 
 ## Part 4: AI for the leftovers (later)
 

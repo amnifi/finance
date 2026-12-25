@@ -29,7 +29,11 @@ import {
 import { lockAccounts, poolMembersOf } from "@/lib/finance/settlement-link";
 import { bothSides, sidesOf } from "@/lib/finance/statement-claims";
 import type { FixAction } from "@/lib/finance/statement-fix";
-import { applyFix, setKept } from "@/lib/finance/statement-fix-store";
+import {
+  applyFix,
+  ENTRY_GONE,
+  setKept,
+} from "@/lib/finance/statement-fix-store";
 import {
   addStatementLine,
   compareStatement,
@@ -42,6 +46,7 @@ import {
 } from "@/lib/finance/statement-importer";
 import { WINDOW_DAYS } from "@/lib/finance/statement-match";
 import { newFinanceStatementSourceId } from "@/lib/ids";
+import { deleteTransaction } from "../actions";
 
 /**
  * Everything a person can do to statement senders, statements and saved
@@ -890,8 +895,9 @@ const FIXES: readonly string[] = ["link", "split", "correct"];
 
 /**
  * Puts right an entry the statement lacks: ties it to bank lines, splits it
- * into them, corrects it to one, or keeps it as it is (`unkeep` takes that
- * back). Deleting one is `deleteTransaction`.
+ * into them, corrects it to one, deletes it, or keeps it as it is (`unkeep`
+ * takes that back). A balance check that already counted what this moves gives
+ * up the same amount.
  */
 export async function fixStatementEntry(
   input:
@@ -904,7 +910,7 @@ export async function fixStatementEntry(
     | {
         statementId: string;
         transactionId: string;
-        action: "keep" | "unkeep";
+        action: "keep" | "unkeep" | "delete";
       },
 ): Promise<ActionResult> {
   const ctx = await authorize("finance.statement_entry.fix");
@@ -913,6 +919,18 @@ export async function fixStatementEntry(
   const { statementId, transactionId, action } = input;
   if (!isText(statementId)) return refuse(STATEMENT_GONE);
   if (!isText(transactionId)) return refuse(BAD_REQUEST);
+  if (action === "delete") {
+    const statement = await findStatement(ctx.ownerId, statementId);
+    if (statement?.status !== "checked") return refuse(STATEMENT_GONE);
+    const compared = await compareStatement(ctx.ownerId, statementId);
+    if (
+      !compared?.booksOnly.includes(transactionId) &&
+      !compared?.kept.includes(transactionId)
+    ) {
+      return refuse(ENTRY_GONE);
+    }
+    return deleteTransaction(transactionId, statementId);
+  }
   let details: Record<string, unknown> = {};
   try {
     if (action === "keep" || action === "unkeep") {
@@ -936,7 +954,13 @@ export async function fixStatementEntry(
       });
       if (!fixed.ok) return refuse(fixed.error);
       const { change, removed, confirmed } = fixed;
-      details = { lineIds, change, removed, confirmed };
+      // Which parts changed, not the figures: the log holds no amounts.
+      details = {
+        lineIds,
+        changed: Object.keys(change),
+        removed,
+        confirmed,
+      };
     } else return refuse("Choose what to do with this entry.");
   } catch {
     console.error("[finance] fixing a statement entry failed", statementId);

@@ -28,6 +28,8 @@ import {
   financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
+import { loadCoverView } from "./balance-check";
+import type { CoverView } from "./balance-cover";
 import { financeDayKey } from "./model";
 import { poolMembersOf } from "./settlement-link";
 import { asFixLine, type FixSuggestion, suggestFixes } from "./statement-fix";
@@ -267,6 +269,8 @@ export type StatementTransaction = {
   /** Money out of or into the statement's account. */
   direction: FinanceTransaction["direction"];
   type: FinanceTransaction["type"];
+  /** When it was put in the books, as an ISO time. */
+  recordedAt: string;
   /** The account it was paid from or received into. */
   accountName: string | null;
   status: FinanceTransaction["status"];
@@ -302,6 +306,11 @@ export type StatementDetail = Omit<StatementListItem, "booksOnly"> & {
   booksOnly: BooksOnlyEntry[];
   /** Entries the statement lacks that the owner chose to keep. */
   kept: StatementTransaction[];
+  /**
+   * Its account's books beside the bank, and the balance checks in them; null
+   * for a card, or unless the statement is checked.
+   */
+  balance: CoverView | null;
   /** What a refused statement read, unproven; null for any other. */
   reading: StatementReading | null;
 };
@@ -324,6 +333,7 @@ async function shortTransactions(
     .select({
       id: t.id,
       occurredAt: t.occurredAt,
+      createdAt: t.createdAt,
       description: t.description,
       amount: t.amount,
       currency: t.currency,
@@ -342,11 +352,19 @@ async function shortTransactions(
   const find: Find = (id, line) => {
     const row = found.get(id);
     if (!row) return null;
-    const { occurredAt, accountId, settledAccountId, direction, ...rest } = row;
+    const {
+      occurredAt,
+      createdAt,
+      accountId,
+      settledAccountId,
+      direction,
+      ...rest
+    } = row;
     const received = on(settledAccountId);
     return {
       ...rest,
       day: financeDayKey(occurredAt),
+      recordedAt: createdAt.toISOString(),
       direction: !received
         ? direction
         : on(accountId)
@@ -389,6 +407,7 @@ export async function getStatement(
       lines: [],
       booksOnly: [],
       kept: [],
+      balance: null,
       reading: kept?.reading ?? null,
     };
   }
@@ -446,6 +465,9 @@ export async function getStatement(
       suggestion: suggestions.get(tx.id) ?? null,
     })),
     kept: these(compared.kept),
+    balance: row.accountId
+      ? await loadCoverView(db, ownerId, row.accountId)
+      : null,
     reading: null,
   };
 }

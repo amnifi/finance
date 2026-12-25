@@ -8,6 +8,11 @@ import type {
   FinanceStatementStatus,
 } from "@/lib/db/schema/finance";
 import {
+  type BalanceMove,
+  type CoverView,
+  coverOf,
+} from "@/lib/finance/balance-cover";
+import {
   amountInputValue,
   formatDayWithYear,
   formatMoney,
@@ -366,14 +371,11 @@ export function sidedAmount(
   return `${formatMoney(amount, currency)} ${direction === "debit" ? "out" : "in"}`;
 }
 
-/** What correcting an entry changes, and what that does to the balance. */
+const signed = (amount: number, direction: FixEntry["direction"]) =>
+  direction === "debit" ? -amount : amount;
+
+/** What correcting an entry changes. */
 export function changeText(entry: FixEntry, change: FixChange): string {
-  const signed = (amount: number, direction: FixEntry["direction"]) =>
-    direction === "debit" ? -amount : amount;
-  const moved = Math.abs(
-    signed(change.amount ?? entry.amount, change.direction ?? entry.direction) -
-      signed(entry.amount, entry.direction),
-  );
   const parts = [
     change.amount !== undefined &&
       `the amount from ${formatMoney(entry.amount)} to ${formatMoney(change.amount)}`,
@@ -382,10 +384,84 @@ export function changeText(entry: FixEntry, change: FixChange): string {
     change.day &&
       `the date from ${formatDayWithYear(entry.day)} to ${formatDayWithYear(change.day)}`,
   ].filter(Boolean);
-  return `Changes ${parts.join(", and ")}. ${
-    moved > 0
-      ? `The account’s balance moves by ${formatMoney(moved)}.`
-      : "Your balance stays the same."
+  return `Changes ${parts.join(", and ")}.`;
+}
+
+type Moved = Pick<
+  StatementTransaction,
+  "amount" | "direction" | "day" | "recordedAt"
+>;
+
+/** What confirming an added line does to its account's balance. */
+export const confirmMove = (tx: Moved): BalanceMove => ({
+  delta: signed(tx.amount, tx.direction),
+  day: tx.day,
+  recordedAt: null,
+});
+
+export const deleteMove = (tx: Moved): BalanceMove => ({
+  delta: -signed(tx.amount, tx.direction),
+  day: tx.day,
+  recordedAt: tx.recordedAt,
+});
+
+export const correctMove = (tx: Moved, change: FixChange): BalanceMove => ({
+  delta:
+    signed(change.amount ?? tx.amount, change.direction ?? tx.direction) -
+    signed(tx.amount, tx.direction),
+  day: change.day ?? tx.day,
+  recordedAt: tx.recordedAt,
+});
+
+type Period = Pick<StatementListItem, "periodStart" | "periodEnd">;
+
+const balanceAt = (view: CoverView, { periodStart, periodEnd }: Period) =>
+  view.statements.find((s) => s.start === periodStart && s.end === periodEnd);
+
+/** The books beside the bank on the statement's last day; null for a card. */
+export function booksText(
+  view: CoverView | null,
+  period: Period,
+): { label: string; books: string; note: string; agrees: boolean } | null {
+  const at = view && balanceAt(view, period);
+  if (!at) return null;
+  const off = at.books - at.bank;
+  return {
+    label: `Your books, ${formatDayWithYear(at.end)}`,
+    books: formatMoney(at.books),
+    note:
+      off === 0
+        ? "Same as the bank"
+        : `${formatMoney(Math.abs(off))} ${off > 0 ? "more" : "less"} than the bank`,
+    agrees: off === 0,
+  };
+}
+
+/** The balance before and after a fix, in words; null for a card. */
+export function effectText(
+  view: CoverView | null,
+  period: Period,
+  move: BalanceMove,
+): string | null {
+  const at = view && balanceAt(view, period);
+  if (!at) return null;
+  if (move.delta === 0) return "Your balance stays the same.";
+  const check = coverOf(view, move);
+  if (check) {
+    const left = check.amount - move.delta;
+    const from = formatMoney(Math.abs(check.amount));
+    const side = (amount: number) => (amount < 0 ? "missing" : "found");
+    return `Your balance stays the same: the balance check of ${formatDayWithYear(check.day)} already counts this, so it ${
+      left === 0
+        ? "is removed"
+        : `goes from ${from} ${side(check.amount)} to ${formatMoney(Math.abs(left))} ${side(left)}`
+    }.`;
+  }
+  const after = at.books + move.delta;
+  return `On ${formatDayWithYear(at.end)} your books go from ${formatMoney(at.books)} to ${formatMoney(after)}. ${
+    after === at.bank
+      ? "That is what the bank says."
+      : `The bank says ${formatMoney(at.bank)}.`
   }`;
 }
 

@@ -14,13 +14,20 @@ import {
 } from "@/lib/finance/statement-fix";
 import type {
   BooksOnlyEntry,
+  StatementDetail,
   StatementLineView,
   StatementTransaction,
 } from "@/lib/finance/statement-queries";
-import { deleteTransaction } from "../actions";
 import { fixStatementEntry } from "../mail/statement-actions";
 import { Entry, Fold, Refusal, useAction } from "./statement-parts";
-import { changeText, entryHref, sidedAmount } from "./statement-view";
+import {
+  changeText,
+  correctMove,
+  deleteMove,
+  effectText,
+  entryHref,
+  sidedAmount,
+} from "./statement-view";
 
 const DONE: Record<FixAction, string> = {
   link: "Matched to the bank’s lines",
@@ -34,16 +41,15 @@ const named = (tx: StatementTransaction) =>
 /** An entry the statement lacks, and every way to put it right. */
 export function BooksOnlyRow({
   entry,
-  statementId,
-  lines,
+  statement,
   onSettled,
 }: {
   entry: BooksOnlyEntry;
-  statementId: string;
-  lines: StatementLineView[];
+  statement: StatementDetail;
   /** Runs once the entry has left the list, so focus can be placed. */
   onSettled: () => void;
 }) {
+  const { id: statementId, lines } = statement;
   const { pending, error, run } = useAction();
   const [choosing, setChoosing] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -66,6 +72,7 @@ export function BooksOnlyRow({
   const buttons = (chosen: StatementLineView[]) => (
     <FixButtons
       entry={entry}
+      statement={statement}
       chosen={chosen}
       disabled={pending}
       onFix={(action) =>
@@ -207,10 +214,16 @@ export function BooksOnlyRow({
           }
           tone="destructive"
           title="Delete this entry?"
-          description={`${named(entry)}, ${formatDayWithYear(entry.day)}. It leaves your books and the account’s balance is put back.${entry.mayBeNext ? " It may still be on the next statement." : ""}`}
+          description={`${named(entry)}, ${formatDayWithYear(entry.day)}. It leaves your books. ${effectText(statement.balance, statement, deleteMove(entry)) ?? "The account’s balance is put back."}${entry.mayBeNext ? " It may still be on the next statement." : ""}`}
           confirmLabel="Delete entry"
           successMessage="Entry deleted"
-          action={() => deleteTransaction(entry.id)}
+          action={() =>
+            fixStatementEntry({
+              statementId,
+              transactionId: entry.id,
+              action: "delete",
+            })
+          }
         />
       </div>
       <p aria-live="polite" className="sr-only">
@@ -234,11 +247,13 @@ function LineEntry({ line }: { line: StatementLineView }) {
 /** What the chosen lines allow, each saying what it does to the books. */
 function FixButtons({
   entry,
+  statement,
   chosen,
   disabled,
   onFix,
 }: {
   entry: BooksOnlyEntry;
+  statement: StatementDetail;
   chosen: StatementLineView[];
   disabled: boolean;
   onFix: (action: FixAction) => void;
@@ -286,7 +301,12 @@ function FixButtons({
         Correct to match
       </Button>
       <p className="text-xs text-muted-foreground text-pretty">
-        {changeText(entry, correct.change)}
+        {changeText(entry, correct.change)}{" "}
+        {effectText(
+          statement.balance,
+          statement,
+          correctMove(entry, correct.change),
+        )}
       </p>
     </div>
   );

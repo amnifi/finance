@@ -605,6 +605,7 @@ describe("statement tools: statements", () => {
       "closing",
       "mailboxRemoved",
       "balanceCheckInPeriod",
+      "balance",
       "sourceId",
       "sender",
       "accountHint",

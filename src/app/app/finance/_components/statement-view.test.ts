@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   attempt,
   balanceLabels,
+  booksText,
   changeText,
+  confirmMove,
+  correctMove,
   countAction,
   DISCONNECTED,
+  deleteMove,
+  effectText,
   emptySteps,
   entryHref,
   fixFor,
@@ -370,24 +375,73 @@ describe("an entry the statement lacks", () => {
     );
   });
 
-  it("says what a correction changes and by how much the balance moves", () => {
-    const entry = {
-      id: "e",
-      day: "2026-11-14",
-      direction: "debit",
-      amount: 259_200,
-      currency: "INR",
-      type: "transaction",
-    } as const;
+  const entry = {
+    id: "e",
+    day: "2026-11-14",
+    direction: "debit",
+    amount: 259_200,
+    currency: "INR",
+    type: "transaction",
+    recordedAt: "2026-11-14T00:00:00.000Z",
+  } as const;
+  const period = { periodStart: "2026-11-01", periodEnd: "2026-11-30" };
+  const view = (books: number, check?: number) => ({
+    statements: [
+      { start: "2026-11-01", end: "2026-11-30", books, bank: 1_000_000 },
+    ],
+    checks: check
+      ? [
+          {
+            id: "c",
+            day: "2026-11-20",
+            madeAt: "2026-11-20T00:00:00.000Z",
+            madeDay: "2026-11-20",
+            amount: check,
+            off: 0,
+          },
+        ]
+      : [],
+  });
+
+  it("says what a correction changes", () => {
     expect(changeText(entry, { amount: 295_200 })).toMatch(
-      /2,592.* to .*2,952.*moves by ₹360/,
+      /2,592.* to .*2,952/,
     );
     expect(changeText(entry, { direction: "credit" })).toMatch(
-      /money in, clearing its category\. .*moves by ₹5,184/,
+      /money in, clearing its category/,
     );
-    expect(changeText(entry, { day: "2026-11-25" })).toMatch(
-      /25 Nov.*balance stays the same/,
+    expect(changeText(entry, { day: "2026-11-25" })).toMatch(/25 Nov/);
+  });
+
+  it("puts the books beside the bank", () => {
+    expect(booksText(view(1_000_000), period)).toMatchObject({
+      note: "Same as the bank",
+      agrees: true,
+    });
+    expect(booksText(view(1_000_400), period)?.note).toMatch(
+      /4.* more than the bank/,
     );
+    expect(booksText(null, period)).toBeNull();
+  });
+
+  it("says what a fix does to the balance", () => {
+    expect(
+      effectText(
+        view(1_036_000),
+        period,
+        correctMove(entry, { amount: 295_200 }),
+      ),
+    ).toMatch(/from ₹10,360.* to ₹10,000.*That is what the bank says/);
+    expect(effectText(view(1_000_000), period, deleteMove(entry))).toMatch(
+      /to ₹12,592.*The bank says ₹10,000/,
+    );
+    expect(
+      effectText(view(1_000_000, 300_000), period, deleteMove(entry)),
+    ).toMatch(/stays the same: .*20 Nov.*₹3,000.* found to ₹408.* found/);
+    expect(
+      effectText(view(1_000_000, -259_200), period, confirmMove(entry)),
+    ).toMatch(/is removed/);
+    expect(effectText(null, period, deleteMove(entry))).toBeNull();
   });
 });
 

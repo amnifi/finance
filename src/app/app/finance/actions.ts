@@ -41,6 +41,11 @@ import {
 import { audit, authorize, done } from "@/lib/finance/action-context";
 import { today } from "@/lib/finance/analytics";
 import { deleteBills } from "@/lib/finance/attachments";
+import {
+  checkDescription,
+  settleChecks,
+  unaccountedCategory,
+} from "@/lib/finance/balance-check";
 import { billCards, currentBill, validateCardDays } from "@/lib/finance/cards";
 import {
   descendantIds,
@@ -676,9 +681,6 @@ export async function saveAccount(formData: FormData): Promise<ActionResult> {
   return done();
 }
 
-/** Where spending that was never recorded is filed when a balance is checked. */
-const UNACCOUNTED = "Unaccounted spending";
-
 /**
  * Records the gap between what an account holds and what it really has as one
  * confirmed transaction, which posts it to the balance. Money missing goes
@@ -710,37 +712,7 @@ async function recordBalanceGap(
   const gap = account ? actual - account.balance : 0;
   if (!account || gap === 0) return 0;
 
-  let categoryId: string | null = null;
-  if (gap < 0) {
-    const [existing] = await tx
-      .select({ id: financeCategories.id })
-      .from(financeCategories)
-      .where(
-        and(
-          eq(financeCategories.userId, ownerId),
-          eq(financeCategories.name, UNACCOUNTED),
-          isNull(financeCategories.parentId),
-        ),
-      );
-    if (existing) {
-      categoryId = existing.id;
-    } else {
-      // A concurrent check may create it first; then that one is used.
-      const [created] = await tx
-        .insert(financeCategories)
-        .values({
-          id: newFinanceCategoryId(),
-          userId: ownerId,
-          kind: "expense",
-          name: UNACCOUNTED,
-          essential: false,
-        })
-        .onConflictDoNothing()
-        .returning({ id: financeCategories.id });
-      categoryId = created?.id ?? null;
-    }
-  }
-
+  const categoryId = gap < 0 ? await unaccountedCategory(tx, ownerId) : null;
   await recordTransactions(tx, [
     {
       id: newFinanceTransactionId(),
@@ -752,10 +724,7 @@ async function recordBalanceGap(
       amount: Math.abs(gap),
       currency: account.currency,
       occurredAt: new Date(),
-      description:
-        gap < 0
-          ? "Balance check: spending not recorded"
-          : "Balance check: money not recorded",
+      description: checkDescription(gap),
       balanceAfter: actual,
       status: "confirmed",
       source: "manual",
@@ -2014,6 +1983,12 @@ export async function saveTransaction(
           ),
         );
       await postToBalance(tx, ctx.ownerId, values, 1);
+      if (existing.source === "statement") {
+        await settleChecks(tx, ctx.ownerId, existing, {
+          ...existing,
+          ...values,
+        });
+      }
       // Bills taken out in the dialog are deleted once this commits.
       const dropped = await tx
         .select({ id: financeAttachments.id })
@@ -2117,6 +2092,9 @@ export async function setTransactionStatus(
       sharing = decided.sharing;
     }
     await changeStatus(tx, ctx.ownerId, existing, status, sharing);
+    if (existing.source === "statement") {
+      await settleChecks(tx, ctx.ownerId, existing, { ...existing, status });
+    }
     return { ok: true };
   });
   if (!result.ok) return result;
@@ -2208,6 +2186,9 @@ export async function setTransactionsStatus(
           status,
           sharings.get(row.id) ?? PERSONAL,
         );
+        if (row.source === "statement") {
+          await settleChecks(tx, ctx.ownerId, row, { ...row, status });
+        }
       }
       return { moved: movable.map((row) => row.id) };
     },
@@ -2324,7 +2305,15 @@ export async function convertTransactions(
   return { ok: true, data: { converted: converted.length } };
 }
 
-export async function deleteTransaction(id: string): Promise<ActionResult> {
+/**
+ * Deletes a transaction and takes it back off the balances. `statementId` says
+ * it goes because that statement lacks it: a balance check that already made
+ * up for it then changes too, as it does for a row read from a statement.
+ */
+export async function deleteTransaction(
+  id: string,
+  statementId?: string,
+): Promise<ActionResult> {
   const ctx = await authorize("finance.transaction.delete");
   if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
 
@@ -2353,6 +2342,9 @@ export async function deleteTransaction(id: string): Promise<ActionResult> {
       return { ok: false, error: "That transaction no longer exists." };
     }
     await postToBalance(tx, ctx.ownerId, deleted, -1);
+    if (statementId !== undefined || deleted.source === "statement") {
+      await settleChecks(tx, ctx.ownerId, deleted, null);
+    }
     return { ok: true };
   });
   if (!result.ok) return result;

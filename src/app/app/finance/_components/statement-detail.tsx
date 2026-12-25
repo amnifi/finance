@@ -5,7 +5,6 @@ import Link from "next/link";
 import { Children, useEffect, useId, useMemo, useRef, useState } from "react";
 import { StatusPill } from "@/components/brand/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { InlineAlert } from "@/components/ui/inline-alert";
 import { formatDayWithYear, formatMoney } from "@/lib/finance/model";
 import type {
   StatementDetail,
@@ -14,6 +13,7 @@ import type {
   StatementTransaction,
 } from "@/lib/finance/statement-queries";
 import { cn } from "@/lib/utils";
+import { setTransactionStatus } from "../actions";
 import {
   recheckStatementAction,
   resolveStatementLine,
@@ -32,6 +32,9 @@ import { StatementReadingView } from "./statement-reading";
 import {
   BOOKS_ONLY_ID,
   balanceLabels,
+  booksText,
+  confirmMove,
+  effectText,
   fixFor,
   focusAfter,
   focusLost,
@@ -156,13 +159,6 @@ export function StatementDetailView({
         {checked ? <CheckAgain id={statement.id} /> : null}
       </section>
 
-      {checked && statement.balanceCheckInPeriod ? (
-        <InlineAlert tone="warning">
-          This period has a balance check. Confirming an added line, or
-          correcting an amount, may count that money twice.
-        </InlineAlert>
-      ) : null}
-
       {isReading(statement) ? (
         <p role="status" className="text-sm text-muted-foreground">
           Reading it now. This page updates by itself.
@@ -231,7 +227,12 @@ export function StatementDetailView({
           {groups.added.map((line) => (
             <Line key={line.id} line={line}>
               {line.transaction?.status === "needs_review" ? (
-                <StatusPill tone="amber">Needs review</StatusPill>
+                <ConfirmAdded
+                  line={line}
+                  tx={line.transaction}
+                  statement={statement}
+                  onSettled={() => setActed("retried")}
+                />
               ) : line.transaction?.status === "ignored" ? (
                 <StatusPill tone="slate">Ignored</StatusPill>
               ) : null}
@@ -250,8 +251,7 @@ export function StatementDetailView({
             <BooksOnlyRow
               key={tx.id}
               entry={tx}
-              statementId={statement.id}
-              lines={statement.lines}
+              statement={statement}
               onSettled={() => setActed("retried")}
             />
           ))}
@@ -290,13 +290,15 @@ export function StatementDetailView({
 
 /** What the statement itself says the balances were. */
 function Balances({
-  statement: { opening, closing },
+  statement,
   type,
 }: {
   statement: StatementDetail;
   type: AccountChoice["type"] | undefined;
 }) {
+  const { opening, closing } = statement;
   const amounts = [opening, closing];
+  const books = booksText(statement.balance, statement);
   if (opening === null && closing === null) return null;
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-1">
@@ -311,6 +313,22 @@ function Balances({
           </div>
         );
       })}
+      {books ? (
+        <div>
+          <dt className="text-xs text-muted-foreground">{books.label}</dt>
+          <dd className="text-sm font-semibold tabular-nums">
+            {books.books}{" "}
+            <span
+              className={cn(
+                "text-xs font-medium",
+                books.agrees ? "text-muted-foreground" : "text-destructive",
+              )}
+            >
+              {books.note}
+            </span>
+          </dd>
+        </div>
+      ) : null}
     </dl>
   );
 }
@@ -559,6 +577,48 @@ function Line({
       />
       {children}
     </li>
+  );
+}
+
+/** An added line waiting for review, confirmed here with its effect shown. */
+function ConfirmAdded({
+  line,
+  tx,
+  statement,
+  onSettled,
+}: {
+  line: StatementLineView;
+  tx: StatementTransaction;
+  statement: StatementDetail;
+  onSettled: () => void;
+}) {
+  const { pending, error, run } = useAction();
+  const effect = effectText(statement.balance, statement, confirmMove(tx));
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusPill tone="amber">Needs review</StatusPill>
+        <Button
+          variant="outline"
+          size="sm"
+          loading={pending}
+          aria-label={`Confirm: ${line.description}, ${amountOf(line)}`}
+          onClick={() =>
+            run(
+              () => setTransactionStatus(tx.id, "confirmed"),
+              "Confirmed",
+              (ok) => ok && onSettled(),
+            )
+          }
+        >
+          Confirm
+        </Button>
+      </div>
+      {effect ? (
+        <p className="text-xs text-muted-foreground text-pretty">{effect}</p>
+      ) : null}
+      <Refusal error={error} />
+    </>
   );
 }
 

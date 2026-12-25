@@ -13,6 +13,7 @@ import {
 } from "@/lib/db/schema/finance";
 import { audit, authorize, done } from "@/lib/finance/action-context";
 import { deleteBills } from "@/lib/finance/attachments";
+import { settleChecks } from "@/lib/finance/balance-check";
 import { type BatchRow, sameCharge } from "@/lib/finance/batch";
 import { BASE_CURRENCY } from "@/lib/finance/currencies";
 import { type LedgerAmount, ledgerConverter } from "@/lib/finance/fx";
@@ -394,7 +395,12 @@ export async function saveTransactionSheet(
             .where(and(inArray(t.id, deleting), eq(t.userId, ctx.ownerId)))
             .returning()
         : [];
-    for (const row of removed) await postToBalance(tx, ctx.ownerId, row, -1);
+    for (const row of removed) {
+      await postToBalance(tx, ctx.ownerId, row, -1);
+      if (row.source === "statement") {
+        await settleChecks(tx, ctx.ownerId, row, null);
+      }
+    }
 
     for (const { key, id, row } of updated) {
       const [existing] = await tx

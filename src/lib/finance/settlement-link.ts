@@ -21,6 +21,7 @@ import {
   financeSettlementItems,
   financeTransactions,
 } from "@/lib/db/schema/finance";
+import { settleChecks } from "./balance-check";
 import { isCardPaymentCredit } from "./card-payments";
 import { billMembers } from "./cards";
 import { changeStatus, postToBalance } from "./ledger";
@@ -249,6 +250,7 @@ export async function convertToPlan(
     .where(and(eq(t.id, row.id), eq(t.userId, ownerId)))
     .returning();
   await postToBalance(tx, ownerId, updated, 1);
+  if (row.source === "statement") await settleChecks(tx, ownerId, row, updated);
   return updated;
 }
 
