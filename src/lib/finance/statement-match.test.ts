@@ -1,0 +1,557 @@
+import { describe, expect, it } from "vitest";
+import { addDays } from "./cycle";
+import {
+  type BookRow,
+  type LineMatch,
+  matchStatement,
+} from "./statement-match";
+import type { StatementLine } from "./statement-types";
+
+const PERIOD = { start: "2026-11-01", end: "2026-11-30" };
+
+const line = (extra: Partial<StatementLine> = {}): StatementLine => ({
+  position: 0,
+  day: "2026-11-10",
+  description: "UPI payment",
+  reference: null,
+  direction: "debit",
+  amount: 25000,
+  balanceAfter: null,
+  ...extra,
+});
+
+const row = (extra: Partial<BookRow> = {}): BookRow => ({
+  id: "r1",
+  accountId: "bank",
+  settledAccountId: null,
+  direction: "debit",
+  amount: 25000,
+  currency: "INR",
+  originalCurrency: null,
+  day: "2026-11-10",
+  reference: null,
+  status: "confirmed",
+  balanceCheck: false,
+  mergedInto: null,
+  ...extra,
+});
+
+const run = (
+  lines: StatementLine[],
+  rows: BookRow[],
+  extra: { accountIds?: string[]; trackedSince?: string } = {},
+) =>
+  matchStatement({
+    lines,
+    rows,
+    accountIds: ["bank"],
+    trackedSince: "2026-01-01",
+    period: PERIOD,
+    ...extra,
+  });
+
+const matched = (position: number, id: string): LineMatch => ({
+  position,
+  outcome: "matched",
+  transactionId: id,
+  candidates: [],
+});
+const missing = (position: number): LineMatch => ({
+  position,
+  outcome: "missing",
+  transactionId: null,
+  candidates: [],
+});
+const early = (position: number): LineMatch => ({
+  position,
+  outcome: "before_tracking",
+  transactionId: null,
+  candidates: [],
+});
+const unclear = (position: number, ...candidates: string[]): LineMatch => ({
+  position,
+  outcome: "unclear",
+  transactionId: null,
+  candidates,
+});
+
+describe("reference", () => {
+  it("matches by reference even when days differ by more than 3", () => {
+    const out = run(
+      [line({ reference: "6123 4567 8901" })],
+      [row({ day: "2026-11-02", reference: "612345678901" })],
+    );
+    expect(out.lines).toEqual([matched(0, "r1")]);
+  });
+
+  it("ignores case", () => {
+    const out = run(
+      [line({ reference: "hdfcn123456" })],
+      [row({ day: "2026-11-01", reference: "HDFCN123456" })],
+    );
+    expect(out.lines).toEqual([matched(0, "r1")]);
+  });
+
+  it("needs the same amount and side", () => {
+    const reference = "612345678901";
+    const rows = [
+      row({ id: "amount", day: "2026-11-02", reference, amount: 25001 }),
+      row({ id: "side", day: "2026-11-02", reference, direction: "credit" }),
+    ];
+    expect(run([line({ reference })], rows).lines).toEqual([missing(0)]);
+  });
+
+  it("does not pair differing references on the same day and amount", () => {
+    const out = run(
+      [line({ reference: "612345678901" })],
+      [row({ reference: "999999000111" })],
+    );
+    expect(out.lines).toEqual([missing(0)]);
+    expect(out.booksOnly).toEqual([{ id: "r1", mayBeNext: false }]);
+  });
+
+  it("takes a reference that contains the other as equal", () => {
+    const wrapped = "UPI/612345678901/PAY";
+    expect(
+      run(
+        [line({ reference: wrapped })],
+        [row({ day: "2026-11-02", reference: "612345678901" })],
+      ).lines,
+    ).toEqual([matched(0, "r1")]);
+    expect(
+      run([line({ reference: "612345678901" })], [row({ reference: wrapped })])
+        .lines,
+    ).toEqual([matched(0, "r1")]);
+  });
+
+  it.each([
+    ["short", "12345"],
+    ["one digit repeated", "000000000000"],
+    ["hidden", "[hidden] 1234"],
+    ["masked by the bank", "XXXXXXXX1234"],
+  ])("ignores a %s reference", (_name, reference) => {
+    // Not matched across days by it...
+    expect(
+      run([line({ reference })], [row({ day: "2026-11-02", reference })]).lines,
+    ).toEqual([missing(0)]);
+    // ...and not a reason to tell two payments apart.
+    expect(
+      run([line({ reference })], [row({ reference: "612345678901" })]).lines,
+    ).toEqual([matched(0, "r1")]);
+  });
+
+  it("leaves a reference on several rows to the day passes", () => {
+    const reference = "612345678901";
+    const out = run(
+      [line({ reference })],
+      [
+        row({ id: "a", reference }),
+        row({ id: "b", reference, day: "2026-11-02" }),
+      ],
+    );
+    expect(out.lines).toEqual([matched(0, "a")]);
+    expect(out.booksOnly).toEqual([{ id: "b", mayBeNext: false }]);
+  });
+
+  it("is unclear, not missing, when a repeated reference is out of reach", () => {
+    const reference = "612345678901";
+    const out = run(
+      [line({ reference })],
+      [
+        row({ id: "b", reference, day: "2026-11-02" }),
+        row({ id: "a", reference, day: "2026-11-20" }),
+      ],
+    );
+    expect(out.lines).toEqual([unclear(0, "b", "a")]);
+    expect(out.booksOnly).toEqual([]);
+  });
+});
+
+describe("day passes", () => {
+  it("finds one of two equal same-day lines missing when one is recorded", () => {
+    const lines = [
+      line({ position: 0, reference: "111111222222" }),
+      line({ position: 1, reference: "333333444444" }),
+    ];
+    const told = run(lines, [row({ reference: "333333444444" })]);
+    expect(told.lines).toEqual([missing(0), matched(1, "r1")]);
+    // Without a reference on the row, nothing says which of the two it is.
+    const untold = run(lines, [row()]);
+    expect(untold.lines).toEqual([unclear(0, "r1"), unclear(1, "r1")]);
+    expect(untold.booksOnly).toEqual([]);
+  });
+
+  it("pairs two equal lines with two equal rows", () => {
+    const out = run(
+      [line({ position: 1 }), line({ position: 0 })],
+      [row({ id: "b" }), row({ id: "a" })],
+    );
+    expect(out.lines).toEqual([matched(0, "a"), matched(1, "b")]);
+  });
+
+  it("offers every row when there are more rows than lines", () => {
+    const out = run([line()], [row({ id: "b" }), row({ id: "a" })]);
+    expect(out.lines).toEqual([unclear(0, "a", "b")]);
+    expect(out.booksOnly).toEqual([]);
+  });
+
+  it("prefers the same day over a near one", () => {
+    const out = run(
+      [line()],
+      [row({ id: "near", day: "2026-11-09" }), row({ id: "same" })],
+    );
+    expect(out.lines).toEqual([matched(0, "same")]);
+    expect(out.booksOnly).toEqual([{ id: "near", mayBeNext: false }]);
+  });
+
+  it.each(["2026-11-07", "2026-11-13"])("matches 3 days away (%s)", (day) => {
+    expect(run([line()], [row({ day })]).lines).toEqual([matched(0, "r1")]);
+  });
+
+  it.each(["2026-11-06", "2026-11-14"])("not 4 days away (%s)", (day) => {
+    expect(run([line()], [row({ day })]).lines).toEqual([missing(0)]);
+  });
+
+  it("pairs a chain of near dates in date order", () => {
+    const out = run(
+      [
+        line({ position: 0, day: "2026-11-05" }),
+        line({ position: 1, day: "2026-11-09" }),
+      ],
+      [
+        row({ id: "late", day: "2026-11-11" }),
+        row({ id: "early", day: "2026-11-07" }),
+      ],
+    );
+    expect(out.lines).toEqual([matched(0, "early"), matched(1, "late")]);
+  });
+
+  it("is unclear when date order would pair a chain further than 3 days", () => {
+    // Three and three, all connected, but the lines on the 1st and 2nd can
+    // only both be the row on the 4th: date order gives the 2nd the 9th.
+    const out = run(
+      [
+        line({ position: 0, day: "2026-11-01" }),
+        line({ position: 1, day: "2026-11-02" }),
+        line({ position: 2, day: "2026-11-07" }),
+      ],
+      [
+        row({ id: "a", day: "2026-11-04" }),
+        row({ id: "b", day: "2026-11-09" }),
+        row({ id: "c", day: "2026-11-10" }),
+      ],
+    );
+    expect(out.lines).toEqual([
+      unclear(0, "a", "b", "c"),
+      unclear(1, "a", "b", "c"),
+      unclear(2, "a", "b", "c"),
+    ]);
+  });
+
+  it("treats a chain with unequal counts as one group", () => {
+    const out = run(
+      [
+        line({ position: 0, day: "2026-11-04" }),
+        line({ position: 1, day: "2026-11-10" }),
+      ],
+      [
+        row({ id: "a", day: "2026-11-01" }),
+        row({ id: "b", day: "2026-11-07" }),
+        row({ id: "c", day: "2026-11-13" }),
+      ],
+    );
+    expect(out.lines).toEqual([
+      unclear(0, "a", "b", "c"),
+      unclear(1, "a", "b", "c"),
+    ]);
+  });
+
+  it("is unclear when date order would pair differing references", () => {
+    const out = run(
+      [line({ position: 0, reference: "111111222222" }), line({ position: 1 })],
+      [row({ id: "a", reference: "333333444444" }), row({ id: "b" })],
+    );
+    expect(out.lines).toEqual([unclear(0, "a", "b"), unclear(1, "a", "b")]);
+  });
+
+  it("does not offer an unclear line's rows to a later group", () => {
+    const out = run(
+      [line({ position: 0 }), line({ position: 1, day: "2026-11-12" })],
+      [row({ id: "a" }), row({ id: "b" })],
+    );
+    expect(out.lines).toEqual([unclear(0, "a", "b"), missing(1)]);
+  });
+});
+
+describe("which rows count", () => {
+  it("matches a card credit to a payment made to a pooled card", () => {
+    const out = run(
+      [line({ direction: "credit" })],
+      [row({ accountId: "bank", settledAccountId: "card-b" })],
+      { accountIds: ["card-a", "card-b"] },
+    );
+    expect(out.lines).toEqual([matched(0, "r1")]);
+  });
+
+  it("does not match that payment as a debit on the card", () => {
+    const out = run([line()], [row({ settledAccountId: "card" })], {
+      accountIds: ["card"],
+    });
+    expect(out.lines).toEqual([missing(0)]);
+  });
+
+  it("matches a transfer between pooled cards to both its lines, once each", () => {
+    const transfer = row({ accountId: "card-a", settledAccountId: "card-b" });
+    const out = run(
+      [
+        line({ position: 0, direction: "debit" }),
+        line({ position: 1, direction: "credit" }),
+        line({ position: 2, direction: "credit", day: "2026-11-11" }),
+      ],
+      [transfer],
+      { accountIds: ["card-a", "card-b"] },
+    );
+    expect(out.lines).toEqual([matched(0, "r1"), matched(1, "r1"), missing(2)]);
+    expect(out.booksOnly).toEqual([]);
+  });
+
+  it("leaves another account and a merged row, and takes one awaiting approval", () => {
+    expect(run([line()], [row({ accountId: "other" })]).lines).toEqual([
+      missing(0),
+    ]);
+    expect(run([line()], [row({ mergedInto: "x" })]).lines).toEqual([
+      missing(0),
+    ]);
+    const waiting = run([line()], [row({ status: "awaiting_approval" })]);
+    expect(waiting.lines).toEqual([matched(0, "r1")]);
+  });
+
+  it("never matches a balance-check row, and reports it", () => {
+    const out = run([line()], [row({ balanceCheck: true })]);
+    expect(out.lines).toEqual([missing(0)]);
+    expect(out.booksOnly).toEqual([]);
+    expect(out.balanceCheckInPeriod).toBe(true);
+  });
+
+  it.each([
+    ["ignored", { status: "ignored" }],
+    ["before the period", { day: "2026-10-31" }],
+    ["after the period", { day: "2026-12-01" }],
+    ["on another account", { accountId: "other" }],
+  ])("does not report a balance check that is %s", (_name, extra) => {
+    const out = run([], [row({ balanceCheck: true, ...extra })]);
+    expect(out.balanceCheckInPeriod).toBe(false);
+  });
+
+  it("matches an ignored row rather than calling the line missing", () => {
+    const out = run([line()], [row({ status: "ignored" })]);
+    expect(out.lines).toEqual([matched(0, "r1")]);
+  });
+
+  it("uses an ignored row only when no live row fits", () => {
+    const reference = "612345678901";
+    const out = run(
+      [line({ reference })],
+      [
+        row({ id: "ignored", status: "ignored", reference }),
+        row({ id: "live", day: "2026-11-12" }),
+      ],
+    );
+    expect(out.lines).toEqual([matched(0, "live")]);
+  });
+});
+
+describe("before tracking", () => {
+  it("marks an unmatched line before trackedSince as before_tracking", () => {
+    const out = run([line({ day: "2026-11-09" })], [], {
+      trackedSince: "2026-11-10",
+    });
+    expect(out.lines).toEqual([early(0)]);
+  });
+
+  it("still matches a line before trackedSince to a backfilled row", () => {
+    const out = run([line()], [row()], { trackedSince: "2026-11-20" });
+    expect(out.lines).toEqual([matched(0, "r1")]);
+  });
+
+  it("calls a line on trackedSince itself missing", () => {
+    const out = run([line()], [], { trackedSince: "2026-11-10" });
+    expect(out.lines).toEqual([missing(0)]);
+  });
+});
+
+describe("foreign currency", () => {
+  const usd = (extra: Partial<BookRow> = {}) =>
+    row({ originalCurrency: "USD", amount: 26000, ...extra });
+
+  it("treats a USD row within 5% and 3 days as unclear", () => {
+    const out = run([line()], [usd({ day: "2026-11-13" })]);
+    expect(out.lines).toEqual([unclear(0, "r1")]);
+    expect(out.booksOnly).toEqual([]);
+  });
+
+  it("takes 5% of the line and no more", () => {
+    expect(run([line()], [usd({ amount: 26250 })]).lines).toEqual([
+      unclear(0, "r1"),
+    ]);
+    expect(run([line()], [usd({ amount: 23750 })]).lines).toEqual([
+      unclear(0, "r1"),
+    ]);
+    expect(run([line()], [usd({ amount: 26251 })]).lines).toEqual([missing(0)]);
+  });
+
+  it("leaves one 4 days away or on the other side", () => {
+    expect(run([line()], [usd({ day: "2026-11-14" })]).lines).toEqual([
+      missing(0),
+    ]);
+    expect(run([line()], [usd({ direction: "credit" })]).lines).toEqual([
+      missing(0),
+    ]);
+  });
+
+  it("does not compare an amount that is not in rupees", () => {
+    const out = run([line()], [row({ currency: "USD", amount: 300 })]);
+    expect(out.lines).toEqual([unclear(0, "r1")]);
+    // Even when the figures happen to be equal.
+    expect(run([line()], [row({ currency: "USD" })]).lines).toEqual([
+      unclear(0, "r1"),
+    ]);
+  });
+
+  it("offers two foreign rows to every line that could be either", () => {
+    const out = run(
+      [line({ position: 0 }), line({ position: 1 })],
+      [usd({ id: "b" }), usd({ id: "a", day: "2026-11-09" })],
+    );
+    expect(out.lines).toEqual([unclear(0, "a", "b"), unclear(1, "a", "b")]);
+  });
+
+  it("is unclear even when the references differ", () => {
+    const out = run(
+      [line({ reference: "111111222222" })],
+      [usd({ reference: "333333444444" })],
+    );
+    expect(out.lines).toEqual([unclear(0, "r1")]);
+  });
+
+  it("matches a converted charge to the paisa like any other", () => {
+    const out = run([line()], [usd({ amount: 25000 })]);
+    expect(out.lines).toEqual([matched(0, "r1")]);
+  });
+});
+
+describe("books only", () => {
+  it("flags books-only rows in the last 3 days as mayBeNext", () => {
+    const out = run(
+      [],
+      [
+        row({ id: "d", day: "2026-11-30" }),
+        row({ id: "c", day: "2026-11-28" }),
+        row({ id: "b", day: "2026-11-27" }),
+        row({ id: "a", day: "2026-11-01" }),
+      ],
+    );
+    expect(out.booksOnly).toEqual([
+      { id: "a", mayBeNext: false },
+      { id: "b", mayBeNext: false },
+      { id: "c", mayBeNext: true },
+      { id: "d", mayBeNext: true },
+    ]);
+  });
+
+  it("lists only confirmed rows inside the period", () => {
+    const out = run(
+      [],
+      [
+        row({ id: "a", day: "2026-10-31" }),
+        row({ id: "b", day: "2026-12-01" }),
+        row({ id: "c", status: "needs_review" }),
+        row({ id: "d", status: "ignored" }),
+        row({ id: "e", status: "awaiting_approval" }),
+      ],
+    );
+    expect(out.booksOnly).toEqual([]);
+  });
+});
+
+describe("whole statements", () => {
+  it("handles no lines and no rows", () => {
+    expect(run([], [])).toEqual({
+      lines: [],
+      booksOnly: [],
+      balanceCheckInPeriod: false,
+    });
+    expect(run([line()], []).lines).toEqual([missing(0)]);
+  });
+
+  // Eight kinds of case, five times over, each with its own amount.
+  const lines: StatementLine[] = [];
+  const rows: BookRow[] = [];
+  for (let i = 0; i < 40; i++) {
+    const amount = 100_000 + 10_000 * i;
+    const day = addDays("2026-11-03", i % 20);
+    const id = `r${String(i).padStart(2, "0")}`;
+    const kind = i % 8;
+    lines.push(line({ position: i, amount, day }));
+    const same = { id, amount, day };
+    if (kind === 0) rows.push(row(same));
+    if (kind === 1) rows.push(row(same), row({ ...same, id: `${id}x` }));
+    if (kind === 2) rows.push(row({ ...same, status: "ignored" }));
+    if (kind === 3) rows.push(row({ ...same, originalCurrency: "USD" }));
+    if (kind === 4) rows.push(row({ ...same, day: addDays(day, 2) }));
+    if (kind === 5) {
+      lines.push(line({ position: 100 + i, amount, day }));
+      rows.push(row(same), row({ ...same, id: `${id}x` }));
+    }
+    if (kind === 6) {
+      rows.push(row({ ...same, accountId: "bank", settledAccountId: "two" }));
+      lines.push(line({ position: 100 + i, amount, day, direction: "credit" }));
+    }
+  }
+  const mixed = (l: StatementLine[], r: BookRow[]) =>
+    run(l, r, { accountIds: ["bank", "two"], trackedSince: "2026-11-10" });
+
+  /** Fisher-Yates with a fixed seed. */
+  function shuffle<T>(items: T[], seed: number): T[] {
+    const out = [...items];
+    let state = seed;
+    for (let i = out.length - 1; i > 0; i--) {
+      state = (state * 48271) % 2147483647;
+      const j = state % (i + 1);
+      [out[i], out[j]] = [out[j] as T, out[i] as T];
+    }
+    return out;
+  }
+
+  it("gives the same result whatever the input order", () => {
+    const expected = mixed(lines, rows);
+    expect(lines.length).toBeGreaterThanOrEqual(30);
+    expect(new Set(expected.lines.map((l) => l.outcome)).size).toBe(4);
+    for (const seed of [1, 7, 2026]) {
+      expect(mixed(shuffle(lines, seed), shuffle(rows, seed))).toEqual(
+        expected,
+      );
+    }
+  });
+
+  it("uses no leg of a transaction twice", () => {
+    const sides = new Map(lines.map((l) => [l.position, l.direction]));
+    const used = mixed(lines, rows)
+      .lines.filter((l) => l.transactionId)
+      .map((l) => `${l.transactionId} ${sides.get(l.position)}`);
+    expect(used.length).toBeGreaterThan(20);
+    expect(new Set(used).size).toBe(used.length);
+  });
+
+  it("finishes 500 equal lines against 500 equal rows in under 2 seconds", () => {
+    const many = Array.from({ length: 500 }, (_, i) => i);
+    const started = performance.now();
+    const out = run(
+      many.map((i) => line({ position: i })),
+      many.map((i) => row({ id: `r${i}` })),
+    );
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(out.lines.every((l) => l.outcome === "matched")).toBe(true);
+    expect(new Set(out.lines.map((l) => l.transactionId)).size).toBe(500);
+  });
+});
