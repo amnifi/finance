@@ -79,6 +79,12 @@ const BALANCE_LABEL = new RegExp(
 /** A cell that is one figure and nothing more. */
 const FIGURE_CELL =
   /^(?:(?:rs\.?|inr|₹) ?)?[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d{1,7})(?:\.\d{2})?(?: ?(?:\((?:cr|dr)\)|(?:cr|dr)\.?))?$/i;
+/** A currency or a Cr/Dr mark printed apart from its figure. */
+const CURRENCY = /^(?:rs\.?|inr|₹)$/i;
+const MARK = /^(?:\((?:cr|dr)\)|(?:cr|dr)\.?)$/i;
+/** A word that may be part of a box's label, unlike a title's. */
+const LABEL_WORD =
+  /\b(?:opening|closing|previous|total|min(?:imum)?|amount|balance|dues?|outstanding|last|payments?|purchases?|credits?|debits?|charges|limit|card|date|net|current)\b/i;
 /** The signs a box may print between its figures. */
 const OPERATOR = /^[+=−-]$/;
 /** A line that names someone or somewhere, so it is never narration. */
@@ -269,27 +275,103 @@ function factIn(text: string): { text: string; figure: boolean } | null {
 const cellsOf = (text: string) =>
   [...text.matchAll(PIECE)].filter((m) => !OPERATOR.test(m[0]));
 
+type BoxCell = { at: number; text: string; from: number };
+type Column = { at: number; end: number; above: string; below: string };
+
+/** The label cells of one line, or of two, gathered into columns. */
+function labelColumns(above: string, labels: string): Column[] | null {
+  const columns: Column[] = cellsOf(labels).map((m) => ({
+    at: m.index,
+    end: m.index + m[0].length,
+    above: "",
+    below: m[0],
+  }));
+  for (const { 0: text, index } of cellsOf(above)) {
+    const end = index + text.length;
+    const [under, more] = columns.filter((c) => index < c.end && end > c.at);
+    if (more) return null;
+    if (under) {
+      under.at = Math.min(under.at, index);
+      under.above = text;
+    } else if (LABEL_WORD.test(text)) {
+      columns.push({ at: index, end, above: text, below: "" });
+    }
+  }
+  return columns.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * The balance a column's labels name, or null. A word above that could belong
+ * to the label is part of it: half a label never counts.
+ */
+function balanceName({ above, below }: Column): string | null {
+  const joined = `${above} ${below}`.trim();
+  if (BALANCE_LABEL.test(joined)) return joined;
+  return !LABEL_WORD.test(above) && BALANCE_LABEL.test(below) ? below : null;
+}
+
+/** The figure line's cells, each figure with the currency and mark beside it. */
+function figureCells(line: string): BoxCell[] {
+  const found: BoxCell[] = [];
+  let unit: number | undefined;
+  for (const { 0: text, index } of cellsOf(line)) {
+    const last = found.at(-1);
+    if (CURRENCY.test(text)) unit ??= index;
+    else if (MARK.test(text) && last) last.text += ` ${text}`;
+    else {
+      found.push({ at: unit ?? index, text, from: index });
+      unit = undefined;
+    }
+  }
+  return found;
+}
+
 /**
  * A summary box's balance labels, each with the figure printed under it. Null
- * unless the two lines pair off one to one, every figure starting in its own
- * label's column: a wrong pairing would give a balance the statement does not.
+ * unless every cell stands in one label's column and each balance has exactly
+ * one figure: a wrong pairing would give a balance the statement does not.
  */
-function boxedFacts(labels: string, figures: string): string | null {
-  const names = cellsOf(labels);
-  const values = cellsOf(figures);
-  if (names.length !== values.length || /\d/.test(labels)) return null;
-  const paired = values.every((value, i) => {
-    const from = names[i].index - COLUMN_SLACK;
-    const to = (names[i + 1]?.index ?? Infinity) - COLUMN_SLACK;
-    return (
-      FIGURE_CELL.test(value[0]) && value.index >= from && value.index < to
+function boxedFacts(
+  above: string,
+  labels: string,
+  figures: string,
+): string | null {
+  if (/\d/.test(labels)) return null;
+  // A figure line or the table's own heading is no first line of labels.
+  const other = /\d/.test(above) || isTableHeading(above);
+  const columns = labelColumns(other ? "" : above, labels);
+  const values = figureCells(figures);
+  if (!columns) return null;
+  const facts: string[] = [];
+  let placed = 0;
+  for (const [i, column] of columns.entries()) {
+    const from = column.at - COLUMN_SLACK;
+    const to = (columns[i + 1]?.at ?? Infinity) - COLUMN_SLACK;
+    const under = values.filter(
+      (v) => v.at >= from && v.at < to && v.from < to,
     );
-  });
-  if (!paired) return null;
-  const facts = names.flatMap((name, i) =>
-    BALANCE_LABEL.test(name[0]) ? [`${name[0]} ${values[i][0]}`] : [],
+    if (under.length === 0) return null;
+    placed += under.length;
+    const name = balanceName(column);
+    if (name === null) continue;
+    if (under.length > 1 || !FIGURE_CELL.test(under[0].text)) return null;
+    facts.push(`${name} ${under[0].text}`);
+  }
+  return placed === values.length ? facts.join("   ") || null : null;
+}
+
+/** Whether a line prints a total due whose first word, `Minimum`, is above. */
+function underMinimum(above: string, line: string): boolean {
+  const due = /\b(?:total )?(?:amount )?dues?\b/i.exec(line);
+  return (
+    !!due &&
+    [...above.matchAll(PIECE)].some(
+      (m) =>
+        /\bmin(?:imum|\.)?$/i.test(m[0]) &&
+        m.index < due.index + due[0].length &&
+        m.index + m[0].length > due.index,
+    )
   );
-  return facts.join("   ") || null;
 }
 
 function pagesOf(lines: PdfLine[]): string[][] {
@@ -588,7 +670,10 @@ function tableOf(
       return;
     }
     // The figure line under the labels names nothing, so it is not sent again.
-    const boxed = rows.has(i + 1) ? null : boxedFacts(text, lines[i + 1] ?? "");
+    const over = lines[i - 1] ?? "";
+    const boxed = rows.has(i + 1)
+      ? null
+      : boxedFacts(over, text, lines[i + 1] ?? "");
     if (boxed) {
       kept.push(boxed);
       above = undefined;
@@ -613,7 +698,7 @@ function tableOf(
       above = undefined;
       return;
     }
-    if (fact) kept.push(fact.text);
+    if (fact && !underMinimum(over, text)) kept.push(fact.text);
     above = undefined;
   });
   return kept;

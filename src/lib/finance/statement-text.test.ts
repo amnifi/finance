@@ -508,7 +508,7 @@ describe("review round 2", () => {
       row(at([12, "MEENA KUMARI"]), 2),
     ];
     expect(statementTable(text, owner)).toEqual([
-      at([18, "Total Due"], [32, "Minimum Due"]),
+      "Total Due 2,000.00   Minimum Due 100.00",
       heading,
       first,
     ]);
@@ -977,7 +977,7 @@ describe("a card statement with a summary box and a payment slip", () => {
 
     const sent = statementTable(text, person);
     expect(sent).toEqual([
-      at([40, "Total Due"], [70, "Minimum Due"]),
+      "Total Due 2,000.00   Minimum Due 100.00",
       at([40, "Payment Due Date 05/01/2027"]),
       heading,
       at([12, "Previous Balance"], [80, "1,000.00"]),
@@ -1093,16 +1093,16 @@ describe("a summary box with its figures under its labels", () => {
       at([0, "1.00"], [10, "2.00"], [36, "3.00"], [52, "4.00"]),
     ],
     [
-      "one cell is a date",
-      at([0, "2,000.00"], [22, "05/01/27"], [36, "1.00"], [52, "2.00"]),
+      "a date stands under a balance",
+      at([0, "1.00"], [22, "2.00"], [36, "3.00"], [52, "05/01/27"]),
     ],
     [
-      "one cell is a name",
-      at([0, "2,000.00"], [22, "MEENA"], [36, "1.00"], [52, "2.00"]),
+      "a name stands under a balance",
+      at([0, "MEENA"], [22, "1.00"], [36, "2.00"], [52, "3.00"]),
     ],
     [
-      "one cell is a card number",
-      at([0, "2,000.00"], [22, "XXXX4321"], [36, "1.00"], [52, "2.00"]),
+      "a card number stands under a balance",
+      at([0, "XXXX4321"], [22, "1.00"], [36, "2.00"], [52, "3.00"]),
     ],
   ])("pairs nothing when %s", (_, below) => {
     const sent = under([row(labels), row(below), row(ROW)]).join("\n");
@@ -1154,5 +1154,82 @@ describe("whole-rupee figures beside a number", () => {
   it("refuses when a figure can't be told from a number", () => {
     const line = at([0, "02/12/26"], [12, "NEFT 1234   5000   7000"]);
     expect(send(line)).toEqual([]);
+  });
+});
+
+describe("a summary box as cards print it", () => {
+  const send = (...lines: string[]) =>
+    under([...lines, ROW].map((t) => row(t))).slice(0, -1);
+  const labels = at([0, "Previous Balance"], [30, "Total Amount Due"]);
+  const figures = at([0, "2,000.00"], [30, "1,500.00"]);
+  const paired = "Previous Balance 2,000.00   Total Amount Due 1,500.00";
+
+  it.each([
+    ["Payment Due Date", "05/01/2027"],
+    ["Card Number", "XXXXXXXXXXXX4321"],
+    ["Card Number", "XXXX XXXX XXXX    4321"],
+  ])("sends only the balances beside %s %s", (label, value) => {
+    expect(
+      send(`${labels.padEnd(60)}${label}`, `${figures.padEnd(60)}${value}`),
+    ).toEqual([paired]);
+    // Above the table, where a line starting with a date is not yet a row.
+    const box = [
+      at([0, label], [24, "Previous Balance"]),
+      at([0, value], [24, "2,000.00"]),
+    ];
+    const sent = statementTable(
+      [...box, HEAD, ROW].map((t) => row(t)),
+      owner,
+    );
+    expect(sent).toEqual(["Previous Balance 2,000.00", HEAD, ROW]);
+  });
+
+  it.each(["Rs.", "INR", "₹"])("reads a figure after %s", (unit) => {
+    const below = at(
+      [0, unit],
+      [6, "2,000.00"],
+      [30, unit],
+      [36, "1,500.00"],
+      [46, "Cr"],
+    );
+    expect(send(labels, below)).toEqual([`${paired} Cr`]);
+  });
+
+  it.each([
+    [
+      [at([0, "Previous"], [30, "Total Amount"])],
+      at([0, "Balance"], [30, "Due"]),
+      paired,
+    ],
+    [
+      [at([0, "Previous Balance"], [30, "Total Amount"])],
+      at([30, "Due"]),
+      paired,
+    ],
+    [
+      [at([0, "Previous Balance"], [30, "Minimum"])],
+      at([30, "Amount Due"]),
+      "Previous Balance 2,000.00   Minimum Amount Due 1,500.00",
+    ],
+    [[at([0, "Account Summary"])], labels, paired],
+  ])("joins labels %#", (above, below, sent) => {
+    expect(send(...above, below, figures).at(-1)).toBe(sent);
+  });
+
+  it("never sends the second half of a label as a whole one", () => {
+    const sent = send(
+      at([44, "Minimum"]),
+      at([0, "Previous Balance"], [30, "Amount Due"]),
+      figures,
+    );
+    expect(sent.join("\n")).not.toContain("1,500.00");
+  });
+
+  it("drops a total due printed under the word Minimum", () => {
+    const sent = send(
+      at([0, "Minimum"]),
+      at([0, "Amount Due"], [30, "200.00"]),
+    );
+    expect(sent.join("\n")).not.toContain("200.00");
   });
 });

@@ -795,6 +795,67 @@ describe("card layouts", () => {
   });
 });
 
+describe("card summary boxes as cards print them", () => {
+  const cell = (x: number, value: string): Cell => [x, value];
+  const across = (...rows: string[][]): Printed[] => [
+    text("Account Summary"),
+    ...rows.map((values) => values.map((v, i) => cell(30 + i * 170, v))),
+  ];
+  const due = rupees(DUE);
+  const total = rupees(TOTAL_DUE);
+  const boxes: [string, (closing: string) => Printed[]][] = [
+    [
+      "a due date and a card number",
+      (closing) =>
+        across(
+          [
+            "Card Number",
+            "Payment Due Date",
+            "Previous Balance",
+            "Total Amount Due",
+          ],
+          [CARD, "05/01/2027", due, closing],
+        ),
+    ],
+    [
+      "a due date first",
+      (closing) =>
+        across(
+          ["Payment Due Date", "Previous Balance", "Total Amount Due"],
+          ["05/01/2027", due, closing],
+        ),
+    ],
+    [
+      "the currency before each figure",
+      (closing) =>
+        across(
+          ["Previous Balance", "Total Amount Due"],
+          [`Rs. ${due}`, `Rs. ${closing}`],
+        ),
+    ],
+    [
+      "labels over two lines",
+      (closing) =>
+        across(
+          ["Previous", "Total Amount", "Minimum"],
+          ["Balance", "Due", "Amount Due"],
+          [due, closing, "200.00"],
+        ),
+    ],
+  ];
+
+  describe.each(boxes)("with %s", (_, box) => {
+    layout("as printed", () => markedCard(box(total)), "card", cardTruth);
+
+    it("refuses a wrong total", async () => {
+      const wrong = markedCard(box(rupees(TOTAL_DUE + 100)));
+      const run = await pipeline(wrong, "card", CARD_TXNS);
+      expectPrivate(run);
+      expect(run.result).toMatchObject({ ok: false, kind: "not_balanced" });
+    });
+  });
+});
+
 /**
  * pdf.js hands over digit groups set in Courier one by one, and `readPdf`
  * leaves wide gaps between them.
