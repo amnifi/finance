@@ -1,3 +1,4 @@
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
   checkOlderStatements,
@@ -9,21 +10,29 @@ import {
   saveSecret,
   saveStatementSource,
 } from "@/app/app/finance/mail/statement-actions";
+import { db } from "@/lib/db";
+import {
+  financeAccounts,
+  financeStatementLines,
+  financeStatements,
+} from "@/lib/db/schema/finance";
 import {
   id,
   month,
+  RESULT_MAX,
   result,
   ToolError,
   tool,
   toRupees,
 } from "./assistant-tool-kit";
 import type { FinanceTool } from "./assistant-tools";
-import { toWallClock } from "./model";
+import { amountInputValue, financeDayKey, toWallClock } from "./model";
 import { listSecrets } from "./secrets";
 import {
   getStatement,
   listStatementSources,
   listStatements,
+  type StatementDetail,
   type StatementLineView,
   type StatementTransaction,
 } from "./statement-queries";
@@ -40,11 +49,21 @@ import {
 const PASSWORD_RULE =
   "A password is entered only in Mail › Secrets in the app. Never ask the owner for one in chat; if they type one here, don't repeat it or pass it to any tool, and tell them to enter it in Mail › Secrets.";
 
+/** Characters of a description sent: long enough to tell rows apart. */
+const TEXT_MAX = 200;
+/** Candidates sent for one line, so that one line always fits a result. */
+const CANDIDATES_MAX = 10;
+/** What a page of rows may fill of a result; the header takes the rest. */
+const PAGE_CHARS = RESULT_MAX - 3000;
+
+const short = (text: string) => text.slice(0, TEXT_MAX);
+
 /** A transaction as a statement shows it, amounts in its own currency's units. */
 const transactionView = (t: StatementTransaction) => ({
   id: t.id,
   day: t.day,
-  description: t.description,
+  description: short(t.description),
+  direction: t.direction,
   amount: toRupees(t.amount),
   currency: t.currency,
   accountName: t.accountName,
@@ -53,15 +72,121 @@ const transactionView = (t: StatementTransaction) => ({
 
 const lineView = (line: StatementLineView) => ({
   lineId: line.id,
+  outcome: line.outcome,
   day: line.day,
-  description: line.description,
-  reference: line.reference,
+  description: short(line.description),
+  reference: line.reference && short(line.reference),
   direction: line.direction,
   amount: toRupees(line.amount),
   balanceAfter: toRupees(line.balanceAfter),
   transaction: line.transaction ? transactionView(line.transaction) : null,
-  candidates: line.candidates.map(transactionView),
+  candidates: line.candidates.slice(0, CANDIDATES_MAX).map(transactionView),
+  ...(line.candidates.length > CANDIDATES_MAX
+    ? { candidatesTotal: line.candidates.length }
+    : {}),
 });
+
+const OUTCOMES = [
+  "unclear",
+  "added",
+  "matched",
+  "before_tracking",
+  "dismissed",
+  "books_only",
+] as const;
+
+/**
+ * The rows one selection holds, in the order they are paged. With none: what
+ * needs the owner.
+ */
+function selectRows(
+  { lines, booksOnly }: StatementDetail,
+  outcome: (typeof OUTCOMES)[number] | undefined,
+) {
+  const of = (wanted: string) => lines.filter((l) => l.outcome === wanted);
+  const picked = outcome
+    ? of(outcome)
+    : [
+        ...of("unclear"),
+        ...of("added").filter((l) => l.transaction?.status === "needs_review"),
+      ];
+  const books = !outcome || outcome === "books_only" ? booksOnly : [];
+  return [
+    ...picked.map((line) => ({ line: lineView(line) })),
+    ...books.map((row) => ({
+      book: { ...transactionView(row), mayBeNext: row.mayBeNext },
+    })),
+  ];
+}
+
+/** As many rows from the start as fit one result, and always at least one. */
+function fitting<T>(rows: T[]): T[] {
+  let size = 0;
+  const end = rows.findIndex((row, i) => {
+    size += JSON.stringify(row).length;
+    return i > 0 && size > PAGE_CHARS;
+  });
+  return end < 0 ? rows : rows.slice(0, end);
+}
+
+/**
+ * The names an approval card puts for this module's ids: passwords, senders,
+ * and the statement or line the call is about. Only the owner's own.
+ */
+export async function statementCardNames(
+  ownerId: string,
+  input: Record<string, unknown>,
+): Promise<[string, string][]> {
+  const [secrets, sources] = await Promise.all([
+    listSecrets(ownerId),
+    listStatementSources(ownerId),
+  ]);
+  const names: [string, string][] = [
+    ...secrets.map((s): [string, string] => [s.id, s.name]),
+    ...sources.map((s): [string, string] => [s.id, s.sender]),
+  ];
+  if (typeof input.lineId === "string") {
+    const l = financeStatementLines;
+    const [line] = await db
+      .select()
+      .from(l)
+      .where(and(eq(l.userId, ownerId), eq(l.id, input.lineId)));
+    if (line) {
+      const side = line.direction === "debit" ? "out" : "in";
+      names.push([
+        line.id,
+        `${line.day} · ${line.description} · ₹${amountInputValue(line.amount)} ${side}`,
+      ]);
+    }
+  }
+  if (typeof input.id === "string") {
+    const s = financeStatements;
+    const [statement] = await db
+      .select({
+        id: s.id,
+        fileName: s.fileName,
+        receivedAt: s.receivedAt,
+        periodStart: s.periodStart,
+        periodEnd: s.periodEnd,
+        accountName: financeAccounts.name,
+        last4: financeAccounts.last4,
+      })
+      .from(s)
+      .leftJoin(financeAccounts, eq(financeAccounts.id, s.accountId))
+      .where(and(eq(s.userId, ownerId), eq(s.id, input.id)));
+    if (statement) {
+      const { accountName, last4, periodStart, periodEnd } = statement;
+      const account =
+        accountName && (last4 ? `${accountName} ··${last4}` : accountName);
+      const when =
+        periodStart && periodEnd
+          ? `${periodStart} to ${periodEnd}`
+          : `received ${financeDayKey(statement.receivedAt)}`;
+      names.push([statement.id, `${account ?? statement.fileName} · ${when}`]);
+    }
+  }
+  return names;
+}
 
 const listSecretsTool = tool({
   name: "list_secrets",
@@ -105,9 +230,24 @@ const listStatementsTool = tool({
     });
     return {
       total: page.total,
-      statements: page.statements.map((statement) => ({
-        ...statement,
-        closing: toRupees(statement.closing),
+      // Picked one by one: a money field added later must not go out in paise.
+      statements: page.statements.map((s) => ({
+        id: s.id,
+        sourceId: s.sourceId,
+        sender: s.sender,
+        status: s.status,
+        error: s.error,
+        fileName: s.fileName,
+        receivedDay: s.receivedDay,
+        accountId: s.accountId,
+        accountName: s.accountName,
+        accountLast4: s.accountLast4,
+        periodStart: s.periodStart,
+        periodEnd: s.periodEnd,
+        closing: toRupees(s.closing),
+        mailboxRemoved: s.mailboxRemoved,
+        counts: s.counts,
+        booksOnly: s.booksOnly,
       })),
     };
   },
@@ -117,34 +257,26 @@ const getStatementTool = tool({
   name: "get_statement",
   title: "Read a statement",
   description:
-    "One statement's comparison with the books. Returns counts first, then unclear (each line with its candidates: transactions that might be it; a candidate's id is the transactionId for resolve_statement_line), added (lines recorded as new transactions, status needs_review, which move no balance until confirmed), and booksOnly (rows in the books the statement lacks; mayBeNext means it may fall on the next statement). Also its header: status, period, opening and closing in rupees, and balanceCheckInPeriod. matched lines (already in the books) are left out unless includeMatched is true, since a long statement is mostly those. Amounts are rupees in the transaction's currency; days are YYYY-MM-DD. Settle an unclear line with resolve_statement_line, and call recheck_statement after the books change. Get ids from list_statements.",
+    "One statement's comparison with the books (id from list_statements): its header, then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines, then added lines still waiting for review, then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one). Set outcome to read all of one kind: unclear, added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed or books_only. total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it. Amounts are rupees (in the row's currency), days YYYY-MM-DD. balanceCheckInPeriod true is a warning: a balance check falls inside the period, so check the account's balance after adding lines. mailboxRemoved true: the Gmail account it came from was removed. Lines appear only once status is checked. Settle lines with resolve_statement_line; call recheck_statement after the books change.",
   input: z.object({
     id,
-    includeMatched: z.boolean().optional(),
+    outcome: z.enum(OUTCOMES).optional(),
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
   }),
   write: false,
   run: async (input, { ownerId }) => {
     const statement = await getStatement(ownerId, input.id);
     if (!statement) throw new ToolError("No statement has that id.");
-    const lines = statement.lines;
-    const ofOutcome = (outcome: StatementLineView["outcome"]) =>
-      lines.filter((line) => line.outcome === outcome).map(lineView);
+    const rows = selectRows(statement, input.outcome);
+    const offset = input.offset ?? 0;
+    const shown = fitting(rows.slice(offset, offset + (input.limit ?? 50)));
+    const end = offset + shown.length;
+    const more = end < rows.length;
     return {
-      counts: statement.counts,
-      unclear: ofOutcome("unclear"),
-      added: ofOutcome("added"),
-      booksOnly: statement.booksOnly.map((row) => ({
-        ...transactionView(row),
-        mayBeNext: row.mayBeNext,
-      })),
-      ...(input.includeMatched ? { matched: ofOutcome("matched") } : {}),
       id: statement.id,
-      sourceId: statement.sourceId,
-      sender: statement.sender,
       status: statement.status,
       error: statement.error,
-      fileName: statement.fileName,
-      receivedDay: statement.receivedDay,
       accountId: statement.accountId,
       accountName: statement.accountName,
       accountLast4: statement.accountLast4,
@@ -152,7 +284,24 @@ const getStatementTool = tool({
       periodEnd: statement.periodEnd,
       opening: toRupees(statement.opening),
       closing: toRupees(statement.closing),
+      mailboxRemoved: statement.mailboxRemoved,
       balanceCheckInPeriod: statement.balanceCheckInPeriod,
+      sourceId: statement.sourceId,
+      sender: statement.sender,
+      fileName: statement.fileName,
+      receivedDay: statement.receivedDay,
+      counts: {
+        ...statement.counts,
+        booksOnly:
+          statement.status === "checked" ? statement.booksOnly.length : null,
+      },
+      selection: input.outcome ?? "needs_owner",
+      total: rows.length,
+      offset,
+      more,
+      ...(more ? { nextOffset: end } : {}),
+      lines: shown.flatMap((row) => ("line" in row ? [row.line] : [])),
+      booksOnly: shown.flatMap((row) => ("book" in row ? [row.book] : [])),
     };
   },
 });
@@ -255,9 +404,9 @@ const retryStatementTool = tool({
   name: "retry_statement",
   title: "Read statement again",
   description:
-    "Read a statement again. Use it when status is needs_password, after the password is saved or fixed in Mail › Secrets (pass secretId to use a different saved password; it then becomes the sender's password for later statements too), or needs_account (pass accountId: a savings, current or credit card account in rupees, which is refused when the sender already has another). Checked statements can't be read again. The read runs in the background: check list_statements later. " +
+    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the sender's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees, refused when the sender already has another), unreadable, not_balanced or failed. A checked statement can't be read again, and nor can one whose sender was removed. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
     PASSWORD_RULE +
-    " Get ids from list_statements, list_accounts and list_secrets.",
+    " Get accountId from list_accounts and secretId from list_secrets.",
   input: z.object({
     id,
     accountId: id.nullable().optional(),
@@ -290,7 +439,7 @@ const resolveStatementLineTool = tool({
   name: "resolve_statement_line",
   title: "Resolve statement line",
   description:
-    "Decide one unclear line of a checked statement. Pass exactly one of: transactionId, the owner's transaction that is this line (get candidates from get_statement; find others with search_transactions); or action add, which records the line as a new transaction with status needs_review, moving no balance until the owner confirms it; or action dismiss, which leaves the line out of the comparison. Get lineId from get_statement.",
+    "Decide one line of a checked statement (lineId from get_statement). Takes an unclear, before_tracking or dismissed line, and an added or matched line whose transaction was deleted (transaction null); any other is already in the books and is refused. Pass exactly one of: transactionId, the owner's transaction that is this line (for an unclear line only one of its candidates; for the others a transaction on the statement's account with the same direction and amount, at most 3 days apart, see search_transactions); action add, which records the line as a new transaction with status needs_review, moving no balance until the owner confirms it, and also undoes a dismissal; or action dismiss, which leaves the line out of the comparison.",
   input: z.object({
     lineId: id,
     transactionId: id.optional(),

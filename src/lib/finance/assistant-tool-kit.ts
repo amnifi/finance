@@ -8,6 +8,9 @@ import type { FinanceTool, ToolContext } from "./assistant-tools";
  * importing the list back, which would be a cycle.
  */
 
+/** Results are cut to this many characters before the model reads them. */
+export const RESULT_MAX = 16_000;
+
 export const id = z.string().min(1).max(64);
 export const month = z
   .string()

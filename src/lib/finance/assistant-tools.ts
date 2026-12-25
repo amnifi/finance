@@ -130,22 +130,21 @@ import {
 } from "@/lib/finance/queries";
 import { learnRules } from "@/lib/finance/rules";
 import { loadScopeContext } from "@/lib/finance/scope-store";
-import { listSecrets } from "@/lib/finance/secrets";
 import { loadSendCandidates, suggestFor } from "@/lib/finance/settlement-link";
 import { linkState } from "@/lib/finance/settlement-match";
 import { lineState } from "@/lib/finance/settlement-sheet";
 import { loadAccountGrants } from "@/lib/finance/sharing";
-import { listStatementSources } from "@/lib/finance/statement-queries";
 import type { PendingDetail } from "./assistant-pending";
 import {
   id,
   month,
+  RESULT_MAX,
   result,
   ToolError,
   tool,
   toRupees,
 } from "./assistant-tool-kit";
-import { STATEMENT_TOOLS } from "./statement-tools";
+import { STATEMENT_TOOLS, statementCardNames } from "./statement-tools";
 
 export { id, month, result, ToolError, tool } from "./assistant-tool-kit";
 
@@ -2294,9 +2293,6 @@ export function toolSpecs(): AgentToolSpec[] {
   return FINANCE_TOOLS.map(specOf);
 }
 
-/** Results are cut to this many characters before the model reads them. */
-const RESULT_MAX = 16_000;
-
 /** Runs one call; failures come back as text the model can act on. */
 export async function runTool(
   name: string,
@@ -2386,12 +2382,9 @@ export async function describeCall(
     }
   }
   if (name.includes("secret") || name.includes("statement")) {
-    // Statement ids: the approval card names the password and the sender.
-    for (const secret of await listSecrets(ownerId)) {
-      names.set(secret.id, secret.name);
-    }
-    for (const source of await listStatementSources(ownerId)) {
-      names.set(source.id, source.sender);
+    // The approval card names passwords, senders, statements and lines.
+    for (const [key, value] of await statementCardNames(ownerId, input)) {
+      names.set(key, value);
     }
   }
   if (name === "set_account_sharing") {
@@ -2404,6 +2397,7 @@ export async function describeCall(
     ...(found?.name.includes("transaction") && typeof input.id === "string"
       ? [input.id]
       : []),
+    ...(name === "resolve_statement_line" ? [input.transactionId] : []),
   ].filter((v): v is string => typeof v === "string");
   if (transactionIds.length > 0) {
     const rows = await db
