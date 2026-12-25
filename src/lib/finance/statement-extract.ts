@@ -51,8 +51,10 @@ const NOT_FOUND = "The opening or closing balance was not found.";
 const WRONG_BALANCE =
   "A balance that was read is not the one printed on the statement.";
 const NOT_EXACT = "An amount on the statement could not be read exactly.";
-const NOT_RUNNING =
-  "The running balance does not follow from one line to the next.";
+// Said of the lines as read: the AI may have misread a sound statement.
+const UNPROVEN =
+  "Nothing was changed. Try again, or check the statement by hand.";
+const NOT_RUNNING = `The lines as read don't add up: a running balance doesn't follow from the one before. ${UNPROVEN}`;
 
 /**
  * Why a statement was refused. `not_balanced`: every row was read, but the
@@ -469,7 +471,7 @@ function ends(
   );
   if (strays.length > 0) {
     refuse(
-      "A printed balance does not match the running balances.",
+      `The lines as read don't add up: a printed balance doesn't match the running balances. ${UNPROVEN}`,
       "not_balanced",
     );
   }
@@ -545,7 +547,7 @@ export function verifyStatement(
     const rupees = (Math.abs(out) / 100).toLocaleString("en-IN", {
       minimumFractionDigits: 2,
     });
-    return `The lines don't add up to the closing balance: they are ₹${rupees} out.`;
+    return `The lines as read don't add up to the closing balance: they are ₹${rupees} out. ${UNPROVEN}`;
   }
   const follows = runningOrders(lines, kind).some((rows) => {
     if (kind === "card" || rows.length === 0) return true;

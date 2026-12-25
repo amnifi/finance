@@ -38,6 +38,7 @@ import {
   monthOptions,
   sourceChanges,
   startNotice,
+  watchAfterSave,
 } from "./statement-view";
 import { useNeighbourFocus } from "./use-neighbour-focus";
 
@@ -76,6 +77,7 @@ export function StatementSources({
     const timer = window.setTimeout(() => setWatching(false), WATCH_MS);
     return () => window.clearTimeout(timer);
   }, [checks]);
+  const watch = () => setChecks((n) => n + 1);
   const reading = statements.filter(isReading).length;
   // Once a row is being read, the usual refresh takes over.
   useEffect(() => {
@@ -96,6 +98,7 @@ export function StatementSources({
         <SourceDialog
           accounts={accounts}
           secrets={secrets}
+          onChecking={watch}
           trigger={
             <Button data-fallback="" variant="outline" className="gap-1.5">
               <Plus />
@@ -117,7 +120,7 @@ export function StatementSources({
               accounts={accounts}
               secrets={secrets}
               today={today}
-              onChecked={() => setChecks((n) => n + 1)}
+              onChecked={watch}
               onRemove={() => removing(source.id)}
             />
           ))}
@@ -152,6 +155,7 @@ function SourceRow({
         toast.add({ type: "error", title: result.error });
         return;
       }
+      if (watchAfterSave(enabled, result.data.started)) onChecked();
       const notice = startNotice("sender", result.data.started, enabled);
       toast.add({
         type: notice ? "info" : "success",
@@ -221,6 +225,7 @@ function SourceRow({
           />
         ) : null}
         <SourceDialog
+          onChecking={onChecked}
           source={source}
           accounts={accounts}
           secrets={secrets}
@@ -268,17 +273,25 @@ function SourceDialog({
   source,
   accounts,
   secrets,
+  onChecking,
 }: Choices & {
   trigger: React.ReactElement;
   source?: StatementSourceRow;
+  /** A save started a check, whose results are still to come. */
+  onChecking: () => void;
 }) {
+  const enabled = source?.enabled ?? true;
   return (
     <FormDialog
       trigger={trigger}
       icon={Mail}
       tone="indigo"
       title={source ? "Edit sender" : "Add a sender"}
-      description="The bank email that carries your statement PDF."
+      description={
+        enabled
+          ? "The bank email that carries your statement PDF. Saving looks at the last 5 days only."
+          : "The bank email that carries your statement PDF."
+      }
       submitLabel={source ? "Save" : "Add sender"}
       successMessage={source ? "Sender saved" : "Sender added"}
       action={async (formData) => {
@@ -298,15 +311,11 @@ function SourceDialog({
         if (!changes) return { ok: true };
         const result = await attempt(() => saveStatementSource(changes));
         if (!result.ok) return result;
-        const notice = startNotice(
-          "sender",
-          result.data.started,
-          source?.enabled ?? true,
-        );
-        if (notice) {
-          toast.add({ type: "info", title: notice, timeout: 10_000 });
-        }
-        return { ok: true };
+        const { started } = result.data;
+        if (watchAfterSave(enabled, started)) onChecking();
+        const notice = startNotice("sender", started, enabled);
+        // One message: a second toast would sit behind the first.
+        return { ok: true, notice: notice ?? undefined };
       }}
     >
       <SourceFields source={source} accounts={accounts} secrets={secrets} />

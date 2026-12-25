@@ -691,6 +691,23 @@ describe("statement tools: statements", () => {
     // With the unclear lines, ahead of those waiting for review.
     expect(lineIds([data])).toEqual([lostMatch, unclear, lostAdd, added]);
     expect(data.total).toBe(4);
+    // Counted and selected as unclear, not as added or matched.
+    const counts = { matched: 0, added: 1, unclear: 3 };
+    expect(data.counts).toMatchObject(counts);
+    const listed = JSON.parse(
+      (await call(person, "list_statements", {})).content,
+    ).statements[0];
+    expect(listed.counts).toMatchObject(counts);
+    for (const [outcome, ids] of [
+      ["unclear", [lostMatch, unclear, lostAdd]],
+      ["added", [added]],
+      ["matched", []],
+    ] as const) {
+      expect(
+        lineIds([await page(person, { id: statementId, outcome })]),
+        outcome,
+      ).toEqual(ids);
+    }
     expect(findTool("get_statement")?.description).toMatch(
       /unclear lines and added or matched lines whose transaction was deleted/,
     );
@@ -733,6 +750,29 @@ describe("statement tools: statements", () => {
     expect(findTool("get_statement")?.description).toMatch(/candidatesTotal/);
   });
 
+  it("says what a statement that doesn't add up may mean", () => {
+    for (const name of ["list_statements", "get_statement"]) {
+      expect(findTool(name)?.description, name).toMatch(
+        /not_balanced.*may have misread/,
+      );
+    }
+  });
+
+  it("says that comparing again can add lines", () => {
+    expect(findTool("recheck_statement")?.description).toMatch(
+      /add new transactions.*needs_review/,
+    );
+  });
+
+  it("says an account chosen for one statement is for that one only", () => {
+    expect(findTool("retry_statement")?.description).toMatch(
+      /needs_account.*this statement only/,
+    );
+    expect(findTool("retry_statement")?.description).not.toMatch(
+      /refused when the sender already has another/,
+    );
+  });
+
   it("names every count and flag of the list in its description", () => {
     const description = findTool("list_statements")?.description;
     expect(description).toMatch(/addedToReview/);
@@ -755,7 +795,13 @@ describe("statement tools: statements", () => {
       "dismissed",
     ] as const;
     for (const [i, outcome] of outcomes.entries()) {
-      ids[outcome] = await seedLine(person, statementId, i + 1, { outcome });
+      const held = outcome === "added" || outcome === "matched";
+      ids[outcome] = await seedLine(person, statementId, i + 1, {
+        outcome,
+        transactionId: held
+          ? await seedTransaction(person, accountId, { status: "confirmed" })
+          : null,
+      });
     }
     for (const outcome of outcomes) {
       const data = await page(person, { id: statementId, outcome });

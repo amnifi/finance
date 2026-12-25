@@ -63,7 +63,8 @@ export function FormDialog({
   description?: string;
   submitLabel: string;
   successMessage: string;
-  action: (formData: FormData) => Promise<ActionResult>;
+  /** `notice`: something to add to the success message, shown as one. */
+  action: (formData: FormData) => Promise<ActionResult & { notice?: string }>;
   /** Asks before saving when it returns a question; the answer's fields are sent too. */
   ask?: (formData: FormData) => SubmitQuestion | null;
   /** Holds Save back while the form is missing an answer it explains. */
@@ -130,7 +131,16 @@ export function FormDialog({
         return;
       }
       setOpen(false);
-      toast.add({ type: "success", title: successMessage });
+      toast.add(
+        result.notice
+          ? {
+              type: "info",
+              title: successMessage,
+              description: result.notice,
+              timeout: 10_000,
+            }
+          : { type: "success", title: successMessage },
+      );
     });
   }
 

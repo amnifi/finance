@@ -121,6 +121,19 @@ const outcomes = (outcome: FinanceStatementLine["outcome"]) =>
     Number,
   );
 
+/**
+ * A line added or matched whose transaction was deleted is in no books, so it
+ * counts with the unclear ones. `held` also says which of the two it was.
+ */
+const held = (outcome: "added" | "matched") =>
+  sql<number>`count(${financeTransactions.id}) filter (where ${financeStatementLines.outcome} = ${outcome})`.mapWith(
+    Number,
+  );
+const toChoose =
+  sql<number>`count(*) filter (where ${financeStatementLines.outcome} = 'unclear' or (${financeStatementLines.outcome} in ('added', 'matched') and ${financeTransactions.id} is null))`.mapWith(
+    Number,
+  );
+
 /** Statements as a list shows them, newest first, counted in one query. */
 function statementRows(where: SQL | undefined, limit: number, offset: number) {
   const s = financeStatements;
@@ -141,9 +154,9 @@ function statementRows(where: SQL | undefined, limit: number, offset: number) {
       periodEnd: s.periodEnd,
       opening: s.opening,
       closing: s.closing,
-      matched: outcomes("matched"),
-      added: outcomes("added"),
-      unclear: outcomes("unclear"),
+      matched: held("matched"),
+      added: held("added"),
+      unclear: toChoose,
       beforeTracking: outcomes("before_tracking"),
       dismissed: outcomes("dismissed"),
       addedToReview:

@@ -15,6 +15,7 @@ import {
   overviewDetail,
   pageNumber,
   periodText,
+  problemShown,
   problemText,
   REMOVED_SENDER,
   readingNotice,
@@ -23,6 +24,7 @@ import {
   sidedAmount,
   sourceChanges,
   startNotice,
+  watchAfterSave,
 } from "./statement-view";
 
 const counts = {
@@ -95,8 +97,9 @@ describe("fixFor", () => {
     expect(fixFor("reading", source)).toBe("retry");
   });
 
-  it("doesn't offer an account the sender already sets", () => {
-    expect(fixFor("needs_account", { accountId: "a" })).toBe("retry");
+  it("offers an account even when the sender sets one", () => {
+    // The statement may name a different one; the choice is for it alone.
+    expect(fixFor("needs_account", { accountId: "a" })).toBe("account");
   });
 
   it("offers nothing once the sender is gone", () => {
@@ -366,10 +369,6 @@ describe("a removed Gmail account", () => {
     expect(fixFor("needs_password", { accountId: null }, true)).toBeNull();
     expect(problemText(statement)).toBe(DISCONNECTED);
   });
-
-  it("gives way to a removed sender, which nothing brings back", () => {
-    expect(problemText({ ...statement, sourceId: null })).toBe(REMOVED_SENDER);
-  });
 });
 
 describe("sidedAmount", () => {
@@ -486,5 +485,67 @@ describe("startNotice", () => {
 
   it("doesn't point a sender that is off at a button it hasn't got", () => {
     expect(startNotice("sender", false, false)).toContain("“Try again”");
+  });
+});
+
+describe("a removed sender", () => {
+  const statement = { status: "failed" as const, sourceId: null, error: null };
+
+  it("says how to get the statement read", () => {
+    expect(problemText(statement)).toBe(
+      "The sender was removed. Add it again, then check its older statements.",
+    );
+  });
+
+  it("names the Gmail account too when that is gone as well", () => {
+    expect(problemText({ ...statement, mailboxRemoved: true })).toContain(
+      "Connect the account and add the sender again",
+    );
+  });
+});
+
+describe("listCounts of a statement from before the account", () => {
+  const before = { ...counts, beforeTracking: 3 };
+
+  it("says so when there is nothing else to count", () => {
+    expect(listCounts({ counts: before, booksOnly: 0 })).toEqual([
+      { kind: "before_tracking", text: "3 from before you added this account" },
+    ]);
+  });
+
+  it("stays out of the way beside other counts", () => {
+    expect(
+      listCounts({ counts: { ...before, matched: 1 }, booksOnly: 0 }),
+    ).toEqual([{ kind: "matched", text: "1 matched" }]);
+  });
+});
+
+describe("problemShown", () => {
+  const reading = { status: "reading" as const, mailboxRemoved: false };
+
+  it("offers a way out of reading only after a while, with a button", () => {
+    expect(problemShown(reading, "retry", false)).toBe(false);
+    expect(problemShown(reading, "retry", true)).toBe(true);
+    expect(problemShown(reading, null, true)).toBe(false);
+  });
+
+  it("always explains a statement that stopped, never a checked one", () => {
+    expect(
+      problemShown({ status: "failed", mailboxRemoved: false }, null, false),
+    ).toBe(true);
+    expect(
+      problemShown({ status: "checked", mailboxRemoved: false }, null, true),
+    ).toBe(false);
+    expect(
+      problemShown({ ...reading, mailboxRemoved: true }, null, false),
+    ).toBe(true);
+  });
+});
+
+describe("watchAfterSave", () => {
+  it("watches only when a check was started", () => {
+    expect(watchAfterSave(true, true)).toBe(true);
+    expect(watchAfterSave(true, false)).toBe(false);
+    expect(watchAfterSave(false, true)).toBe(false);
   });
 });

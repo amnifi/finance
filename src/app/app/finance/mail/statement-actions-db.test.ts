@@ -1642,12 +1642,20 @@ describe("what still needs review", () => {
       expect(shown?.counts).toEqual(list.statements[0].counts);
       return list.statements[0].counts;
     };
-    expect(await counts()).toMatchObject({ added: 2, addedToReview: 1 });
+    expect(await counts()).toMatchObject({
+      added: 1,
+      unclear: 1,
+      addedToReview: 1,
+    });
     await db
       .update(financeTransactions)
       .set({ status: "confirmed" })
       .where(eq(financeTransactions.id, transactionId));
-    expect(await counts()).toMatchObject({ added: 2, addedToReview: 0 });
+    expect(await counts()).toMatchObject({
+      added: 1,
+      unclear: 1,
+      addedToReview: 0,
+    });
   });
 });
 
@@ -1800,8 +1808,18 @@ describe("reads", () => {
       "before_tracking",
       "dismissed",
     ] as const;
+    // A matched or added line counts as one only while it has its transaction.
+    const held: (string | null)[] = [];
+    for (const outcome of outcomes) {
+      held.push(
+        outcome === "matched" || outcome === "added"
+          ? await seedTransaction(person, accountId, { status: "confirmed" })
+          : null,
+      );
+    }
     await db.insert(financeStatementLines).values(
       outcomes.map((outcome, position) => ({
+        transactionId: held[position],
         id: newFinanceStatementLineId(),
         statementId: older,
         userId: person.id,

@@ -50,6 +50,7 @@ import {
   isReading,
   type LineAction,
   periodText,
+  problemShown,
   problemText,
   retryBlocked,
   reviewHref,
@@ -85,6 +86,9 @@ function Refusal({ error }: { error: string | null }) {
   return error ? <InlineAlert tone="error">{error}</InlineAlert> : null;
 }
 
+/** How long a read takes before another try is offered. */
+const SLOW_MS = 60_000;
+
 const lineDomId = (id: string) => `statement-line-${id}`;
 
 export function StatementDetailView({
@@ -110,6 +114,22 @@ export function StatementDetailView({
   // Kept once the last line is decided, so focus has somewhere to stay.
   const [allDone, setAllDone] = useState(false);
   const [acted, setActed] = useState<LineAction | "retried" | null>(null);
+  // Set after a minute of reading, to offer another try; a retry starts over.
+  const [slow, setSlow] = useState(false);
+  const [retries, setRetries] = useState(0);
+  const reading = isReading(statement);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a retry restarts the wait.
+  useEffect(() => {
+    setSlow(false);
+    if (!reading) return;
+    const timer = window.setTimeout(() => setSlow(true), SLOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [reading, retries]);
+  const problem = problemShown(
+    statement,
+    fixFor(statement.status, source, statement.mailboxRemoved),
+    slow,
+  );
   const chooseIds = groups.choose.map((l) => l.id);
   const dismissedIds = groups.dismissed.map((l) => l.id);
 
@@ -188,15 +208,20 @@ export function StatementDetailView({
         </p>
       ) : null}
 
-      {checked ? null : (
+      {problem ? (
         <Problem
           statement={statement}
           source={source}
           accounts={accounts}
           secrets={secrets}
-          onRetried={() => setActed("retried")}
+          onRetried={() => {
+            // Now, so the button has gone by the time focus is placed.
+            setSlow(false);
+            setRetries((n) => n + 1);
+            setActed("retried");
+          }}
         />
-      )}
+      ) : null}
 
       <RefreshWhileReading statements={rows} />
 
@@ -340,6 +365,9 @@ function CheckAgain({ id }: { id: string }) {
         <RotateCw />
         Check again
       </Button>
+      <p className="text-xs text-muted-foreground text-pretty">
+        Lines with nothing recorded may be added for your review.
+      </p>
       <Refusal error={error} />
     </div>
   );
@@ -412,6 +440,11 @@ function Problem({
           onValueChange={setAccountId}
           disabled={pending}
         />
+      ) : null}
+      {fix === "account" ? (
+        <p className="text-xs text-muted-foreground text-pretty">
+          This choice counts for this statement only.
+        </p>
       ) : null}
       {fix ? (
         <Button
@@ -587,7 +620,7 @@ function ChoiceLine({
         <p className="text-xs text-muted-foreground text-pretty">
           {lost
             ? "The transaction for this line was deleted."
-            : "No recorded transaction to choose. Check again to compare it with your books."}
+            : "No recorded transaction to choose. Check again to compare it with your books; lines with nothing recorded are then added for your review."}
         </p>
       )}
       <div className="flex flex-wrap gap-2">

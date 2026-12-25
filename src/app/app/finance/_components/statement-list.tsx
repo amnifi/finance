@@ -128,6 +128,7 @@ const COUNT_ICON: Record<ListCount["kind"], typeof Clock> = {
   added: CirclePlus,
   unclear: CircleHelp,
   books_only: CircleAlert,
+  before_tracking: Clock,
 };
 
 const small = cn(buttonVariants({ variant: "outline", size: "sm" }));

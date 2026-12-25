@@ -32,7 +32,7 @@ export const STATUS: Record<
 };
 
 export type ListCount = {
-  kind: "matched" | "added" | "unclear" | "books_only";
+  kind: "matched" | "added" | "unclear" | "books_only" | "before_tracking";
   text: string;
 };
 
@@ -41,8 +41,15 @@ export function listCounts({
   counts,
   booksOnly,
 }: Pick<StatementListItem, "counts" | "booksOnly">): ListCount[] {
-  const { matched, added, unclear } = counts;
+  const { matched, added, unclear, beforeTracking } = counts;
+  // Said only when it is all there is, so the row isn't left empty.
+  const earlier = matched + added + unclear ? 0 : beforeTracking;
   const all: (ListCount & { n: number })[] = [
+    {
+      kind: "before_tracking",
+      n: earlier,
+      text: `${earlier} from before you added this account`,
+    },
     { kind: "matched", n: matched, text: `${matched} matched` },
     { kind: "added", n: added, text: `${added} added` },
     {
@@ -84,14 +91,14 @@ export function groupLines<
 /** What the owner can do about a statement that wasn't checked. */
 export function fixFor(
   status: FinanceStatementStatus,
-  source: { accountId: string | null } | null,
+  source: object | null,
   mailboxRemoved = false,
 ): "password" | "account" | "retry" | null {
   // The file is read from the mail, so without it nothing can be tried.
   if (!source || mailboxRemoved) return null;
   if (status === "needs_password") return "password";
-  // The sender's account wins when read, so another can't be chosen.
-  if (status === "needs_account") return source.accountId ? "retry" : "account";
+  // Also when the sender sets one: the statement may name another.
+  if (status === "needs_account") return "account";
   // `reading` too: one whose read never queued waits for this.
   return status === "reading" ||
     status === "unreadable" ||
@@ -200,7 +207,9 @@ export const DISCONNECTED =
 const DISCONNECTED_OFF =
   "The Gmail account this came from was disconnected. Connect it again and turn this sender on, then check its older statements.";
 export const REMOVED_SENDER =
-  "The sender was removed, so this can’t be read again.";
+  "The sender was removed. Add it again, then check its older statements.";
+const REMOVED_BOTH =
+  "The sender and the Gmail account for this were removed. Connect the account and add the sender again, then check its older statements.";
 const THREW = "That didn’t work. Check your connection and try again.";
 
 /** The one sentence a statement that wasn't checked shows. */
@@ -211,7 +220,9 @@ export function problemText(
   fix?: string,
   senderOff = false,
 ): string {
-  if (!statement.sourceId) return REMOVED_SENDER;
+  if (!statement.sourceId) {
+    return statement.mailboxRemoved ? REMOVED_BOTH : REMOVED_SENDER;
+  }
   if (statement.mailboxRemoved) {
     return senderOff ? DISCONNECTED_OFF : DISCONNECTED;
   }
@@ -389,4 +400,22 @@ export function startNotice(
   return kind === "sender" && senderOn
     ? "Saved, but the check couldn’t start. Run “Check older statements” in a few minutes."
     : "Saved, but the check couldn’t start. Use “Try again” on the statement.";
+}
+
+/**
+ * Whether the statement page shows why, and what to do. While reading there is
+ * only a button to offer, and only once it has been a while.
+ */
+export function problemShown(
+  statement: Pick<StatementListItem, "status" | "mailboxRemoved">,
+  fix: ReturnType<typeof fixFor>,
+  slow: boolean,
+): boolean {
+  if (statement.status === "checked") return false;
+  return isReading(statement) ? fix !== null && slow : true;
+}
+
+/** Whether to look for results after a sender was saved: only if checked. */
+export function watchAfterSave(enabled: boolean, started: boolean): boolean {
+  return enabled && started;
 }

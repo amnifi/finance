@@ -146,7 +146,7 @@ describe("verifyStatement", () => {
 
   it("says how far out it is", () =>
     expect(verifyStatement({ ...bank, closing: 1_450_000 }, "bank")).toBe(
-      "The lines don't add up to the closing balance: they are ₹250.00 out.",
+      "The lines as read don't add up to the closing balance: they are ₹250.00 out. Nothing was changed. Try again, or check the statement by hand.",
     ));
 
   it("refuses running balances that follow in neither order", () =>
@@ -1819,7 +1819,13 @@ describe("why a statement was not read", () => {
       [HEADING, OPENING, STORE, WRAP, EMPLOYER.replace("14,750", "14,850")],
     ],
   ])("is not_balanced for %s", async (_name, a, lines) => {
-    expect(await failure(a, lines)).toBe("not_balanced");
+    expect(await readWith(a, lines)).toMatchObject({
+      kind: "not_balanced",
+      // The lines may have been misread, so the statement isn't called wrong.
+      reason: expect.stringMatching(
+        /as read don't add up.*Nothing was changed\. Try again, or check the statement by hand\./,
+      ),
+    });
   });
 
   it("is not_balanced for a card whose total doesn't follow", async () => {

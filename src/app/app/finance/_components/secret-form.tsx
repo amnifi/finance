@@ -64,12 +64,6 @@ function PasswordInput({
   );
 }
 
-/** A notice beside the save's own message, not an error: it did save. */
-function sayIfNotStarted(started: boolean) {
-  const notice = startNotice("secret", started);
-  if (notice) toast.add({ type: "info", title: notice, timeout: 10_000 });
-}
-
 /** Adds a secret, or renames one and replaces its password. */
 export function SecretDialog({
   trigger,
@@ -102,8 +96,8 @@ export function SecretDialog({
         );
         const result = await attempt(() => saveSecret(input));
         if (!result.ok) return result;
-        sayIfNotStarted(result.data.started);
-        return { ok: true };
+        const notice = startNotice("secret", result.data.started);
+        return { ok: true, notice: notice ?? undefined };
       }}
     >
       <TextField
@@ -171,7 +165,9 @@ export function SecretPicker({
         setError(result.error);
         return;
       }
-      sayIfNotStarted(result.data.started);
+      // A new password has nothing waiting on it, but say so if that changes.
+      const notice = startNotice("secret", result.data.started);
+      if (notice) toast.add({ type: "info", title: notice, timeout: 10_000 });
       setAdded((all) => [...all, { id: result.data.id, name: name.trim() }]);
       onChange(result.data.id);
       refocus.current = true;

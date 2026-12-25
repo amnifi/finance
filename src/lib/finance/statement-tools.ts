@@ -110,17 +110,19 @@ function selectRows(
   { lines, booksOnly }: StatementDetail,
   outcome: (typeof OUTCOMES)[number] | undefined,
 ) {
-  const of = (wanted: string) => lines.filter((l) => l.outcome === wanted);
+  // In the books until its transaction was deleted: unclear again.
+  const lost = (l: StatementLineView) =>
+    (l.outcome === "added" || l.outcome === "matched") && !l.transaction;
+  const of = (wanted: string) =>
+    lines.filter((l) =>
+      wanted === "unclear"
+        ? l.outcome === "unclear" || lost(l)
+        : l.outcome === wanted && !lost(l),
+    );
   const picked = outcome
     ? of(outcome)
     : [
-        // Unclear, or in the books until its transaction was deleted.
-        ...lines.filter(
-          (l) =>
-            l.outcome === "unclear" ||
-            ((l.outcome === "added" || l.outcome === "matched") &&
-              !l.transaction),
-        ),
+        ...of("unclear"),
         ...of("added").filter((l) => l.transaction?.status === "needs_review"),
       ];
   const books = !outcome || outcome === "books_only" ? booksOnly : [];
@@ -277,7 +279,7 @@ const listStatementsTool = tool({
   name: "list_statements",
   title: "Read statements",
   description:
-    "Bank statements read from mail, newest first, a page of at most 10. total counts them all: use offset to get the next page. Per statement: id, sourceId, sender, status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: no account is set; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines.",
+    "Bank statements read from mail, newest first, a page of at most 10. total counts them all: use offset to get the next page. Per statement: id, sourceId, sender, status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: the account isn't known, or the statement names another than its sender's, see error and retry_statement; not_balanced: the lines as read don't add up and nothing was changed, though the AI may have misread them rather than the bank's statement being wrong; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision, including added or matched lines whose transaction was deleted: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines.",
   input: z.object({
     limit: z.number().int().min(1).max(10).optional(),
     offset: z.number().int().min(0).optional(),
@@ -317,7 +319,7 @@ const getStatementTool = tool({
   name: "get_statement",
   title: "Read a statement",
   description:
-    "One statement's comparison with the books (id from list_statements): its header, then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one). Set outcome to read all of one kind: unclear, added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed or books_only. total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balanceCheckInPeriod true is a warning: a balance check falls inside the period, so check the account's balance after adding lines. mailboxRemoved true: the Gmail account it came from was removed. Lines appear only once status is checked. Settle lines with resolve_statement_line; call recheck_statement after the books change.",
+    "One statement's comparison with the books (id from list_statements): its header, then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one). Set outcome to read all of one kind: unclear (with the added or matched lines whose transaction was deleted), added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed or books_only. total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balanceCheckInPeriod true is a warning: a balance check falls inside the period, so check the account's balance after adding lines. mailboxRemoved true: the Gmail account it came from was removed. Lines appear only once status is checked. Status not_balanced means the lines as read don't add up and nothing was changed: the AI may have misread them, so don't say the bank's statement is wrong. Settle lines with resolve_statement_line; call recheck_statement after the books change.",
   input: z.object({
     id,
     outcome: z.enum(OUTCOMES).optional(),
@@ -480,7 +482,7 @@ const retryStatementTool = tool({
   name: "retry_statement",
   title: "Read statement again",
   description:
-    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the sender's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees, refused when the sender already has another), unreadable, not_balanced or failed. A checked statement can't be read again. One whose sender was removed is refused: add the sender again (save_statement_source), then check_older_statements picks the statement up. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
+    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the sender's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees; it may differ from the sender's account, counts for this statement only and leaves the sender as it is), unreadable, not_balanced or failed. A checked statement can't be read again. One whose sender was removed is refused: add the sender again (save_statement_source), then check_older_statements picks the statement up. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
     PASSWORD_RULE +
     " Get accountId from list_accounts and secretId from list_secrets.",
   input: z.object({
@@ -506,7 +508,7 @@ const recheckStatementTool = tool({
   name: "recheck_statement",
   title: "Compare statement again",
   description:
-    "Compare a checked statement's lines with the books again, for example after the owner saved or deleted transactions, so its unclear, added and booksOnly lists are current. Only a checked statement can be compared. Get id from list_statements.",
+    "Compare a checked statement's lines with the books again, for example after the owner saved or deleted transactions, so its unclear, added and booksOnly lists are current. It can also add new transactions, status needs_review, for lines that now have nothing recorded; they move no balance until the owner confirms them. Only a checked statement can be compared. Get id from list_statements.",
   input: z.object({ id }),
   write: true,
   run: (input) =>
