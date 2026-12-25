@@ -22,6 +22,7 @@ import {
 import type { AgentMessage } from "@/lib/ai/agent";
 import type { AssistantPendingCall } from "@/lib/finance/assistant-pending";
 import type { AiMailCondition } from "@/lib/finance/mail-query";
+import type { StatementReading } from "@/lib/finance/statement-types";
 import { organization, user } from "./auth";
 import { connectors } from "./connectors";
 import { googleConnections } from "./google";
@@ -850,6 +851,8 @@ export const financeStatements = pgTable(
     }),
     status: financeStatementStatusEnum("status").notNull(),
     error: text("error"),
+    /** What a refused read found; null once checked, or when no table was read. */
+    reading: jsonb("reading").$type<StatementReading>(),
     periodStart: date("period_start", { mode: "string" }),
     periodEnd: date("period_end", { mode: "string" }),
     /** Minor units (paise). May be negative or zero. */

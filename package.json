@@ -35,6 +35,7 @@
     "@better-auth/oauth-provider": "^1.7.31",
     "@dnd-kit/core": "^6.3.1",
     "@modelcontextprotocol/server": "^2.6.0",
+    "@napi-rs/canvas": "^1.2.1",
     "@shadcn/react": "^0.3.1",
     "@tiptap/extensions": "^3.35.3",
     "@tiptap/markdown": "^3.35.3",
