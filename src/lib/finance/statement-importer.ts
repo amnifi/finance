@@ -647,6 +647,53 @@ type Written = {
 };
 
 /**
+ * Adds the line as a transaction waiting for review. Where the account already
+ * holds its reference, the line is that row, or unclear when it can't be.
+ */
+async function addLine(
+  tx: Tx,
+  target: Target,
+  line: StatementLine,
+  categories: Map<number, string>,
+  taken: Set<string>,
+): Promise<Written> {
+  const draft = draftFor(target, line);
+  if (draft.card.kind === "ordinary") {
+    draft.row.categoryId = categories.get(line.position) ?? null;
+  }
+  const t = financeTransactions;
+  const [added] = await tx
+    .insert(t)
+    .values(draft.row)
+    .onConflictDoNothing()
+    .returning({ id: t.id });
+  if (added) {
+    taken.add(added.id);
+    return { outcome: "added", transactionId: added.id };
+  }
+  const [existing] = await tx
+    .select()
+    .from(t)
+    .where(
+      and(
+        eq(t.userId, target.ownerId),
+        eq(t.accountId, target.accountId),
+        eq(t.direction, line.direction),
+        eq(t.reference, draft.row.reference as string),
+      ),
+    );
+  const same =
+    existing !== undefined &&
+    !taken.has(existing.id) &&
+    !existing.balanceCheck &&
+    existing.currency === "INR" &&
+    existing.amount === line.amount;
+  if (!same) return { outcome: "unclear", transactionId: null };
+  taken.add(existing.id);
+  return { outcome: "matched", transactionId: existing.id };
+}
+
+/**
  * Stores what each line turned out to be, adding the missing ones. `held` are
  * the transactions other lines of this statement already have.
  */
@@ -674,47 +721,10 @@ async function resolveLines(
       });
       continue;
     }
-    const draft = draftFor(target, line);
-    if (draft.card.kind === "ordinary") {
-      draft.row.categoryId = categories.get(line.position) ?? null;
-    }
-    const t = financeTransactions;
-    const [added] = await tx
-      .insert(t)
-      .values(draft.row)
-      .onConflictDoNothing()
-      .returning({ id: t.id });
-    if (added) {
-      taken.add(added.id);
-      written.set(line.position, {
-        outcome: "added",
-        transactionId: added.id,
-      });
-      continue;
-    }
-    // The account already holds this reference.
-    const [existing] = await tx
-      .select()
-      .from(t)
-      .where(
-        and(
-          eq(t.userId, target.ownerId),
-          eq(t.accountId, target.accountId),
-          eq(t.direction, line.direction),
-          eq(t.reference, draft.row.reference as string),
-        ),
-      );
-    const same =
-      existing !== undefined &&
-      !taken.has(existing.id) &&
-      !existing.balanceCheck &&
-      existing.currency === "INR" &&
-      existing.amount === line.amount;
-    if (same) taken.add(existing.id);
-    written.set(line.position, {
-      outcome: same ? "matched" : "unclear",
-      transactionId: same ? existing.id : null,
-    });
+    written.set(
+      line.position,
+      await addLine(tx, target, line, categories, taken),
+    );
   }
   return written;
 }
@@ -872,11 +882,8 @@ function withoutHeld(
   });
 }
 
-/** Compares a checked statement's open lines with today's books. */
-export async function recheckStatement(
-  ownerId: string,
-  statementId: string,
-): Promise<void> {
+/** The owner's statement and what to compare it with; null unless checked. */
+async function checkedStatement(ownerId: string, statementId: string) {
   const [statement] = await db
     .select()
     .from(financeStatements)
@@ -886,42 +893,62 @@ export async function recheckStatement(
         eq(financeStatements.userId, ownerId),
       ),
     );
-  const { accountId, periodStart, periodEnd } = statement ?? {};
-  if (statement?.status !== "checked") return;
-  if (!accountId || !periodStart || !periodEnd) return;
-
+  if (statement?.status !== "checked") return null;
+  const { accountId, periodStart, periodEnd } = statement;
+  if (!accountId || !periodStart || !periodEnd) return null;
   const target = await targetFor(ownerId, accountId, {
     start: periodStart,
     end: periodEnd,
   });
-  const linesIn = (reader: Reader) =>
-    reader
-      .select()
-      .from(financeStatementLines)
-      .where(
-        and(
-          eq(financeStatementLines.statementId, statementId),
-          eq(financeStatementLines.userId, ownerId),
-        ),
-      )
-      .orderBy(asc(financeStatementLines.position));
-  const split = async (reader: Reader) => {
-    const lines = await linesIn(reader);
-    const kept = lines.filter(stays);
-    return {
-      open: lines.filter((line) => !stays(line)),
-      held: kept.flatMap((l) => (l.transactionId ? [l.transactionId] : [])),
-      rows: withoutHeld(target, await loadBooks(reader, target), kept),
-    };
-  };
+  return { statement, target };
+}
 
-  const before = await split(db);
+/**
+ * A statement's lines as they stand: those to compare again, what the others
+ * hold, and the books left for the open ones.
+ */
+async function openLines(
+  reader: Reader,
+  target: Target,
+  statement: FinanceStatement,
+) {
+  const lines = await reader
+    .select()
+    .from(financeStatementLines)
+    .where(
+      and(
+        eq(financeStatementLines.statementId, statement.id),
+        eq(financeStatementLines.userId, statement.userId),
+      ),
+    )
+    .orderBy(asc(financeStatementLines.position));
+  const kept = lines.filter(stays);
+  const books = await loadBooks(reader, target);
+  return {
+    lines,
+    open: lines.filter((line) => !stays(line)),
+    held: kept.flatMap((l) => (l.transactionId ? [l.transactionId] : [])),
+    books,
+    rows: withoutHeld(target, books, kept),
+  };
+}
+
+/** Compares a checked statement's open lines with today's books. */
+export async function recheckStatement(
+  ownerId: string,
+  statementId: string,
+): Promise<void> {
+  const found = await checkedStatement(ownerId, statementId);
+  if (!found) return;
+  const { statement, target } = found;
+
+  const before = await openLines(db, target, statement);
   const categories = await categoriesFor(target, before.open, before.rows);
 
   const written = await db.transaction(async (tx) => {
     const status = await lock(tx, statement, target.accountIds);
     if (status !== "checked") return null;
-    const { open, held, rows } = await split(tx);
+    const { open, held, rows } = await openLines(tx, target, statement);
     const written = await resolveLines(
       tx,
       target,
@@ -943,4 +970,123 @@ export async function recheckStatement(
     return written;
   });
   if (written) await auditChecked(statement, written);
+}
+
+// ------------------------------------------------------------- for the owner
+
+export type StatementComparison = {
+  lines: { id: string; candidates: string[] }[];
+  booksOnly: string[];
+  balanceCheckInPeriod: boolean;
+};
+
+/**
+ * A checked statement against today's books, as a recheck would see it, with
+ * nothing written: what each unclear line could be, and the rows in the period
+ * that no line accounts for.
+ */
+export async function compareStatement(
+  ownerId: string,
+  statementId: string,
+): Promise<StatementComparison | null> {
+  const found = await checkedStatement(ownerId, statementId);
+  if (!found) return null;
+  const { statement, target } = found;
+  const { lines, open, held, rows } = await openLines(db, target, statement);
+  const result = matchStatement({
+    lines: open,
+    rows,
+    accountIds: target.accountIds,
+    trackedSince: target.trackedSince,
+    period: target.period,
+  });
+  const today = new Map(result.lines.map((l) => [l.position, l]));
+  const accounted = new Set(held);
+  return {
+    lines: lines.flatMap((line) => {
+      const match = today.get(line.position);
+      return line.outcome === "unclear" && match?.outcome === "unclear"
+        ? [{ id: line.id, candidates: match.candidates }]
+        : [];
+    }),
+    booksOnly: result.booksOnly
+      .map((row) => row.id)
+      .filter((id) => !accounted.has(id)),
+    balanceCheckInPeriod: result.balanceCheckInPeriod,
+  };
+}
+
+export type AddedLine =
+  | { ok: true; transactionId: string }
+  | { ok: false; reason: string };
+
+const NOT_FOUND: AddedLine = {
+  ok: false,
+  reason: "That statement line wasn't found.",
+};
+
+const canAdd = (line: StoredLine) =>
+  line.outcome !== "added" && line.outcome !== "matched";
+
+const ALREADY: AddedLine = {
+  ok: false,
+  reason: "This line is already in your books.",
+};
+
+/**
+ * The owner says a line the comparison left alone is a new transaction. It is
+ * written as a missing line is, waiting for review.
+ */
+export async function addStatementLine(
+  ownerId: string,
+  lineId: string,
+): Promise<AddedLine> {
+  const [asked] = await db
+    .select()
+    .from(financeStatementLines)
+    .where(
+      and(
+        eq(financeStatementLines.id, lineId),
+        eq(financeStatementLines.userId, ownerId),
+      ),
+    );
+  if (!asked) return NOT_FOUND;
+  if (!canAdd(asked)) return ALREADY;
+  const found = await checkedStatement(ownerId, asked.statementId);
+  if (!found) return NOT_FOUND;
+  const { statement, target } = found;
+
+  const draft = { position: asked.position, ...draftFor(target, asked) };
+  await fileByMerchant(ownerId, [draft], target.context);
+  const categories = new Map(
+    draft.row.categoryId ? [[asked.position, draft.row.categoryId]] : [],
+  );
+
+  return db.transaction(async (tx): Promise<AddedLine> => {
+    const status = await lock(tx, statement, target.accountIds);
+    if (status !== "checked") return NOT_FOUND;
+    // Read again under the lock: asked twice, it adds one row.
+    const { lines } = await openLines(tx, target, statement);
+    const line = lines.find((l) => l.id === lineId);
+    if (!line) return NOT_FOUND;
+    if (!canAdd(line)) return ALREADY;
+    const taken = new Set(
+      lines.flatMap((l) =>
+        l.id !== lineId && l.transactionId ? [l.transactionId] : [],
+      ),
+    );
+    const written = await addLine(tx, target, line, categories, taken);
+    if (!written.transactionId) {
+      return {
+        ok: false,
+        reason:
+          "A transaction with this line's reference is already recorded and doesn't agree with it.",
+      };
+    }
+    await tx
+      .update(financeStatementLines)
+      .set(written)
+      .where(eq(financeStatementLines.id, lineId));
+    return { ok: true, transactionId: written.transactionId };
+  });
 }

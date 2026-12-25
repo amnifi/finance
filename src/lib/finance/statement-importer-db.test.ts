@@ -34,7 +34,9 @@ import { importMail } from "./mail-importer";
 import { createSecret, updateSecret } from "./secrets";
 import { extractStatement } from "./statement-extract";
 import {
+  addStatementLine,
   checkSource,
+  compareStatement,
   readStatement,
   recheckStatement,
 } from "./statement-importer";
@@ -908,6 +910,146 @@ describe("rechecking", () => {
     expect(lines.slice(0, 2)).toEqual([store, salary]);
     expect(lines[2].outcome).toBe("added");
     expect(lines[2].transactionId).not.toBe(store.transactionId);
+  });
+});
+
+describe("comparing for the owner", () => {
+  /** A read statement whose store line could be either of two rows. */
+  async function withUnclear() {
+    const s = await setup();
+    const rows = [
+      await seedRow(s.owner, s.account),
+      await seedRow(s.owner, s.account),
+    ];
+    const id = await readOne(s);
+    const lines = await linesOf(id);
+    return { s, id, rows, store: lines[0], salary: lines[1] };
+  }
+
+  it("lists an unclear line's candidates and writes nothing", async () => {
+    const { s, id, rows, store } = await withUnclear();
+    const extra = await seedRow(s.owner, s.account, {
+      amount: 999,
+      occurredAt: new Date("2026-12-10T06:30:00Z"),
+    });
+    await seedRow(s.owner, s.account, {
+      amount: 100,
+      balanceCheck: true,
+      occurredAt: new Date("2026-12-11T06:30:00Z"),
+    });
+    const before = [
+      await booksOf(s.owner),
+      await linesOf(id),
+      await statement(id),
+    ];
+
+    const found = await compareStatement(s.owner, id);
+
+    expect(found).toEqual({
+      lines: [{ id: store.id, candidates: rows.toSorted() }],
+      booksOnly: [extra],
+      balanceCheckInPeriod: true,
+    });
+    expect([
+      await booksOf(s.owner),
+      await linesOf(id),
+      await statement(id),
+    ]).toEqual(before);
+  });
+
+  it("compares nothing for another owner or an unchecked statement", async () => {
+    const { s, id } = await withUnclear();
+    const stranger = await seedOwner();
+    const unread = await seedStatement(s, mail("card-aes128"));
+
+    expect(await compareStatement(stranger, id)).toBeNull();
+    expect(await compareStatement(s.owner, unread)).toBeNull();
+  });
+
+  it("adds an unclear line once, for review", async () => {
+    const { s, id, store } = await withUnclear();
+
+    const first = await addStatementLine(s.owner, store.id);
+    const again = await addStatementLine(s.owner, store.id);
+
+    expect(first).toEqual({ ok: true, transactionId: expect.any(String) });
+    expect(again).toEqual({
+      ok: false,
+      reason: expect.stringContaining("already"),
+    });
+    const books = await booksOf(s.owner);
+    expect(books).toHaveLength(4);
+    const added = books.find(
+      (row) => first.ok && row.id === first.transactionId,
+    );
+    expect(added).toMatchObject({
+      amount: 25_000,
+      status: "needs_review",
+      source: "statement",
+      accountId: s.account,
+    });
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "added",
+      transactionId: added?.id,
+    });
+    expect(await balanceOf(s.account)).toBe(1_000_000);
+  });
+
+  it("adds one row when asked twice at the same moment", async () => {
+    const { s, store } = await withUnclear();
+
+    const results = await Promise.all([
+      addStatementLine(s.owner, store.id),
+      addStatementLine(s.owner, store.id),
+    ]);
+
+    expect(results.map((r) => r.ok).sort()).toEqual([false, true]);
+    expect(await booksOf(s.owner)).toHaveLength(4);
+  });
+
+  it("adds a dismissed line but not a matched one, or another owner's", async () => {
+    const { s, id, store } = await withUnclear();
+    const stranger = await seedOwner();
+    expect((await addStatementLine(stranger, store.id)).ok).toBe(false);
+
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: "matched" })
+      .where(eq(financeStatementLines.id, store.id));
+    expect((await addStatementLine(s.owner, store.id)).ok).toBe(false);
+    expect(await booksOf(s.owner)).toHaveLength(3);
+
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: "dismissed" })
+      .where(eq(financeStatementLines.id, store.id));
+    expect((await addStatementLine(s.owner, store.id)).ok).toBe(true);
+    expect((await linesOf(id))[0].outcome).toBe("added");
+  });
+
+  it("matches the row that holds the line's reference instead of adding", async () => {
+    const s = await setup();
+    await db
+      .update(financeAccounts)
+      .set({ createdAt: new Date("2026-12-03T00:00:00Z") })
+      .where(eq(financeAccounts.id, s.account));
+    const id = await readOne(s);
+    const [early] = await linesOf(id);
+    expect(early.outcome).toBe("before_tracking");
+    const old = await seedRow(s.owner, s.account, {
+      reference: "612345678901",
+      occurredAt: new Date("2026-10-01T06:30:00Z"),
+    });
+
+    expect(await addStatementLine(s.owner, early.id)).toEqual({
+      ok: true,
+      transactionId: old,
+    });
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "matched",
+      transactionId: old,
+    });
+    expect(await booksOf(s.owner)).toHaveLength(2);
   });
 });
 
