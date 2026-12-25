@@ -11,10 +11,13 @@ import type { PdfLine } from "./statement-pdf";
 
 /** Wrapped lines of narration that may follow a row. */
 const MAX_WRAPPED = 4;
+/** Characters a column may wander and still be the same column. */
+const COLUMN_SLACK = 2;
 
 const DATE = new RegExp(DATE_SOURCE, "i");
 const DATES = new RegExp(DATE_SOURCE, "gi");
 const MONEY = new RegExp(MONEY_SOURCE, "i");
+const AMOUNTS = new RegExp(MONEY_SOURCE, "gi");
 /** A serial number, then the date a row begins with. */
 const ROW_START = new RegExp(
   `^\\s*(?:(?=${DATE_SOURCE})|\\d{1,4}[.)]?\\s+(?=${DATE_SOURCE}))`,
@@ -24,9 +27,45 @@ const ROW_START = new RegExp(
 const WHOLE =
   /(?<=\s|₹|(?<![a-z])(?:rs\.?|inr))(?:\d{1,3}(?:,\d{2,3})+|\d{1,7})(?= ?(?:cr|dr)(?![a-z])| {2}|\s*$)/i;
 
-/** The names banks give a balance, a total or the period. */
-const LABEL =
-  /(?<![a-z/])(?:opening bal(?:ance|\.)?|closing bal(?:ance|\.)?|balance [bc]\/f|[bc]\/f|brought forward|carried forward|previous (?:balance|dues?)|last statement balance|total amount due|total dues?|total amount|total|minimum (?:amount )?due|amount due|payment due|statement period|period)(?![a-z])/gi;
+const WHOLES = new RegExp(WHOLE.source, "gi");
+
+/** The names banks give a balance or a total; a longer name comes first. */
+const BALANCE_NAMES = [
+  "opening bal(?:ance|\\.)?",
+  "closing bal(?:ance|\\.)?",
+  "balance [bc]\\/f",
+  "[bc]\\/f",
+  "brought forward",
+  "carried forward",
+  "previous (?:balance|dues?)",
+  "last statement balance",
+  "balance as on",
+  "outstanding balance",
+  "total outstanding",
+  "total amount due",
+  "total dues?",
+  "total debits?",
+  "total credits?",
+  "total withdrawals?",
+  "total deposits?",
+  "total amount",
+  "total",
+  "minimum (?:amount )?due",
+  "amount due",
+  "payment due date",
+  "payment due",
+].join("|");
+const LABEL = new RegExp(
+  `(?<![a-z/])(?:${BALANCE_NAMES}|statement period|period)(?![a-z])`,
+  "gi",
+);
+const STARTS_WITH_BALANCE = new RegExp(
+  `^\\s*(?:${BALANCE_NAMES})(?![a-z])`,
+  "i",
+);
+/** A line that names someone or somewhere, so it is never narration. */
+const ADDRESSEE = /\b(?:nominee|joint ?holder|address|[sdwc]\/o)\b/i;
+const PIN_LAST = /(?<!\d)\d{6}[.,]?\s*$/;
 /** A date, an amount or a word that only joins them to their label. */
 const VALUE = new RegExp(
   `\\s*(?:(${DATE_SOURCE}|${MONEY_SOURCE}|(?:(?:rs\\.?|inr|₹) ?)?(?:\\d{1,3}(?:,\\d{2,3})+|\\d{1,5})(?![\\w.,/-])(?: ?(?:cr|dr)(?![a-z]))?)|(?:to|from|date|as|on|of|is|amount|inr|rs\\.?|cr|dr)(?![a-z])|[:()₹=–-])`,
@@ -42,16 +81,51 @@ const COLUMN_WORDS = new Set(
 );
 const MONEY_COLUMN =
   /\b(?:debit|credit|withdrawals?|deposits?|amount|balance)\b/i;
+const NARRATION_COLUMN =
+  /\b(?:narration|description|particulars|details|remarks|transactions?)\b/i;
 
-/** Where the date of a row starts, or null if the line is not a row. */
-function rowDateColumn(text: string): number | null {
+/** A row's columns: where each starts, and where its amounts end. */
+type Row = {
+  date: number;
+  narration: number | undefined;
+  reference: number | undefined;
+  ends: number[];
+};
+
+/** The line as a row, or null: it must begin with a date and hold an amount. */
+function rowIn(text: string): Row | null {
   const start = ROW_START.exec(text);
   if (!start) return null;
-  const rest = text.slice(start[0].length).replace(DATES, " ");
-  return MONEY.test(rest) || WHOLE.test(rest) ? start[0].length : null;
+  const date = start[0].length;
+  // Dates are blanked, not removed, so every position stays true.
+  const rest = text
+    .slice(date)
+    .replace(DATES, (found) => " ".repeat(found.length));
+  if (!MONEY.test(rest) && !WHOLE.test(rest)) return null;
+
+  const amounts = [...rest.matchAll(MONEY.test(rest) ? AMOUNTS : WHOLES)];
+  // Both where the digits end and where a trailing Cr or Dr does.
+  const ends = amounts.flatMap((m) => {
+    const digits = m[0].replace(/(?:-| ?\(?(?:cr|dr)\)?\.?)$/i, "");
+    return [date + m.index + digits.length, date + m.index + m[0].length];
+  });
+  const words = [...rest.matchAll(PIECE)].filter((m) => {
+    const values = valuesAt(m[0], 0);
+    return !values.figure || values.end < m[0].length;
+  });
+  const [narration, reference] = words.map((m) => date + m.index);
+  return { date, narration, reference, ends };
 }
 
-const isRow = (text: string) => rowDateColumn(text) !== null;
+/** Whether two positions are the same column. */
+const near = (a: number, b: number) => Math.abs(a - b) <= COLUMN_SLACK;
+
+/** A heading that certainly opens a table, unlike a summary box's. */
+const isTableHeading = (text: string) =>
+  isHeading(text) &&
+  NARRATION_COLUMN.test(text) &&
+  // Columns stand apart; a sentence with the same words does not.
+  [...text.matchAll(PIECE)].length > 1;
 
 const isHeading = (text: string) =>
   /\b(?:date|dt)\b/i.test(text) &&
@@ -120,31 +194,17 @@ function factIn(text: string): { text: string; figure: boolean } | null {
     for (const label of labels) {
       if (label.index < done) continue;
       const values = valuesAt(piece, label.index + label[0].length);
+      // Words after a label are kept only on the way to a figure.
+      const end = values.figure ? values.end : label.index + label[0].length;
       parts.push({
         at: index + label.index,
-        text: piece.slice(label.index, values.end),
+        text: piece.slice(label.index, end),
       });
       figure ||= values.figure;
       done = values.end;
     }
   }
   return named ? { text: keepParts(parts), figure } : null;
-}
-
-/**
- * Where a page's table starts: the column heading above its first row, or that
- * row itself. Null for a page without rows.
- */
-function tableStart(page: string[]): number | null {
-  const first = page.findIndex(isRow);
-  if (first < 0) return null;
-  // An opening balance or a second line of headings may sit between.
-  for (let i = first - 1; i >= Math.max(0, first - 4); i--) {
-    if (isHeading(page[i])) return i;
-    const words = page[i].trim().split(/\s+/);
-    if (!factIn(page[i]) && !words.every(isColumnWord)) break;
-  }
-  return first;
 }
 
 function pagesOf(lines: PdfLine[]): string[][] {
@@ -157,11 +217,56 @@ function pagesOf(lines: PdfLine[]): string[][] {
   return [...pages.values()];
 }
 
-/** Page 1 above its table: where the account and the owner are named. */
-function headerOf(lines: PdfLine[]): string[] {
-  const page = pagesOf(lines)[0] ?? [];
-  return page.slice(0, tableStart(page) ?? page.length);
+/** The column heading above a first row, or that row itself. */
+function headingAbove(page: string[], first: number): number {
+  // An opening balance or a second line of headings may sit between.
+  for (let i = first - 1; i >= Math.max(0, first - 4); i--) {
+    if (isHeading(page[i])) return i;
+    const words = page[i].trim().split(/\s+/);
+    if (!factIn(page[i]) && !words.every(isColumnWord)) break;
+  }
+  return first;
 }
+
+type Page = { lines: string[]; start: number; rows: Map<number, Row> };
+
+/**
+ * Each page's rows and where its table starts. A table heading settles both:
+ * nothing above it is a row, whatever it begins with. A later page without one
+ * takes only lines laid out like the rows before it; page 1 takes any row.
+ */
+function layoutOf(lines: PdfLine[]): Page[] {
+  const dates = new Set<number>();
+  const ends = new Set<number>();
+  const alike = (row: Row) =>
+    [...dates].some((date) => near(date, row.date)) &&
+    row.ends.some((end) => [...ends].some((known) => near(known, end)));
+
+  return pagesOf(lines).map((page, number) => {
+    const heading = page.findIndex(isTableHeading);
+    const rows = new Map<number, Row>();
+    page.forEach((text, i) => {
+      const row = i > heading ? rowIn(text) : null;
+      if (row && (heading >= 0 || number === 0 || alike(row))) rows.set(i, row);
+    });
+    for (const row of rows.values()) {
+      dates.add(row.date);
+      for (const end of row.ends) ends.add(end);
+    }
+    const [first] = rows.keys();
+    const start =
+      heading >= 0
+        ? heading
+        : first === undefined
+          ? page.length
+          : headingAbove(page, first);
+    return { lines: page, start, rows };
+  });
+}
+
+/** Page 1 above its table: where the account and the owner are named. */
+const headerOf = ([first]: Page[]): string[] =>
+  first?.lines.slice(0, first.start) ?? [];
 
 /**
  * The one account the statement is for, from the last four digits of a number
@@ -176,7 +281,7 @@ export function findStatementAccount(
   const labelled = new Set<string>();
   const plain = new Set<string>();
   let hasLabel = false;
-  for (const line of headerOf(lines)) {
+  for (const line of headerOf(layoutOf(lines))) {
     for (const { value, kind } of numbersIn(line)) {
       if (kind !== "account" && kind !== "plain") continue;
       hasLabel ||= kind === "account";
@@ -191,37 +296,74 @@ export function findStatementAccount(
   return found.size === 1 ? ([...found][0] ?? null) : null;
 }
 
+/** A line's text without spaces and punctuation, to compare wordings. */
+const squash = (text: string) =>
+  text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/** Whether a line says again what the header said. */
+function repeatOf(header: string[]): (text: string) => boolean {
+  const pieces = header
+    .flatMap((line) => [...line.matchAll(PIECE)])
+    .map((m) => squash(m[0]));
+  const long = [...new Set(pieces.filter((piece) => piece.length >= 8))];
+  const all = pieces.join(" ");
+  return (text) => {
+    const said = squash(text);
+    return (
+      (said.length >= 6 && all.includes(said)) ||
+      long.some((piece) => said.includes(piece))
+    );
+  };
+}
+
+/** Whether a line under a row is more of that row's narration. */
+function wraps(
+  row: Row,
+  text: string,
+  repeats: (text: string) => boolean,
+): boolean {
+  const indent = text.search(/\S/);
+  return (
+    row.narration !== undefined &&
+    (near(indent, row.narration) || indent === row.reference) &&
+    !DATE.test(text) &&
+    !STARTS_WITH_BALANCE.test(text) &&
+    !ADDRESSEE.test(text) &&
+    !PIN_LAST.test(text) &&
+    !repeats(text)
+  );
+}
+
 /** One page's lines that may be sent, before masking. */
-function tableOf(page: string[]): string[] {
-  const start = tableStart(page) ?? page.length;
+function tableOf(
+  { lines, start, rows }: Page,
+  repeats: (text: string) => boolean,
+): string[] {
   const kept: string[] = [];
-  let dateColumn = 0;
-  // How many more lines may wrap from the row above; none until a row.
-  let wraps = 0;
-  page.forEach((text, i) => {
-    const column = rowDateColumn(text);
-    const inside = i >= start;
-    if (inside && column !== null) {
+  // The row that the next line may wrap from, and how many more may.
+  let above: Row | undefined;
+  let room = 0;
+  lines.forEach((text, i) => {
+    const row = rows.get(i);
+    if (row) {
       kept.push(text);
-      dateColumn = column;
-      wraps = MAX_WRAPPED;
+      above = row;
+      room = MAX_WRAPPED;
       return;
     }
-    if (inside && isHeading(text)) {
+    if (i >= start && isHeading(text)) {
       kept.push(columnWords(text));
-      wraps = 0;
+      above = undefined;
       return;
     }
     const fact = factIn(text);
-    const wrapped =
-      wraps > 0 && text.search(/\S/) > dateColumn && !DATE.test(text);
-    if (wrapped && !fact?.figure) {
+    if (above && room > 0 && !fact?.figure && wraps(above, text, repeats)) {
       kept.push(text);
-      wraps--;
+      room--;
       return;
     }
     if (fact) kept.push(fact.text);
-    wraps = 0;
+    above = undefined;
   });
   return kept;
 }
@@ -234,8 +376,10 @@ export function statementTable(
   lines: PdfLine[],
   owner: { name: string; emails: string[] },
 ): string[] {
-  const pages = pagesOf(lines);
-  if (!pages.some((page) => page.some(isRow))) return [];
-  const mask = masker(headerOf(lines), owner);
-  return pages.flatMap(tableOf).map(mask);
+  const pages = layoutOf(lines);
+  if (!pages.some((page) => page.rows.size > 0)) return [];
+  const header = headerOf(pages);
+  const mask = masker(header, owner);
+  const repeats = repeatOf(header);
+  return pages.flatMap((page) => tableOf(page, repeats)).map(mask);
 }

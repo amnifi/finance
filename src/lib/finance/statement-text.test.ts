@@ -392,6 +392,122 @@ describe("review findings", () => {
   });
 });
 
+describe("review round 2", () => {
+  const heading = at([0, "Date"], [12, "Description"], [40, "Amount"]);
+  const shop = at([0, "04/12/2026"], [12, "SHOP"], [40, "250.00"]);
+  const account = [{ id: "a", last4: "1234" }];
+
+  it.each([
+    [
+      at([0, "Statement Date"], [18, "Total Due"], [32, "Minimum Due"]),
+      at([0, "15/12/2026"], [18, "2,000.00"], [32, "100.00"]),
+    ],
+    [at([0, "05/12/2026"], [13, "Statement"], [24, "1,00,000.00"])],
+  ])("1: a dated box above the headings is not a row (%#)", (...box) => {
+    const text = [
+      ...box,
+      at([6, "MEENA KUMARI"]),
+      at([6, "12 MG Road"]),
+      "Card No: XXXX 1234",
+      heading,
+      shop,
+    ].map((t) => row(t));
+    const sent = statementTable(text, owner);
+    expect(sent.join("\n")).not.toMatch(/meena|mg road|1234|15\/12|05\/12/i);
+    expect(sent.slice(-2)).toEqual([heading, shop]);
+    expect(findStatementAccount(text, account)).toBe("a");
+  });
+
+  it("1: takes rows of a page without headings only in the same columns", () => {
+    const next = at([0, "05/12/2026"], [12, "FUEL"], [40, "100.00"]);
+    const sent = statementTable(
+      [
+        row(heading),
+        row(shop),
+        row(at([8, "06/12/2026"], [20, "MEENA KUMARI"], [40, "100.00"]), 2),
+        row(at([0, "07/12/2026"], [12, "12 MG Road"], [60, "100.00"]), 2),
+        row(next, 2),
+      ],
+      owner,
+    );
+    expect(sent).toEqual([heading, shop, next]);
+  });
+
+  const wrapped = (...after: string[]) => {
+    const first = at(
+      [0, "02/12/26"],
+      [12, "UPI-STORE"],
+      [40, "612345678901"],
+      [60, "250.00"],
+    );
+    const sent = statementTable(
+      ["12 Lotus Towers, Baner", heading, first, ...after].map((t) => row(t)),
+      owner,
+    );
+    return sent.slice(2);
+  };
+
+  it.each([
+    at([12, "to the store"]),
+    at([14, "to the store"]),
+    at([40, "REF"]),
+  ])("2: keeps the wrapped line %j", (line) => {
+    expect(wrapped(line)).toEqual([line]);
+  });
+
+  it.each([
+    at([20, "MEENA KUMARI"]),
+    at([50, "MEENA KUMARI"]),
+    at([12, "12, Lotus Towers - Baner"]),
+    at([12, "Pune 411045"]),
+    at([12, "Nominee: MEENA"]),
+    at([12, "Joint Holder RAVI"]),
+    at([12, "Address: MG Road"]),
+    at([12, "S/O RAVI KUMAR"]),
+    at([12, "C/O MEENA"]),
+  ])("2: drops %j and everything wrapped after it", (line) => {
+    expect(wrapped(line, at([12, "more"]))).toEqual([]);
+  });
+
+  it("2: stops wrapping at a gap or a total", () => {
+    expect(wrapped("left of it", at([12, "more"]))).toEqual([]);
+    expect(wrapped(at([12, "Total Due"]), at([12, "more"]))).toEqual([
+      at([12, "Total Due"]),
+    ]);
+    expect(wrapped(at([12, "Total for MEENA"]))).toEqual([at([12, "Total"])]);
+  });
+
+  it.each([
+    "Total Outstanding   2,000.00",
+    "Outstanding Balance   2,000.00",
+    "Total Debit   250.00",
+    "Total Debits   250.00",
+    "Total Credits : 5,000.00",
+    "Total Withdrawals   250.00",
+    "Total Deposits   5,000.00",
+    "Balance as on 31/12/26   9,750.00",
+    "Payment Due Date 05/01/2027",
+  ])("3: keeps %s whole", (line) => {
+    expect(sentFrom(line, ROW)).toBe([line, ROW].join("\n"));
+  });
+
+  it("3: keeps the figure in place after a unit is cut", () => {
+    const line = at([0, "Closing Balance (in Rs.)"], [40, "9,750.00"]);
+    expect(sentFrom(ROW, line)).toBe(
+      [ROW, at([0, "Closing Balance"], [40, "9,750.00"])].join("\n"),
+    );
+  });
+
+  it.each(["(080) 12345678", "+91 80 1234 5678", "9876 543 210"])(
+    "4: hides the phone %s",
+    (phone) => {
+      const sent = sentFrom(`02/12/26   CALL ${phone}   250.00`);
+      expect(sent).toContain("[hidden]");
+      expect(squash(sent)).not.toContain(squash(phone).slice(-7));
+    },
+  );
+});
+
 describe("whole statements", () => {
   const person = {
     name: "Asha Sample",
@@ -445,6 +561,7 @@ describe("whole statements", () => {
           [84, "5,000.00"],
           [96, "14,750.00"],
         ),
+        at([12, "Baner Road, Pune 411045"]),
         at([0, "Flat 4, Lotus Towers"], [60, "Page 1 of 2"]),
       ],
       [
@@ -456,7 +573,7 @@ describe("whole statements", () => {
           [70, "750.00"],
           [96, "14,000.00"],
         ),
-        at([12, "Closing Balance"], [96, "14,000.00"]),
+        at([12, "Closing Balance (in Rs.)"], [96, "14,000.00"]),
         at([12, "This is a computer generated statement"]),
         at([0, "Registered office: 9 MG Road, Mumbai 400001"]),
       ],
@@ -537,7 +654,8 @@ describe("whole statements", () => {
         at([0, "03/12/2026"], [12, "PAYMENT RECEIVED"], [80, "2,000.00 Cr"]),
         at([0, "04/12/2026"], [12, "SAMPLE MART PUNE"], [82, "1,200.50"]),
         at([0, "09/12/2026"], [12, "FUEL card **4321"], [84, "799.50"]),
-        at([60, "Total"], [82, "2,000.00"]),
+        at([30, "MEENA KUMARI, 12 MG Road"]),
+        at([60, "Total Outstanding"], [82, "2,000.00"]),
         at([0, "asha.sample@example.com"], [60, "Reward points 1200"]),
       ],
       [
@@ -554,7 +672,7 @@ describe("whole statements", () => {
       at([0, "03/12/2026"], [12, "PAYMENT RECEIVED"], [80, "2,000.00 Cr"]),
       at([0, "04/12/2026"], [12, "[hidden] MART PUNE"], [82, "1,200.50"]),
       at([0, "09/12/2026"], [12, "FUEL card [hidden]"], [84, "799.50"]),
-      at([60, "Total"], [82, "2,000.00"]),
+      at([60, "Total Outstanding"], [82, "2,000.00"]),
     ]);
     expectNone(sent, [
       "asha",
@@ -565,6 +683,94 @@ describe("whole statements", () => {
       "4321",
       "1800",
     ]);
+  });
+});
+
+describe("a card statement with a summary box and a payment slip", () => {
+  it("sends the table and its totals only", () => {
+    const person = { name: "Asha Sample", emails: ["asha@example.com"] };
+    const heading = at(
+      [0, "Date"],
+      [12, "Transaction Description"],
+      [50, "Ref No"],
+      [80, "Amount"],
+    );
+    const text = [
+      [
+        at([0, "SAMPLE BANK CREDIT CARD"]),
+        at([0, "Statement Date"], [40, "Total Due"], [70, "Minimum Due"]),
+        at([0, "15/12/2026"], [40, "2,000.00"], [70, "100.00"]),
+        at([6, "MEENA KUMARI"]),
+        at([6, "12 MG Road"]),
+        at([6, "Indiranagar, Bengaluru 560038"]),
+        at([0, "Card No: XXXX 4321"], [40, "Payment Due Date 05/01/2027"]),
+        heading,
+        at([12, "Previous Balance"], [80, "1,000.00"]),
+        at(
+          [0, "03/12/2026"],
+          [12, "PAYMENT RECEIVED"],
+          [50, "N339260012345"],
+          [78, "1,000.00 Cr"],
+        ),
+        at(
+          [0, "04/12/2026"],
+          [12, "AMAZON PAY INDIA"],
+          [50, "612345678901"],
+          [80, "1,200.50"],
+        ),
+        at([12, "BANGALORE IN"]),
+        at([50, "ORDER 4417"]),
+        at([12, "MEENA KUMARI"]),
+        at([12, "12 MG Road"]),
+      ],
+      [
+        at([0, "Asha Sample"], [60, "Card No: XXXX 4321"]),
+        at([0, "09/12/2026"], [12, "FUEL STATION"], [82, "799.50"]),
+        at([12, "Total Debits"], [80, "2,000.00"]),
+        at([20, "PAYMENT SLIP"]),
+        at([20, "Asha Sample"], [60, "Card No 5522 1111 2222 4321"]),
+        at([20, "12 MG Road, Indiranagar"]),
+        at([20, "Cheque No ______"], [60, "Call (080) 12345678"]),
+        at([8, "15/12/2026"], [20, "Total Due"], [60, "2,000.00"]),
+      ],
+    ].flatMap((page, i) => page.map((t) => row(t, i + 1)));
+
+    const sent = statementTable(text, person);
+    expect(sent).toEqual([
+      at([40, "Total Due"], [70, "Minimum Due"]),
+      at([40, "Payment Due Date 05/01/2027"]),
+      heading,
+      at([12, "Previous Balance"], [80, "1,000.00"]),
+      at(
+        [0, "03/12/2026"],
+        [12, "PAYMENT RECEIVED"],
+        [50, "N339260012345"],
+        [78, "1,000.00 Cr"],
+      ),
+      at(
+        [0, "04/12/2026"],
+        [12, "AMAZON PAY INDIA"],
+        [50, "612345678901"],
+        [80, "1,200.50"],
+      ),
+      at([12, "BANGALORE IN"]),
+      at([50, "ORDER 4417"]),
+      at([0, "09/12/2026"], [12, "FUEL STATION"], [82, "799.50"]),
+      at([12, "Total Debits"], [80, "2,000.00"]),
+      at([20, "Total Due"], [60, "2,000.00"]),
+    ]);
+    const all = squash(sent.join(" "));
+    for (const detail of [
+      "asha",
+      "meena",
+      "MG Road",
+      "Indiranagar",
+      "560038",
+      "4321",
+      "080 12345678",
+    ])
+      expect(all).not.toContain(squash(detail));
+    expect(findStatementAccount(text, [{ id: "c", last4: "4321" }])).toBe("c");
   });
 });
 
