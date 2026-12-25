@@ -781,19 +781,20 @@ describe("retrying a statement", () => {
     expect(JSON.stringify(await audits(person))).not.toContain(VALUE.trim());
   });
 
-  it("refuses an account other than the one the sender is set to", async () => {
+  it("takes another account than the sender's, for that statement only", async () => {
     const person = await seedPerson();
-    const source = await seedSource(person, {
-      accountId: await seedAccount(person),
-    });
-    const id = await seedStatement(person, source, "unreadable");
+    const set = await seedAccount(person);
+    const source = await seedSource(person, { accountId: set });
+    const id = await seedStatement(person, source, "needs_account");
     const accountId = await seedAccount(person);
     expect(await as(person, () => retryStatement({ id, accountId }))).toEqual({
-      ok: false,
-      error:
-        "This sender is set to another account. Change the account on the sender first.",
+      ok: true,
     });
-    expect((await statementRow(id)).status).toBe("unreadable");
+    expect(await statementRow(id)).toMatchObject({
+      status: "reading",
+      accountId,
+    });
+    expect((await sourceRow(source)).accountId).toBe(set);
   });
 
   it.each([

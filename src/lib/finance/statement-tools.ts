@@ -496,7 +496,9 @@ const retryStatementTool = tool({
         accountId: input.accountId ?? undefined,
         secretId: input.secretId ?? undefined,
       }),
-      "Statement queued to be read again.",
+      input.accountId
+        ? "Statement queued to be read again. The account passed counts for this statement only; the sender keeps its own."
+        : "Statement queued to be read again.",
     ),
 });
 

@@ -427,11 +427,12 @@ async function settle(
   statement: FinanceStatement,
   status: FinanceStatementStatus,
   error: string | null,
-  accountId?: string,
 ): Promise<void> {
+  // The account is left alone: until a statement is checked, the one on it is
+  // the owner's answer, and it outranks the sender's.
   await db
     .update(financeStatements)
-    .set({ status, error, accountId })
+    .set({ status, error })
     .where(readable(statement));
 }
 
@@ -581,6 +582,7 @@ async function read(statement: FinanceStatement): Promise<void> {
     .select({
       id: financeAccounts.id,
       type: financeAccounts.type,
+      name: financeAccounts.name,
       last4: financeAccounts.last4,
     })
     .from(financeAccounts)
@@ -592,18 +594,32 @@ async function read(statement: FinanceStatement): Promise<void> {
         eq(financeAccounts.currency, "INR"),
       ),
     );
-  // The sender's account, one the owner chose for this statement, or the one
+  // One the owner chose for this statement, the sender's account, or the one
   // the statement names. Looked up among the owner's own.
-  const accountId =
-    source.accountId ??
-    statement.accountId ??
-    findStatementAccount(pdf.lines, accounts);
+  const named = findStatementAccount(pdf.lines, accounts);
+  const accountId = statement.accountId ?? source.accountId ?? named;
   const account = accounts.find((a) => a.id === accountId);
   if (!account) {
     return settle(
       statement,
       "needs_account",
       "Couldn't tell which account this statement is for. Choose the account for this sender.",
+    );
+  }
+  // Two accounts at one bank mail from one address: the sender's choice must
+  // not put one account's statement on the other. Cards on one bill are one.
+  const other = accounts.find((a) => a.id === named);
+  if (
+    !statement.accountId &&
+    other &&
+    !(await poolMembersOf(db, ownerId, account.id)).includes(other.id)
+  ) {
+    const say = (a: typeof account) =>
+      a.last4 ? `${a.name} ··${a.last4}` : a.name;
+    return settle(
+      statement,
+      "needs_account",
+      `This statement is for ${say(other)}, but its sender is set to ${say(account)}. Choose the account for this statement, or change it on the sender.`,
     );
   }
 
@@ -625,7 +641,7 @@ async function read(statement: FinanceStatement): Promise<void> {
   const kind = account.type === "credit_card" ? "card" : "bank";
   const extracted = await extractStatement(ownerId, table, kind);
   if (!extracted.ok) {
-    return settle(statement, extracted.kind, extracted.reason, account.id);
+    return settle(statement, extracted.kind, extracted.reason);
   }
   await write(statement, account.id, extracted.statement);
 }

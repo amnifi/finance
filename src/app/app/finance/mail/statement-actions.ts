@@ -535,12 +535,6 @@ export async function retryStatement(input: {
   if (accountId) {
     const problem = await accountProblem(ctx.ownerId, accountId);
     if (problem) return refuse(problem);
-    // The sender's account wins when it is read, so another would be ignored.
-    if (source.accountId && source.accountId !== accountId) {
-      return refuse(
-        "This sender is set to another account. Change the account on the sender first.",
-      );
-    }
   }
   const secretId = input.secretId || undefined;
   if (secretId) {

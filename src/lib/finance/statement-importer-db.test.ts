@@ -580,6 +580,116 @@ describe("reading a statement", () => {
     ).toEqual([]);
   });
 
+  it("asks when the PDF names another account than the sender's", async () => {
+    const s = await setup();
+    const other = await seedAccount(s.owner, {
+      name: "Household",
+      last4: "9999",
+    });
+    await db
+      .update(financeStatementSources)
+      .set({ accountId: other })
+      .where(eq(financeStatementSources.id, s.source));
+
+    const id = await readOne(s);
+
+    expect(await statement(id)).toMatchObject({
+      status: "needs_account",
+      error:
+        "This statement is for Salary ··1234, but its sender is set to Household ··9999. Choose the account for this statement, or change it on the sender.",
+      accountId: null,
+    });
+    expect(await linesOf(id)).toEqual([]);
+    expect(await booksOf(s.owner)).toEqual([]);
+    expect(extractStatement).not.toHaveBeenCalled();
+
+    // The owner's answer for this statement wins over the sender.
+    await db
+      .update(financeStatements)
+      .set({ accountId: s.account, status: "reading", error: null })
+      .where(eq(financeStatements.id, id));
+    await readStatement(id);
+
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      accountId: s.account,
+    });
+  });
+
+  it("goes by the sender's account when the PDF names another card on its bill", async () => {
+    const s = await setup();
+    const bankId = randomUUID();
+    const groupId = randomUUID();
+    await db
+      .insert(financeInstitutions)
+      .values({ id: bankId, userId: s.owner, name: "Sample Bank" });
+    await db.insert(financeCreditLimitGroups).values({
+      id: groupId,
+      userId: s.owner,
+      institutionId: bankId,
+      name: "Shared",
+      creditLimit: 1_000_000,
+    });
+    const card = {
+      type: "credit_card" as const,
+      institutionId: bankId,
+      limitGroupId: groupId,
+    };
+    // The PDF names 4321.
+    await seedAccount(s.owner, {
+      ...card,
+      name: "One",
+      last4: "4321",
+      dueDay: 20,
+    });
+    const two = await seedAccount(s.owner, {
+      ...card,
+      name: "Two",
+      last4: "8765",
+    });
+    await db
+      .update(financeStatementSources)
+      .set({ accountId: two })
+      .where(eq(financeStatementSources.id, s.source));
+
+    const id = await readOne(s, "card-aes128");
+
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      accountId: two,
+    });
+  });
+
+  it("follows a sender's new account after a read that failed", async () => {
+    const s = await setup();
+    const old = await seedAccount(s.owner, { name: "Old", last4: null });
+    const sender = (accountId: string | null) =>
+      db
+        .update(financeStatementSources)
+        .set({ accountId })
+        .where(eq(financeStatementSources.id, s.source));
+    await sender(old);
+    vi.mocked(extractStatement).mockResolvedValueOnce({
+      ok: false,
+      reason: "No transactions were found.",
+      kind: "unreadable",
+    });
+    // Names 1234, which is Salary's: "Old" has no number to disagree with.
+    await db
+      .update(financeAccounts)
+      .set({ last4: null })
+      .where(eq(financeAccounts.id, s.account));
+    const id = await readOne(s);
+
+    await sender(s.account);
+    await readStatement(id);
+
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      accountId: s.account,
+    });
+  });
+
   it.each([
     ["not_balanced", "The lines don't add up to the closing balance."],
     ["unreadable", "No transactions were found."],
@@ -598,7 +708,8 @@ describe("reading a statement", () => {
       expect(await statement(id)).toMatchObject({
         status: kind,
         error: reason,
-        accountId: s.account,
+        // Only the owner's answer is kept on a statement that isn't checked.
+        accountId: null,
       });
       expect(await linesOf(id)).toEqual([]);
       expect(await booksOf(s.owner)).toEqual([]);
