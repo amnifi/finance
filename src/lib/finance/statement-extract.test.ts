@@ -21,7 +21,7 @@ const HEADING =
 const OPENING =
   "            Opening Balance                                               10,000.00";
 const STORE =
-  "02/12/26    UPI-SAMPLE STORE       612345678901     250.00                 9,750.00";
+  "02/12/26    UPI-SAMPLE STORE       612345678901    250.00                  9,750.00";
 const WRAP = "            payment to sample@okbank";
 const EMPLOYER =
   "05/12/26    NEFT SAMPLE EMPLOYER   N339260012345               5,000.00   14,750.00";
@@ -1134,7 +1134,8 @@ describe("dates and rows as printed", () => {
     "Date        Narration              Debits        Credits    Balance",
   ])("knows the columns of %s", async (heads) => {
     const found = /Withdrawal Amt\.|Withdrawals|Charges|Debits/.exec(heads);
-    const out = (found?.index ?? 0) + (found?.[0].length ?? 0);
+    // The figure ends just under the start of the column's name.
+    const out = (found?.index ?? 0) + 5;
     const spentLine = `${"02/12/26    SAMPLE".padEnd(out - 6)}250.00`;
     const lines = [
       heads,
@@ -1339,9 +1340,11 @@ describe("columns found from the whole table", () => {
         if (!truth.ok) refused.push(`${name}: ${layout.name}`);
       }
     }
-    // A printed opening, or a heading over its own figures, always proves it.
+    // A printed opening, or paise under a right heading, always proves it.
     expect(
-      refused.filter((r) => !r.includes("no ends") || r.includes("right")),
+      refused.filter(
+        (r) => !r.includes("no ends") || /right \d+ paise/.test(r),
+      ),
     ).toEqual([]);
   });
 
@@ -1373,7 +1376,7 @@ describe("columns read from a rendered PDF", () => {
   /** Text at a point; every Courier glyph is 0.6 of its size wide. */
   type Drawn = { x: number; y: number; text: string; size?: number };
 
-  function makePdf(drawn: Drawn[]): Uint8Array {
+  function makePdf(drawn: Drawn[], font = "Courier"): Uint8Array {
     const content = drawn
       .map(
         ({ x, y, text, size = 9 }) =>
@@ -1383,7 +1386,7 @@ describe("columns read from a rendered PDF", () => {
     const objects = [
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
-      "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+      `<< /Type /Font /Subtype /Type1 /BaseFont /${font} >>`,
       "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F0 3 0 R >> >> /Contents 5 0 R >>",
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ];
@@ -1399,8 +1402,8 @@ describe("columns read from a rendered PDF", () => {
     return new TextEncoder().encode(pdf);
   }
 
-  async function rendered(drawn: Drawn[]): Promise<string[]> {
-    const result = await readPdf(makePdf(drawn), null);
+  async function rendered(drawn: Drawn[], font?: string): Promise<string[]> {
+    const result = await readPdf(makePdf(drawn, font), null);
     if (!result.ok) throw new Error(result.reason);
     return result.lines.map((l) => l.text);
   }
@@ -1604,5 +1607,191 @@ describe("columns read from a rendered PDF", () => {
     expect(table[1]).toContain("N 25,000");
     const claim = [row(2, "02", "debit", "25,000")];
     expect(await reasonOf(claim, table)).toMatch(/opening balance/);
+  });
+
+  /** Helvetica's glyph widths, in thousandths of the size. */
+  const HELVETICA: [string, number][] = [
+    ["ijl", 222],
+    [" .,ftI/", 278],
+    ["r()-", 333],
+    ["cksvxyz", 500],
+    ["FTZ", 611],
+    ["ABEKPSVXY&", 667],
+    ["CDHNRUw", 722],
+    ["GOQ", 778],
+    ["M", 833],
+    ["m", 833],
+    ["W", 944],
+  ];
+  const helvetica = (text: string, size: number) =>
+    ([...text].reduce(
+      (sum, c) =>
+        sum + (HELVETICA.find(([chars]) => chars.includes(c))?.[1] ?? 556),
+      0,
+    ) *
+      size) /
+    1000;
+
+  /**
+   * Only credits in small print, left-aligned in a column that starts just past
+   * the word heading the debits.
+   */
+  async function tight(
+    debit: string,
+    size: number,
+    paise: boolean,
+    head: "right" | "centre",
+  ) {
+    const column = 200 + helvetica(debit, size) + 3;
+    const spare = 60 - helvetica("Credit", size);
+    const rows = [
+      { day: "01", amount: 5, balance: START + 5 },
+      { day: "02", amount: 12, balance: START + 17 },
+      { day: "03", amount: 40, balance: START + 57 },
+    ];
+    const drawn = [
+      { x: 30, y: 700, text: "Date" },
+      { x: 80, y: 700, text: "Narration" },
+      { x: 200, y: 700, text: debit },
+      {
+        x: column + (head === "right" ? spare : spare / 2),
+        y: 700,
+        text: "Credit",
+      },
+      { x: 330, y: 700, text: "Balance" },
+      ...rows.flatMap((r, i) => {
+        const y = 680 - i * 20;
+        return [
+          { x: 30, y, text: `${r.day}/12/26` },
+          { x: 80, y, text: "UPI SAMPLE" },
+          { x: column, y, text: money(r.amount, paise) },
+          { x: 330, y, text: money(r.balance, paise) },
+        ];
+      }),
+    ];
+    const table = await rendered(
+      drawn.map((d) => ({ ...d, size })),
+      "Helvetica",
+    );
+    return (first: "debit" | "credit") =>
+      reasonOf(
+        rows.map((r, i) =>
+          row(i + 2, r.day, i ? "credit" : first, money(r.amount, paise)),
+        ),
+        table,
+      );
+  }
+
+  it.each(
+    ["Debit", "Withdrawal Amt.", "Withdrawal Amt.(INR)"].flatMap((debit) =>
+      [5, 6, 7].flatMap((size) =>
+        [false, true].flatMap((paise) =>
+          (["right", "centre"] as const).map((head) => ({
+            debit,
+            size,
+            paise,
+            head,
+          })),
+        ),
+      ),
+    ),
+  )(
+    "refuses a flipped oldest row in tight small print: $debit, $size pt, paise $paise, $head Credit",
+    async ({ debit, size, paise, head }) => {
+      const claim = await tight(debit, size, paise, head);
+      expect(await claim("debit")).not.toBeNull();
+    },
+  );
+
+  const HEADS: Record<string, [string, string?][]> = {
+    "one line": [["Debit"], ["Credit"], ["Balance"]],
+    "two lines": [
+      ["Withdrawal", "Amt."],
+      ["Deposit", "Amt."],
+      ["Balance", "(INR)"],
+    ],
+  };
+  it.each(
+    [7, 8, 9].flatMap((size) =>
+      ALIGNS.flatMap((align) =>
+        Object.keys(HEADS).map((lines) => ({ size, align, lines })),
+      ),
+    ),
+  )(
+    "accepts an ordinary statement with no opening: $size pt, $align headings on $lines",
+    async ({ size, align, lines }) => {
+      const cell = (column: number, text: string, how: Align) => {
+        const spare = 80 - helvetica(text, size);
+        const shift = { left: 0, right: spare, centre: spare / 2 }[how];
+        return { x: 220 + column * 90 + shift, text };
+      };
+      const rows = [
+        { day: "02", way: "debit", amount: 250, balance: START - 250 },
+        { day: "03", way: "credit", amount: 5000, balance: START + 4750 },
+        { day: "04", way: "debit", amount: 75, balance: START + 4675 },
+      ] as const;
+      const heads = HEADS[lines];
+      const texts = [
+        [
+          { x: 30, text: "Date" },
+          { x: 90, text: "Narration" },
+          ...heads.map(([top], i) => cell(i, top, align)),
+        ],
+        ...(lines === "two lines"
+          ? [heads.map(([, under], i) => cell(i, under ?? "", align))]
+          : []),
+        ...rows.map((r) => [
+          { x: 30, text: `${r.day}/12/26` },
+          { x: 90, text: "SAMPLE" },
+          cell(r.way === "debit" ? 0 : 1, money(r.amount, true), "right"),
+          cell(2, money(r.balance, true), "right"),
+        ]),
+      ];
+      const table = await rendered(
+        texts.flatMap((line, i) =>
+          line.map((t) => ({ ...t, y: 700 - i * 20, size })),
+        ),
+        "Helvetica",
+      );
+      const first = table.length - rows.length + 1;
+      const answered = rows.map((r, i) =>
+        row(first + i, r.day, r.way, money(r.amount, true)),
+      );
+      expect(await reasonOf(answered, table)).toBeNull();
+    },
+  );
+
+  it("does not take a whole figure's cut end for its place in 5pt print", async () => {
+    // Times digits are 2.5pt wide here, narrower than a character of the line,
+    // so a figure placed by its left edge runs past where it is printed.
+    const lines = [
+      { x: 272.5, amount: "1,500", balance: "49,98,500" },
+      { x: 281.25, amount: "5", balance: "49,98,495" },
+      { x: 281.25, amount: "1", balance: "49,98,494" },
+    ];
+    const drawn = [
+      { x: 30, y: 700, text: "Date" },
+      { x: 90, y: 700, text: "Narration" },
+      { x: 250, y: 700, text: "Debit" },
+      { x: 284.75, y: 700, text: "Credit Amount in Indian Rupees" },
+      { x: 420, y: 700, text: "Balance" },
+      ...lines.flatMap(({ x, amount, balance }, i) => {
+        const y = 680 - i * 20;
+        return [
+          { x: 30, y, text: `0${i + 2}/12/26` },
+          { x: 90, y, text: "SAMPLE" },
+          { x, y, text: amount },
+          { x: 420, y, text: balance },
+        ];
+      }),
+    ];
+    const table = await rendered(
+      drawn.map((d) => ({ ...d, size: 5 })),
+      "Times-Roman",
+    );
+    const claim = lines.map(({ amount }, i) =>
+      row(i + 2, `0${i + 2}`, i ? "debit" : "credit", amount),
+    );
+    expect(await reasonOf(claim, table)).not.toBeNull();
   });
 });

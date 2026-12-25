@@ -86,6 +86,11 @@ export type Figure = {
   start: number;
   end: number;
   paise: boolean;
+  /**
+   * Placed by its right edge, so `end` is where it is printed. Otherwise only
+   * `start` is, and in small print `end` may fall either side of the truth.
+   */
+  byEnd: boolean;
   /** Clear of the text before it, so the renderer did not push it along. */
   spaced: boolean;
 };
@@ -116,7 +121,14 @@ function numbersIn(line: string): Figure[] {
     const start = m.index + prefix.length;
     const end = start + digits.length;
     const spaced = isSpaced(line, m.index);
-    return [{ minor, mark, start, end, paise: !!paise, spaced }];
+    // As `readPdf` aligns them: an amount with paise, alone or before others.
+    const byEnd =
+      !!paise &&
+      !prefix.includes("₹") &&
+      /^(?:$|\s{2}|\s[+-]?[\d,]+\.\d{2})/.test(
+        line.slice(m.index + m[0].length),
+      );
+    return [{ minor, mark, start, end, paise: !!paise, byEnd, spaced }];
   });
 }
 
