@@ -337,22 +337,11 @@ describe("extractStatement", () => {
     expect(await readWith({ ...answer, rows })).toMatchObject({ ok: false });
   });
 
-  it("refuses closing balances that disagree", async () => {
-    const rows = Array.from({ length: 45 }, () => STORE);
-    const cited = (from: number, to: number) =>
-      Array.from({ length: to - from + 1 }, (_, i) => ({
-        ...store,
-        line: from + i,
-      }));
-    reply(
-      { rows: cited(2, 40), closing: "14,750.00" },
-      { rows: cited(41, 46), closing: "9,750.00" },
-    );
-    const lines = [HEADING, ...rows, CLOSING, "Total 9,750.00"];
-    expect(await read(lines)).toMatchObject({
+  it("refuses a card's closing balances that disagree", async () => {
+    const lines = [...cardTable, "Total amount due 2,500.00"];
+    expect(await readWith(cardAnswer, lines, "card")).toMatchObject({
       reason: expect.stringMatching(/two different/),
     });
-    expect(chat).toHaveBeenCalledTimes(2);
   });
 
   it("works out a bank's opening from its running balances", async () => {
@@ -603,4 +592,407 @@ describe("extractStatement", () => {
       });
     },
   );
+});
+
+const NO_BALANCES = /balance on every line/;
+const FIRST_LINE = /first line can't be checked/;
+const MIXED = /Money in and money out/;
+
+/** Lays cells out so each ends where its heading does. */
+const columns = (
+  date: string,
+  words: string,
+  debit = "",
+  credit = "",
+  balance = "",
+) =>
+  `${date.padEnd(12)}${words.padEnd(30)}${debit.padStart(10)}${credit.padStart(12)}${balance.padStart(14)}`;
+const HEADS = columns("Date", "Narration", "Debit", "Credit", "Balance");
+const OPEN = "Opening Balance 10,000.00";
+const CLOSE = "Closing Balance 10,000.00";
+const out = columns("02/12/26", "SAMPLE STORE", "250.00", "", "9,750.00");
+const back = columns("03/12/26", "SAMPLE REFUND", "", "250.00", "10,000.00");
+const row = (
+  at: number,
+  day: string,
+  direction: "debit" | "credit",
+  amount: string,
+  extra: Row = {},
+): Row => ({
+  line: at,
+  date: `2026-12-${day}`,
+  [direction]: amount,
+  ...extra,
+});
+const reasonOf = async (
+  rows: Row[],
+  lines: string[],
+  kind: "bank" | "card" = "bank",
+) => {
+  const result = await readWith({ rows }, lines, kind);
+  return result.ok ? null : result.reason;
+};
+
+describe("directions are proven from the text", () => {
+  const pair = [HEADS, OPEN, out, back, CLOSE];
+  const right = [
+    row(3, "02", "debit", "250.00"),
+    row(4, "03", "credit", "250.00"),
+  ];
+  const swapped = [
+    row(3, "02", "credit", "250.00"),
+    row(4, "03", "debit", "250.00"),
+  ];
+
+  it("accepts a cancelling pair the right way round", async () => {
+    expect(await reasonOf(right, pair)).toBeNull();
+  });
+
+  it("reads balances the answer left out", async () => {
+    expect(await reasonOf(swapped, pair)).toMatch(/running balance/);
+  });
+
+  it("reads a middle balance the answer left out", async () => {
+    const more = columns("04/12/26", "SAMPLE CAFE", "100.00", "", "9,900.00");
+    const lines = [HEADS, OPEN, out, back, more, "Closing Balance 9,900.00"];
+    const rows = [
+      { ...swapped[0], balance: "9,750.00" },
+      swapped[1],
+      row(5, "04", "debit", "100.00", { balance: "9,900.00" }),
+    ];
+    expect(await reasonOf(rows, lines)).toMatch(/running balance/);
+  });
+
+  it("refuses a bank statement that prints no running balance", async () => {
+    const lines = pair.map((l) =>
+      l.replace(/ +9,750\.00$/, "").replace(/(250\.00) +10,000\.00$/, "$1"),
+    );
+    expect(await reasonOf(swapped, lines)).toMatch(NO_BALANCES);
+  });
+
+  it("refuses balances that don't meet the opening", async () => {
+    const lines = [HEADS, "Opening Balance 9,000.00", out, back, CLOSE];
+    expect(await reasonOf(right, lines)).toMatch(/₹1,000\.00 out/);
+  });
+
+  it("refuses a first balance that doesn't follow the opening", async () => {
+    const lines = [
+      HEADS,
+      OPEN,
+      columns("02/12/26", "SAMPLE STORE", "250.00", "", "8,750.00"),
+      columns("03/12/26", "SAMPLE REFUND", "", "250.00", "9,000.00"),
+      CLOSE,
+    ];
+    expect(await reasonOf(right, lines)).toMatch(/balance/);
+  });
+
+  it("follows a newest-first statement", async () => {
+    const lines = [HEADS, OPEN, back, out, CLOSE];
+    const rows = [
+      row(3, "03", "credit", "250.00"),
+      row(4, "02", "debit", "250.00"),
+    ];
+    expect(await reasonOf(rows, lines)).toBeNull();
+  });
+
+  it("accepts carry-forward lines on two pages", async () => {
+    const lines = [
+      HEADS,
+      OPEN,
+      out,
+      "Balance c/f 9,750.00",
+      HEADS,
+      "Balance b/f 9,750.00",
+      back,
+      CLOSE,
+    ];
+    const rows = [right[0], row(7, "03", "credit", "250.00")];
+    expect(await reasonOf(rows, lines)).toBeNull();
+  });
+
+  it("refuses a carry-forward that is no running balance", async () => {
+    const lines = [HEADS, OPEN, out, "Balance c/f 9,000.00", back, CLOSE];
+    const rows = [right[0], row(5, "03", "credit", "250.00")];
+    expect(await reasonOf(rows, lines)).toMatch(/running balances/);
+  });
+
+  it("takes balances only from lines that name them", async () => {
+    const lines = [HEADS, out, "Total 10,000.00"];
+    const result = await readWith(
+      { rows: [row(2, "02", "debit", "250.00")], opening: "10,000.00" },
+      lines,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      statement: { opening: 1_000_000, closing: 975_000 },
+    });
+  });
+
+  it("accepts an overdrawn statement marked (Dr)", async () => {
+    const lines = [
+      HEADS,
+      "Opening Balance 100.00(Dr)",
+      columns("02/12/26", "SAMPLE STORE", "250.00", "", "350.00 (Dr)"),
+      "Closing Balance 350.00 (Dr)",
+    ];
+    const statement = await statementOf(
+      { rows: [row(3, "02", "debit", "250.00")] },
+      lines,
+    );
+    expect(statement).toMatchObject({ opening: -10_000, closing: -35_000 });
+  });
+
+  it("reads a trailing minus as overdrawn", async () => {
+    const lines = [
+      HEADS,
+      "Opening Balance 100.00",
+      columns("02/12/26", "SAMPLE STORE", "250.00", "", "150.00-"),
+      "Closing Balance 150.00-",
+    ];
+    const statement = await statementOf(
+      { rows: [row(3, "02", "debit", "250.00")] },
+      lines,
+    );
+    expect(statement.closing).toBe(-15_000);
+  });
+
+  it("never takes a number from the wording for the amount", async () => {
+    const lines = [
+      HEADS,
+      OPEN,
+      columns("02/12/26", "SHOP NO 7", "250.00", "", "9,750.00"),
+      "Closing Balance 9,750.00",
+    ];
+    expect(await reasonOf([row(3, "02", "debit", "7")], lines)).toMatch(
+      /not printed/,
+    );
+  });
+});
+
+describe("a bank that prints no opening balance", () => {
+  const rows = (first: "debit" | "credit") => [
+    row(2, "02", first, "250.00"),
+    row(3, "03", "credit", "250.00"),
+  ];
+
+  it("accepts the first row under its own heading", async () => {
+    expect(await reasonOf(rows("debit"), [HEADS, out, back])).toBeNull();
+  });
+
+  it("refuses the first row flipped", async () => {
+    expect(await reasonOf(rows("credit"), [HEADS, out, back])).toMatch(
+      FIRST_LINE,
+    );
+  });
+
+  it("checks a single row against its heading", async () => {
+    const lines = [HEADS, out];
+    expect(await reasonOf([row(2, "02", "debit", "250.00")], lines)).toBeNull();
+    expect(await reasonOf([row(2, "02", "credit", "250.00")], lines)).toMatch(
+      FIRST_LINE,
+    );
+  });
+
+  it("refuses when either order explains the rows", async () => {
+    const same = back.replace("03/12/26", "02/12/26");
+    const rows = [
+      row(2, "02", "debit", "250.00"),
+      row(3, "02", "credit", "250.00"),
+    ];
+    expect(await reasonOf(rows, [HEADS, out, same])).toMatch(FIRST_LINE);
+  });
+
+  it("refuses a single amount column with no marks", async () => {
+    const lines = [
+      "Date        Narration          Amount     Balance",
+      "02/12/26    SAMPLE STORE       250.00    9,750.00",
+    ];
+    expect(await reasonOf([row(2, "02", "debit", "250.00")], lines)).toMatch(
+      FIRST_LINE,
+    );
+  });
+
+  it("lets a printed opening win", async () => {
+    const lines = [
+      HEADS,
+      "Opening Balance 9,500.00",
+      out,
+      "Closing Balance 9,750.00",
+    ];
+    expect(
+      await reasonOf([row(3, "02", "credit", "250.00")], lines),
+    ).toBeNull();
+  });
+});
+
+describe("card directions", () => {
+  const heads = "Date        Details                     Amount";
+  const card = (previous: string, rows: string[], total: string) => [
+    heads,
+    `Previous dues ${previous}`,
+    ...rows,
+    `Total amount due ${total}`,
+  ];
+  const buy = "02/12/26    SAMPLE STORE            1,500.00";
+  const pay = "05/12/26    PAYMENT RECEIVED        2,000.00";
+
+  it("refuses a mirrored card", async () => {
+    const lines = card("2,000.00", [buy, pay], "2,500.00");
+    const rows = [
+      row(3, "02", "credit", "1,500.00"),
+      row(4, "05", "debit", "2,000.00"),
+    ];
+    expect(await reasonOf(rows, lines, "card")).toMatch(/money in/);
+  });
+
+  it.each(["500.00 (Cr)", "500.00Cr", "500.00-"])(
+    "takes %s as money in",
+    async (printed) => {
+      const lines = card(
+        "2,000.00",
+        [`05/12/26    REFUND                  ${printed}`],
+        "1,500.00",
+      );
+      expect(
+        await reasonOf([row(3, "05", "credit", "500.00")], lines, "card"),
+      ).toBeNull();
+      expect(
+        await reasonOf([row(3, "05", "debit", "500.00")], lines, "card"),
+      ).toMatch(MIXED);
+    },
+  );
+
+  it("takes the mark from the amount, not the wording", async () => {
+    const lines = card(
+      "2,000.00",
+      ["05/12/26    REFUND OF 500.00   500.00 Cr"],
+      "1,500.00",
+    );
+    expect(
+      await reasonOf([row(3, "05", "credit", "500.00")], lines, "card"),
+    ).toBeNull();
+  });
+
+  it("refuses an unmarked credit when other rows are marked", async () => {
+    const lines = card("2,000.00", [buy, `${pay} Cr`], "1,500.00");
+    const rows = [
+      row(3, "02", "credit", "1,500.00"),
+      row(4, "05", "credit", "2,000.00"),
+    ];
+    expect(await reasonOf(rows, lines, "card")).toMatch(MIXED);
+  });
+
+  it("lets separate columns decide", async () => {
+    const lines = [
+      columns("Date", "Details", "Debit", "Credit"),
+      "Previous dues 2,000.00",
+      columns("05/12/26", "PAYMENT", "", "500.00"),
+      "Total amount due 1,500.00",
+    ];
+    expect(
+      await reasonOf([row(3, "05", "credit", "500.00")], lines, "card"),
+    ).toBeNull();
+    expect(
+      await reasonOf([row(3, "05", "debit", "500.00")], lines, "card"),
+    ).toMatch(MIXED);
+  });
+
+  it("never reads a minimum due as the total", async () => {
+    const lines = [
+      heads,
+      "Previous dues 2,000.00",
+      buy,
+      "Minimum amount due 3,500.00",
+    ];
+    expect(
+      await reasonOf([row(3, "02", "debit", "1,500.00")], lines, "card"),
+    ).toMatch(/not found/);
+  });
+});
+
+describe("whole rupees", () => {
+  const spent = columns("02/12/26", "SHOP NO 7", "250", "", "9,750");
+  const refund = columns("03/12/26", "SAMPLE REFUND", "", "250", "10,000");
+  const lines = [
+    HEADS,
+    "Opening Balance 10,000",
+    spent,
+    refund,
+    "Closing Balance 10,000",
+  ];
+
+  it("accepts a whole-rupee statement", async () => {
+    const statement = await statementOf(
+      {
+        rows: [row(3, "02", "debit", "250"), row(4, "03", "credit", "250")],
+      },
+      lines,
+    );
+    expect(statement.lines.map((l) => l.amount)).toEqual([25_000, 25_000]);
+  });
+
+  it("refuses when a cancelling pair is skipped", async () => {
+    const more = columns("04/12/26", "SAMPLE CAFE", "100", "", "9,900");
+    const long = [...lines.slice(0, 4), more, "Closing Balance 9,900"];
+    expect(await reasonOf([row(5, "04", "debit", "100")], long)).toMatch(
+      /left out/,
+    );
+  });
+
+  it("refuses when the columns can't be told apart", async () => {
+    const bare = ["02/12/26 SAMPLE STORE 250 9,750"];
+    expect(await reasonOf([row(1, "02", "debit", "250")], bare)).toMatch(
+      /told apart/,
+    );
+  });
+});
+
+describe("smaller checks", () => {
+  it.each(["-", "--", "", "0.00"])(
+    "reads %j as an empty column",
+    async (empty) => {
+      const rows = [{ ...store, credit: empty }, employer];
+      expect((await statementOf({ ...answer, rows })).lines).toHaveLength(2);
+    },
+  );
+
+  it.each(["STORE", "6123456", "SAMPLE"])(
+    "drops the reference %s",
+    async (reference) => {
+      const rows = [{ ...store, reference }, employer];
+      const statement = await statementOf({ ...answer, rows });
+      expect(statement.lines[0].reference).toBeNull();
+    },
+  );
+
+  it.each(["Payment due date 31/12/2026", "Printed on 31/12/2026"])(
+    "takes no period from %s",
+    async (printed) => {
+      const rows = [
+        { ...store, line: 4 },
+        { ...employer, line: 6 },
+      ];
+      const statement = await statementOf(
+        { ...answer, rows, period_end: "2026-12-31" },
+        [printed, ...table],
+      );
+      expect(statement.periodEnd).toBe("2026-12-05");
+    },
+  );
+
+  it("refuses a very long statement before asking", async () => {
+    const long = [HEADING, ...Array.from({ length: 2500 }, () => STORE)];
+    expect(await read(long)).toEqual({
+      ok: false,
+      reason: "This statement is too long to check.",
+    });
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("says the chunk is only part of a statement", async () => {
+    await statementOf(answer);
+    expect(vi.mocked(chat).mock.calls[0][0][0].content).toMatch(
+      /part of a statement.*only when the words/i,
+    );
+  });
 });
