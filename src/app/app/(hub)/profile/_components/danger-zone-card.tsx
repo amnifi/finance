@@ -25,6 +25,7 @@ import {
 import { Field, FieldContent, FieldLabel } from "@/components/ui/field";
 import { InlineAlert } from "@/components/ui/inline-alert";
 import { Input } from "@/components/ui/input";
+import { identifyForAnalytics } from "@/lib/analytics-identify";
 import { authClient } from "@/lib/auth-client";
 
 const DELETED_ITEMS = [
@@ -51,6 +52,7 @@ export function DangerZoneCard() {
         setError(deleteError.message ?? "Couldn’t delete your account.");
         return;
       }
+      identifyForAnalytics(null);
       window.location.href = "/login";
     });
   }

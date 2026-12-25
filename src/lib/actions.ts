@@ -38,6 +38,19 @@ const currentSession = cache(async () =>
   auth.api.getSession({ headers: await headers() }),
 );
 
+/**
+ * Who to link analytics to: the signed-in person's random id, or null. Not
+ * while an admin is impersonating them, whose visits aren't theirs.
+ */
+export async function analyticsPersonId(): Promise<string | null> {
+  try {
+    const current = await currentSession();
+    return current && !current.session.impersonatedBy ? current.user.id : null;
+  } catch {
+    return null; // Analytics never breaks a page.
+  }
+}
+
 /** Throws when there is no session — every server action needs a caller. */
 export async function requireUser() {
   const acting = actingUser.getStore();

@@ -1,4 +1,9 @@
 import { Worker } from "bullmq";
+import {
+  ANALYTICS_QUEUE,
+  type ForgetJob,
+  sendForget,
+} from "@/lib/analytics-forget";
 import { closeDb } from "@/lib/db";
 import { syncFinanceEmbeddings } from "@/lib/finance/embedding-store";
 import {
@@ -218,6 +223,19 @@ mailWorker.on("error", (error) => {
   console.error("[mail] queue error", error);
 });
 
+/** Deletes a person's analytics after their account. */
+const analyticsWorker = new Worker<ForgetJob>(
+  ANALYTICS_QUEUE,
+  (job) => sendForget(job.data.userId),
+  { connection: createRedis("bullmq") },
+);
+analyticsWorker.on("failed", (job, error) => {
+  console.error(`[analytics] deletion ${job?.id} failed: ${error.message}`);
+});
+analyticsWorker.on("error", (error) => {
+  console.error("[analytics] queue error", error);
+});
+
 worker.on("failed", (job, error) => {
   console.error(`[worker] ${job?.name ?? "unknown"} failed`, error);
 });
@@ -231,6 +249,7 @@ async function shutdown(signal: string) {
   console.log(`[worker] ${signal} received, shutting down`);
   await worker.close();
   await mailWorker.close();
+  await analyticsWorker.close();
   await queue.close();
   await closeMailQueue();
   await retentionLock.close();
@@ -264,6 +283,7 @@ main().catch(async (error) => {
   console.error("[worker] fatal", error);
   await worker.close(true).catch(() => {});
   await mailWorker.close(true).catch(() => {});
+  await analyticsWorker.close(true).catch(() => {});
   await queue.close().catch(() => {});
   await closeMailQueue().catch(() => {});
   await retentionLock.close().catch(() => {});

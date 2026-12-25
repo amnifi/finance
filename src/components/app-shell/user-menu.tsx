@@ -31,6 +31,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { isSiteAdmin } from "@/lib/admin/roles";
+import { identifyForAnalytics } from "@/lib/analytics-identify";
 import type { AppSlug } from "@/lib/app-slugs";
 import { authClient } from "@/lib/auth-client";
 import { initials } from "@/lib/initials";
@@ -96,6 +97,7 @@ export function UserMenu({
         });
         return;
       }
+      identifyForAnalytics(null);
       await clearPageCaches();
       router.push("/login");
       router.refresh();

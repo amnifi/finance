@@ -20,6 +20,7 @@ import { EmailCard } from "@/app/app/(hub)/profile/_components/email-card";
 import { PasswordCard } from "@/app/app/(hub)/profile/_components/password-card";
 import { ProfileDetailsCard } from "@/app/app/(hub)/profile/_components/profile-details-card";
 import { SessionsCard } from "@/app/app/(hub)/profile/_components/sessions-card";
+import { UsageAnalyticsCard } from "@/app/app/(hub)/profile/_components/usage-analytics-card";
 import { listConnectedApps } from "@/app/app/(hub)/profile/connected-apps-actions";
 import { UrlTabs } from "@/components/app-shell/url-tabs";
 import { PageHeader, StatusPill } from "@/components/brand/primitives";
@@ -165,6 +166,7 @@ export default async function ProfilePage({
 
         <TabsContent value="profile" className="space-y-4 lg:space-y-6">
           <ProfileDetailsCard user={{ name, email, image: image ?? null }} />
+          <UsageAnalyticsCard />
         </TabsContent>
 
         <TabsContent value="security" className="space-y-4 lg:space-y-6">
