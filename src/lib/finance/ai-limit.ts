@@ -11,6 +11,8 @@ export const AI_LIMITS = {
   action: 60,
   /** Requests reading imported mail, each up to `AI_MAIL_BATCH` emails. */
   mailBatch: 120,
+  /** Requests reading a statement, each a chunk of its lines. */
+  statement: 120,
   /** Searches turned into a vector; over it, search matches words only. */
   search: 300,
   /** `web_search` over MCP. */
