@@ -173,7 +173,8 @@ describe("statementTable", () => {
     const table = statementTable(bank, owner);
     expect(table.filter((l) => /Narration/.test(l))).toHaveLength(2);
     expect(table.filter((l) => /SAMPLE BANK/.test(l))).toHaveLength(0);
-    expect(table.filter((l) => /Statement period/.test(l))).toHaveLength(1);
+    // A period fact is sent from every page that prints it.
+    expect(table.filter((l) => /Statement period/.test(l))).toHaveLength(2);
   });
 
   it("keeps each amount in its column after masking", async () => {
@@ -202,5 +203,406 @@ describe("statementTable", () => {
     const started = Date.now();
     statementTable([row(`02/12/26 ${"1 ".repeat(50_000)} 250.00`)], owner);
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+/** A line with each text starting at its column, as readPdf lays them out. */
+function at(...pieces: [number, string][]): string {
+  let text = "";
+  for (const [column, piece] of pieces) text = text.padEnd(column) + piece;
+  return text;
+}
+const sentFrom = (...texts: string[]) =>
+  statementTable(
+    texts.map((t) => row(t)),
+    owner,
+  ).join("\n");
+const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+const ROW = "02/12/26   SHOP   250.00";
+
+describe("review findings", () => {
+  it("1: a dated header line with an amount does not start the table", () => {
+    const text = [
+      row("Statement Date 05/12/2026   Credit Limit 1,00,000.00"),
+      row("12 Sample Street, Chennai 600001"),
+      row("Joint Holder: RAVI KUMAR"),
+      row("Account No: 50100012341234"),
+      row(ROW),
+    ];
+    expect(statementTable(text, owner)).toEqual([ROW]);
+    expect(findStatementAccount(text, [{ id: "a", last4: "1234" }])).toBe("a");
+  });
+
+  it("2: drops page-2 header lines however they are spaced", () => {
+    const table = statementTable(
+      [
+        row("12, Gandhi Road,  Bengaluru - 560038"),
+        row("Joint holder : Ravi Kumar"),
+        row(ROW),
+        row("12, Gandhi Road, Bengaluru-560038", 2),
+        row("Joint holder: Ravi Kumar", 2),
+        row("Page 2 of 2   A/c XX1234", 2),
+        row("03/12/26   SHOP   100.00", 2),
+      ],
+      owner,
+    );
+    expect(table).toEqual([ROW, "03/12/26   SHOP   100.00"]);
+  });
+
+  it("3: sends only the fact from a balance or heading line", () => {
+    const sent = sentFrom(
+      "12 Sample Street, Chennai 600001          Total amount due   2,000.00",
+      "Relationship value total for MRS A SAMPLE, 9 MG Road 560001",
+      "9 MG Road      Date     Narration     Amount     Ravi Kumar",
+      ROW,
+    );
+    expect(sent).not.toMatch(/street|chennai|600001|mrs|mg road|560001|ravi/i);
+    expect(sent).toMatch(/Total amount due {3}2,000\.00/);
+    expect(sent).toMatch(/Date {5}Narration {5}Amount/);
+  });
+
+  it.each([
+    "Previous dues   2,000.00",
+    "Previous Due   2,000.00",
+    "Balance B/F   10,000.00",
+    "B/F   10,000.00",
+    "Brought Forward   10,000.00",
+    "Opening Bal.   10,000.00",
+    "9,750.00 C/F",
+    "Payment Due 500",
+    "Last Statement Balance   Rs. 2,000.00",
+    "Minimum Amount Due   100.00",
+  ])("4: keeps %s", (line) => {
+    expect(sentFrom(line, ROW, line)).toBe([line, ROW, line].join("\n"));
+  });
+
+  it("4: keeps the card's previous dues", async () => {
+    const table = statementTable(await lines("card-aes128"), owner);
+    expect(find(table, "Previous dues")).toContain("2,000.00");
+  });
+
+  it.each([
+    "02/12/26   SHOP   Rs.250.00",
+    "02/12/26   SHOP   INR 250.00",
+    "02/12/26   SHOP   ₹250.00",
+    "1/12/26   SHOP   250.00",
+    "Dec 13, 2026   SHOP   250.00",
+    "13 Dec 2026   SHOP   250.00",
+    "7   02/12/26   SHOP   250.00",
+    "02/12/26   SHOP   500",
+    "02/12/26   SHOP   1,500 Cr",
+  ])("5: takes %s as a row", (line) => {
+    expect(sentFrom(line)).toBe(line);
+  });
+
+  it.each(["98765 43210", "+91-98765-43210", "080-12345678"])(
+    "6: hides the phone %s",
+    (phone) => {
+      const sent = sentFrom(`02/12/26   CALL ${phone}   250.00`);
+      expect(sent).toContain("[hidden]");
+      expect(squash(sent)).not.toContain(squash(phone).slice(-8));
+    },
+  );
+
+  it.each(["A/c No. XX1234", "XX1234", "**1234", "A/C *5678"])(
+    "7: hides the short masked number in %s",
+    (number) => {
+      const sent = sentFrom(`02/12/26   TRF ${number}   250.00`);
+      expect(sent).not.toMatch(/1234|5678/);
+      expect(sent).toContain("250.00");
+    },
+  );
+
+  it.each([
+    "ashasample@okhdfc",
+    "ASHASAMPLE",
+    "asha.sample",
+    "SAMPLE ASHA",
+    "SAMPLEASHA",
+  ])("8: hides the name written %s", (name) => {
+    const sent = sentFrom(`02/12/26   UPI-${name}   250.00`);
+    expect(squash(sent)).not.toMatch(/asha|sample/);
+  });
+
+  it.each([
+    "CRN 884412345",
+    "UCIC: 884412345",
+    "Customer Relationship No 884412345",
+    "GSTIN 884412345",
+    "Call us at 1800-208-2345",
+    "PIN 560038 2345",
+    "Reward points A/c 884412345",
+    "Ref 884412345",
+  ])("9: does not take %s for the account", (line) => {
+    const text = [row("A/c no XX1234"), row(line)];
+    const b = { id: "b", last4: "2345" };
+    expect(findStatementAccount(text, [b])).toBeNull();
+    expect(findStatementAccount(text, [b, { id: "a", last4: "1234" }])).toBe(
+      "a",
+    );
+  });
+
+  it("9: takes a labelled 10-digit account starting 9", () => {
+    expect(
+      findStatementAccount(
+        [row("Account No: 9876543210")],
+        [{ id: "a", last4: "3210" }],
+      ),
+    ).toBe("a");
+  });
+
+  it("10: keeps an amount one space after a number", () => {
+    const sent = sentFrom("02/12/26 TRF account 9876 5432 1098 7654 1.00");
+    expect(sent).toContain("1.00");
+    expect(sent).not.toMatch(/9876|7654/);
+  });
+
+  it.each(["ASHA SAMPL", "ASHA SAM", "SAMPL"])(
+    "11: hides the truncated name %s",
+    (name) => {
+      const sent = sentFrom(`02/12/26   TO ${name}   250.00`);
+      expect(sent).not.toMatch(/asha|sam/i);
+    },
+  );
+
+  it("keeps a whole amount after the word card", () => {
+    const line = "02/12/26   PAID TO CARD   1500";
+    expect(sentFrom(line)).toBe(line);
+  });
+
+  it("drops undated lines left of the date column and after four", () => {
+    const table = statementTable(
+      [
+        row(at([4, "02/12/26"], [16, "SHOP"], [40, "250.00"])),
+        row("12 Sample Street"),
+        row(at([4, "03/12/26"], [16, "SHOP"], [40, "100.00"])),
+        ...["one", "two", "three", "four", "five"].map((t) => row(at([16, t]))),
+      ],
+      owner,
+    );
+    expect(table.map((l) => l.trim().split(/\s+/)[0])).toEqual([
+      "02/12/26",
+      "03/12/26",
+      "one",
+      "two",
+      "three",
+      "four",
+    ]);
+  });
+});
+
+describe("whole statements", () => {
+  const person = {
+    name: "Asha Sample",
+    emails: ["asha.sample@example.com"],
+  };
+  const run = (pages: string[][]) =>
+    statementTable(
+      pages.flatMap((page, i) => page.map((text) => row(text, i + 1))),
+      person,
+    );
+  const expectNone = (sent: string[], personal: string[]) => {
+    const all = squash(sent.join(" "));
+    for (const detail of personal) expect(all).not.toContain(squash(detail));
+  };
+
+  it("sends a savings statement's table and balances only", () => {
+    const heading = at(
+      [0, "Date"],
+      [12, "Narration"],
+      [50, "Ref No"],
+      [68, "Withdrawal"],
+      [84, "Deposit"],
+      [98, "Balance"],
+    );
+    const top = [
+      at([40, "SAMPLE BANK"]),
+      at([0, "MS ASHA SAMPLE"], [60, "Branch: MG Road, Pune 411001"]),
+      at([0, "Flat 4, Lotus Towers"], [60, "IFSC SMPL0001234"]),
+      at([0, "Baner Road, Pune 411045"], [60, "Cust ID 884412345"]),
+      at([0, "Joint Holder: RAVI KUMAR"]),
+      at([0, "Account No: 50100012341234"], [60, "PAN ABCDE1234F"]),
+      at([0, "Statement period 01/12/2026 to 31/12/2026"]),
+    ];
+    const sent = run([
+      [
+        ...top,
+        heading,
+        at([12, "Opening Balance"], [96, "10,000.00"]),
+        at(
+          [0, "02/12/2026"],
+          [12, "UPI-STORE-ashasample@okbank"],
+          [50, "612345678901"],
+          [70, "250.00"],
+          [97, "9,750.00"],
+        ),
+        at([12, "from A/c XX1234 +91 98765 43210"]),
+        at(
+          [0, "05/12/2026"],
+          [12, "NEFT SAMPLE EMPLOYER"],
+          [50, "N339260012345"],
+          [84, "5,000.00"],
+          [96, "14,750.00"],
+        ),
+        at([0, "Flat 4, Lotus Towers"], [60, "Page 1 of 2"]),
+      ],
+      [
+        ...top,
+        heading,
+        at(
+          [0, "09/12/2026"],
+          [12, "ATM WDL PUNE"],
+          [70, "750.00"],
+          [96, "14,000.00"],
+        ),
+        at([12, "Closing Balance"], [96, "14,000.00"]),
+        at([12, "This is a computer generated statement"]),
+        at([0, "Registered office: 9 MG Road, Mumbai 400001"]),
+      ],
+    ]);
+    const period = at([0, "Statement period 01/12/2026 to 31/12/2026"]);
+    expect(sent).toEqual([
+      period,
+      heading,
+      at([12, "Opening Balance"], [96, "10,000.00"]),
+      at(
+        [0, "02/12/2026"],
+        [12, "UPI-STORE-[hidden]@okbank"],
+        [50, "612345678901"],
+        [70, "250.00"],
+        [97, "9,750.00"],
+      ),
+      at([12, "from A/c [hidden] [hidden]"]),
+      at(
+        [0, "05/12/2026"],
+        [12, "NEFT [hidden] EMPLOYER"],
+        [50, "N339260012345"],
+        [84, "5,000.00"],
+        [96, "14,750.00"],
+      ),
+      period,
+      heading,
+      at(
+        [0, "09/12/2026"],
+        [12, "ATM WDL PUNE"],
+        [70, "750.00"],
+        [96, "14,000.00"],
+      ),
+      at([12, "Closing Balance"], [96, "14,000.00"]),
+    ]);
+    expectNone(sent, [
+      "asha",
+      "sample employer",
+      "ravi kumar",
+      "Lotus Towers",
+      "Baner",
+      "411045",
+      "50100012341234",
+      "884412345",
+      "ABCDE1234F",
+      "98765 43210",
+      "MG Road",
+    ]);
+  });
+
+  it("sends a card statement's table and summary box only", () => {
+    const heading = at(
+      [0, "Date"],
+      [12, "Transaction Details"],
+      [80, "Amount (Rs.)"],
+    );
+    const sent = run([
+      [
+        at([0, "SAMPLE BANK CREDIT CARD STATEMENT"]),
+        at([0, "Asha Sample"], [60, "Statement Date"], [82, "15/12/2026"]),
+        at(
+          [0, "Flat 4, Lotus Towers"],
+          [60, "Previous Balance"],
+          [82, "2,000.00"],
+        ),
+        at([0, "Baner Road"], [60, "Total Amount Due"], [82, "2,000.00"]),
+        at([0, "Pune 411045"], [60, "Minimum Amount Due"], [84, "100.00"]),
+        at(
+          [0, "Mobile: 9876543210"],
+          [60, "Payment Due Date"],
+          [82, "05/01/2027"],
+        ),
+        at(
+          [0, "Card No: 4321 XXXX XXXX 4321"],
+          [60, "Credit Limit"],
+          [80, "1,00,000.00"],
+        ),
+        heading,
+        at([0, "03/12/2026"], [12, "PAYMENT RECEIVED"], [80, "2,000.00 Cr"]),
+        at([0, "04/12/2026"], [12, "SAMPLE MART PUNE"], [82, "1,200.50"]),
+        at([0, "09/12/2026"], [12, "FUEL card **4321"], [84, "799.50"]),
+        at([60, "Total"], [82, "2,000.00"]),
+        at([0, "asha.sample@example.com"], [60, "Reward points 1200"]),
+      ],
+      [
+        at([0, "Asha Sample"], [60, "Card No: XXXX 4321"]),
+        at([0, "Call us at 1800-208-1234"]),
+      ],
+    ]);
+    expect(sent).toEqual([
+      at([60, "Previous Balance"], [82, "2,000.00"]),
+      at([60, "Total Amount Due"], [82, "2,000.00"]),
+      at([60, "Minimum Amount Due"], [84, "100.00"]),
+      at([60, "Payment Due Date"], [82, "05/01/2027"]),
+      heading,
+      at([0, "03/12/2026"], [12, "PAYMENT RECEIVED"], [80, "2,000.00 Cr"]),
+      at([0, "04/12/2026"], [12, "[hidden] MART PUNE"], [82, "1,200.50"]),
+      at([0, "09/12/2026"], [12, "FUEL card [hidden]"], [84, "799.50"]),
+      at([60, "Total"], [82, "2,000.00"]),
+    ]);
+    expectNone(sent, [
+      "asha",
+      "Lotus",
+      "Baner",
+      "411045",
+      "9876543210",
+      "4321",
+      "1800",
+    ]);
+  });
+});
+
+describe("time limits", () => {
+  const timed = (run: () => unknown) => {
+    const started = Date.now();
+    run();
+    expect(Date.now() - started).toBeLessThan(1000);
+  };
+
+  it("handles 5,000 header numbers", () => {
+    const text = [
+      ...Array.from({ length: 5000 }, (_, i) =>
+        row(`Account No: ${50100000000000 + i}`),
+      ),
+      ...Array.from({ length: 200 }, () => row(ROW)),
+    ];
+    timed(() => statementTable(text, owner));
+    timed(() => findStatementAccount(text, [{ id: "a", last4: "1234" }]));
+  });
+
+  it.each([
+    "1 ",
+    "1,11",
+    "X ",
+    "XXXX",
+    "a.",
+    "a@",
+    "total ",
+    "Date  ",
+    "12/",
+    "asha ",
+    "98765 ",
+  ])("handles a 100,000-character line of %j", (unit) => {
+    const long = unit.repeat(Math.ceil(100_000 / unit.length));
+    for (const line of [long, `02/12/26 ${long} 250.00`, `Total ${long}`]) {
+      timed(() => statementTable([row(line), row(ROW), row(line)], owner));
+      timed(() => findStatementAccount([row(line)], []));
+    }
   });
 });
