@@ -8,10 +8,13 @@
 
 import {
   DATE_SOURCE,
+  hide,
   MONEY_SOURCE,
   masker,
   numbersIn,
+  type Part,
   type Span,
+  wrappedMasker,
 } from "./statement-mask";
 import type { PdfLine } from "./statement-pdf";
 
@@ -648,12 +651,78 @@ function wraps(
   );
 }
 
+/** Wrapped lines read along with a row for a number broken over them. */
+const MAX_JOINED = 3;
+
+/**
+ * The ways a row's narration may run into the lines under it: its dated line
+ * cut after each of its pieces, since a reference may stand beside it, then up
+ * to three lines in the narration column. No amount or balance is part of it.
+ */
+function narrationRuns(
+  { lines, rows }: Page,
+  at: number,
+  row: Row,
+  money: Span[],
+): Part[][] {
+  const from = row.narration;
+  if (from === undefined) return [];
+  /** Where the money on a line begins, at or after `start`. */
+  const moneyFrom = (text: string, start: number) => {
+    const found = text.slice(start).search(MONEY);
+    return found < 0 ? text.length : start + found;
+  };
+
+  const wrapped: Part[] = [];
+  for (let i = at + 1; i <= at + MAX_JOINED && i < lines.length; i++) {
+    const text = lines[i];
+    const start = text.search(/\S/);
+    const narrated = near(start, from) || start === row.reference;
+    if (rows.has(i) || ROW_START.test(text) || !narrated) break;
+    const end =
+      start + text.slice(start, moneyFrom(text, start)).trimEnd().length;
+    wrapped.push({ line: i, start, end });
+  }
+  if (wrapped.length === 0) return [];
+
+  const whole = MONEY.test(lines[at])
+    ? undefined
+    : wholeFigures(lines[at], money).columns.find((f) => f.start >= from);
+  const first = lines[at].slice(0, whole?.start ?? moneyFrom(lines[at], from));
+  return [...first.slice(from).matchAll(PIECE)].map((piece) => [
+    { line: at, start: from, end: from + piece.index + piece[0].length },
+    ...wrapped,
+  ]);
+}
+
+/** A page's lines with the parts of any number broken over them hidden. */
+function withoutBroken(
+  page: Page,
+  find: ReturnType<typeof wrappedMasker>,
+  money: Span[],
+): string[] {
+  const spans = new Map<number, Span[]>();
+  for (const [at, row] of page.rows) {
+    for (const parts of narrationRuns(page, at, row, money)) {
+      for (const [line, found] of find(page.lines, parts)) {
+        spans.set(line, [...(spans.get(line) ?? []), ...found]);
+      }
+    }
+  }
+  return page.lines.map((text, i) => {
+    const found = spans.get(i);
+    return found ? hide(text, found) : text;
+  });
+}
+
 /**
  * One page's lines that may be sent, before masking. `inside` says whether a
  * line is within the table, where headings are sent.
  */
 function tableOf(
   { lines, headings, rows }: Page,
+  /** The same lines as they are sent, wrapped numbers already hidden. */
+  shown: string[],
   inside: (i: number) => boolean,
   repeats: (text: string) => boolean,
 ): string[] {
@@ -664,7 +733,7 @@ function tableOf(
   lines.forEach((text, i) => {
     const row = rows.get(i);
     if (row) {
-      kept.push(text);
+      kept.push(shown[i]);
       above = row;
       room = MAX_WRAPPED;
       return;
@@ -689,7 +758,7 @@ function tableOf(
       !(heading && isHeading(text)) &&
       wraps(above, text, repeats)
     ) {
-      kept.push(text);
+      kept.push(shown[i]);
       room--;
       return;
     }
@@ -718,6 +787,28 @@ const moneySpans = ({ pages }: Layout): Span[] =>
   );
 
 /**
+ * The whole-rupee figures on a line, and those of them that are money: at most
+ * an amount and a balance, standing under a money heading.
+ */
+function wholeFigures(text: string, money: Span[]) {
+  const figures = [...text.matchAll(WHOLES)].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+  }));
+  // Only the last two, so a number before them is never kept.
+  const columns = figures
+    .slice(-2)
+    .filter(({ start, end }) =>
+      money.some(
+        (heading) =>
+          start <= heading.end + COLUMN_SLACK &&
+          end >= heading.start - COLUMN_SLACK,
+      ),
+    );
+  return { figures, columns };
+}
+
+/**
  * A line with its personal details hidden. In whole rupees only the columns
  * tell a figure from part of a number, so the figures of a row or a balance
  * line that stand under a money heading are left alone. Null when a row's last
@@ -732,20 +823,7 @@ function hidden(
   if (MONEY.test(text) || !(isRow || text.search(LABEL) >= 0)) {
     return mask(text);
   }
-  const figures = [...text.matchAll(WHOLES)].map((m) => ({
-    start: m.index,
-    end: m.index + m[0].length,
-  }));
-  // At most an amount and a balance, so a number before them is never kept.
-  const columns = figures
-    .slice(-2)
-    .filter(({ start, end }) =>
-      money.some(
-        (heading) =>
-          start <= heading.end + COLUMN_SLACK &&
-          end >= heading.start - COLUMN_SLACK,
-      ),
-    );
+  const { figures, columns } = wholeFigures(text, money);
   const sent = mask(text, columns);
   const last = figures.at(-1);
   const lost =
@@ -771,10 +849,12 @@ export function statementTable(
   const mask = masker(header, owner);
   const repeats = repeatOf(header);
   const money = moneySpans(layout);
+  const broken = wrappedMasker(header, owner);
   const sent = pages
     .flatMap((page, number) =>
       tableOf(
         page,
+        withoutBroken(page, broken, money),
         (i) => number > opening || (number === opening && i >= page.start),
         repeats,
       ),

@@ -1233,3 +1233,98 @@ describe("a summary box as cards print it", () => {
     expect(sent.join("\n")).not.toContain("200.00");
   });
 });
+
+describe("a number wrapped onto the next line", () => {
+  const heading = at(
+    [0, "Date"],
+    [12, "Narration"],
+    [44, "Ref No"],
+    [66, "Amount"],
+  );
+  const dated = (narration: string, reference = "") =>
+    at([0, "02/12/26"], [12, narration], [44, reference], [66, "250.00"]);
+  const next = at([0, "03/12/26"], [12, "SHOP"], [66, "100.00"]);
+  const send = (header: string[], ...table: string[]) =>
+    statementTable(
+      [...header, heading, ...table].map((t) => row(t)),
+      owner,
+    ).join("\n");
+  const card = ["Card No: XXXX XXXX XXXX 4321"];
+  const account = ["Account No: 50100234789125"];
+
+  it.each([
+    ["groups", card, "TRF TO 4111 1111", ["1111 4321"]],
+    ["the header's account", account, "TRF TO 5010023478", ["9125"]],
+    ["the header's last four", card, "TRF TO 41111111", ["11114321"]],
+    ["a card number", [], "TRF TO 41111111", ["11111111"]],
+    ["three lines", [], "TRF TO 4111", ["1111 1111", "1111"]],
+    ["a later line", [], "TRF TO", ["CARD 41111111", "11111111"]],
+  ])("is hidden in every part: %s", (_, header, first, rest) => {
+    const sent = send(
+      header,
+      dated(first),
+      ...rest.map((t) => at([12, t])),
+      next,
+    );
+    expect(sent).not.toMatch(/\d{4}(?![\d/]*\.)(?<!2026)/);
+    expect(sent).toContain("250.00");
+    expect(sent).toContain("100.00");
+  });
+
+  it("is hidden when a reference stands beside the first half", () => {
+    const sent = send(
+      card,
+      dated("TRF TO 4111 1111", "612345678901"),
+      at([12, "1111 4321"]),
+    );
+    expect(sent).not.toMatch(/4111|1111|4321/);
+    expect(sent).toContain("612345678901");
+  });
+
+  it("is hidden when the second half repeats the header and is dropped", () => {
+    const sent = send(
+      ["Ref 50100234789125", "Branch code 9125 MG ROAD"],
+      dated("TRF TO 5010023478"),
+      at([12, "9125 MG ROAD"]),
+    );
+    expect(sent).not.toMatch(/5010|9125|MG ROAD/);
+  });
+
+  it.each([
+    ["a wrapped reference", "UPI 61234567", "89012345"],
+    ["digits that make nothing", "TRF 4111", "SHOP"],
+  ])("keeps %s", (_, first, second) => {
+    const sent = send(card, dated(first), at([12, second]));
+    expect(sent).toContain(first);
+    expect(sent).toContain(second);
+  });
+
+  it("never joins the next row's digits", () => {
+    const sent = send(
+      [],
+      dated("TRF 41111111"),
+      at([0, "11111111"], [12, "SHOP"]),
+      next,
+    );
+    expect(sent).toContain("41111111");
+  });
+});
+
+describe("whole-rupee amounts beside a wrapped line", () => {
+  const heading = at(
+    [0, "Date"],
+    [12, "Narration"],
+    [40, "Debit"],
+    [50, "Credit"],
+    [60, "Balance"],
+  );
+
+  it("never join the digits wrapped under the narration", () => {
+    const line = at([0, "02/12/26"], [12, "SHOP"], [40, "1500"], [60, "9000"]);
+    const sent = statementTable(
+      [heading, line, at([12, "1111 2222"])].map((t) => row(t)),
+      owner,
+    );
+    expect(sent).toContain(line);
+  });
+});

@@ -189,3 +189,34 @@ describe("phones and PAN in other groupings", () => {
     );
   });
 });
+
+describe("a mobile written with 91 and no plus", () => {
+  it.each([
+    "919876543210",
+    "919876543210@ybl",
+    "UPI-919876543210-X",
+    "91 98765 43210",
+    "+91 (98765) 43210",
+    "abcde1234f",
+    "PANABCDE1234F",
+    "pan:abcde1234f",
+  ])("hides %j", (detail) => {
+    expect(mask(`PAY ${detail}`)).toContain("[hidden]");
+    expect(mask(`PAY ${detail}`)).not.toMatch(/\d{4}/);
+  });
+
+  it.each(["612345678901", "915123456789", "9198765432101"])(
+    "keeps the reference %s",
+    (reference) => {
+      expect(mask(`UPI ${reference}`)).toBe(`UPI ${reference}`);
+    },
+  );
+
+  it.each(["ravi.k@example", "ravi.k@exa", "ravi.k@"])(
+    "hides the owner's cut-off email %j whole",
+    (cut) => {
+      const own = masker([], { name: "", emails: ["ravi.k@example.com"] });
+      expect(own(`PAY ${cut}`)).toBe("PAY [hidden]");
+    },
+  );
+});

@@ -256,9 +256,10 @@ const SHAPES = [
   // Email addresses.
   /(?<![\w.+-])[\w.+-]+ {0,12}@ {0,12}[\w-]+(?: {0,12}\. {0,12}[\w-]+)+/g,
   ...[
-    // Indian mobiles: together, 5 and 5, or 4 and 6.
-    "(?<!\\d)(?:\\+91~*|0)?[6-9]\\d{4}~*\\d{5}(?!\\d)",
-    "(?<!\\d)(?:\\+91~*|0)?[6-9]\\d{3}~+\\d{6}(?!\\d)",
+    // Indian mobiles: together, 5 and 5, or 4 and 6, the 91 with or without
+    // its plus. Some 12-digit references look the same, and are hidden too.
+    "(?<!\\d)(?:\\+?91~*|0)?\\(?[6-9]\\d{4}\\)?~*\\d{5}(?!\\d)",
+    "(?<!\\d)(?:\\+?91~*|0)?[6-9]\\d{3}~+\\d{6}(?!\\d)",
     // Mobiles grouped 4, 3 and 3, or 3, 3 and 4.
     "(?<!\\d)[6-9]\\d{3}~+\\d{3}~+\\d{3}(?!\\d)",
     "(?<!\\d)[6-9]\\d{2}~+\\d{3}~+\\d{4}(?!\\d)",
@@ -278,6 +279,8 @@ const SHAPES = [
       .replace(/~\+/g, `${SEP}{1,${NEAR}}`);
     return new RegExp(source, "gu");
   }),
+  // PAN in small letters, or hard against its label.
+  /(?:(?<![a-z0-9])|(?<=pan(?: ?no)?[ :.-]?))[a-z]{5}\d{4}[a-z](?![a-z0-9])/gi,
 ];
 
 /** Numbers written whole: any this long may be an account or a card. */
@@ -317,6 +320,15 @@ function cutShort(part: string, least: number): string {
 
 const word = (body: string) =>
   new RegExp(`(?<!\\p{L})(?:${body})(?!\\p{L})`, "giu");
+
+/** An address, whole or cut off anywhere after its `@`. */
+function emailPattern(email: string): RegExp {
+  const [local, domain] = email.split("@");
+  const body = domain
+    ? `${escapeRe(local)}@${cutShort(domain, 0)}`
+    : escapeRe(email);
+  return new RegExp(body, "gi");
+}
 
 /** The owner's name: whole, joined, reversed, by part and cut short. */
 function namePatterns(name: string): RegExp[] {
@@ -365,7 +377,7 @@ function matches(text: string, patterns: RegExp[]): Span[] {
  * Replaces each span with `[hidden]`, keeping what follows in its column: a
  * difference in length is made up at the next spaces.
  */
-function hide(text: string, spans: Span[]): string {
+export function hide(text: string, spans: Span[]): string {
   const merged: Span[] = [];
   for (const span of spans.sort((a, b) => a.start - b.start)) {
     const last = merged.at(-1);
@@ -400,18 +412,18 @@ function hide(text: string, spans: Span[]): string {
 }
 
 /**
- * A function that hides personal details in a line, given the statement's
+ * A function that finds the personal details in a line, given the statement's
  * header and its owner. `figures` are the parts of the line that stand in its
  * money columns, which no number runs into.
  */
-export function masker(
+function finder(
   header: string[],
   owner: { name: string; emails: string[] },
-): (line: string, figures?: Span[]) => string {
+): (line: string, figures?: Span[]) => Span[] {
   const emails = owner.emails
     .map((email) => email.trim())
     .filter(Boolean)
-    .map((email) => new RegExp(escapeRe(email), "gi"));
+    .map(emailPattern);
   const known = headerPatterns(header);
   const names = namePatterns(owner.name);
   const tails = headerTails(header);
@@ -431,12 +443,65 @@ export function masker(
         ((n.kind === "account" || n.kind === "customer") &&
           !isColumnFigure(line, n)),
     );
-    return hide(line, [
+    return [
       ...groupedNumbers(scratch),
       ...unbroken,
       ...own,
       ...matches(scratch, [...SHAPES, ...known]),
       ...matches(line, [...emails, ...names]),
-    ]);
+    ];
+  };
+}
+
+/** A function that hides personal details in a line: see `finder`. */
+export function masker(
+  header: string[],
+  owner: { name: string; emails: string[] },
+): (line: string, figures?: Span[]) => string {
+  const find = finder(header, owner);
+  return (line, figures) => hide(line, find(line, figures));
+}
+
+/** The part of a line that is narration: from where it starts to where it ends. */
+export type Part = { line: number; start: number; end: number };
+
+/**
+ * A function that hides what is left of a number broken over lines. `parts` are
+ * one row's narration, line by line; they are read as one, with and without a
+ * space at each break, and whatever crosses a break is hidden on every line it
+ * touches. Returns the spans to hide, by line.
+ */
+export function wrappedMasker(
+  header: string[],
+  owner: { name: string; emails: string[] },
+): (lines: string[], parts: Part[]) => Map<number, Span[]> {
+  const find = finder(header, owner);
+  return (lines, parts) => {
+    const found = new Map<number, Span[]>();
+    for (const gap of ["", " "]) {
+      let joined = "";
+      const placed = parts.map((part) => {
+        if (joined) joined += gap;
+        const from = joined.length;
+        joined += lines[part.line].slice(part.start, part.end);
+        return { ...part, from, to: joined.length };
+      });
+      for (const span of find(joined)) {
+        const touched = placed.filter(
+          (p) => span.start < p.to && span.end > p.from,
+        );
+        if (touched.length < 2) continue;
+        if (!/\d/.test(joined.slice(span.start, span.end))) continue;
+        for (const p of touched) {
+          const spans = found.get(p.line) ?? [];
+          spans.push({
+            start: p.start + Math.max(0, span.start - p.from),
+            end: p.start + Math.min(p.to, span.end) - p.from,
+          });
+          found.set(p.line, spans);
+        }
+      }
+    }
+    return found;
   };
 }
