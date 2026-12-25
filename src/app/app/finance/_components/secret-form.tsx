@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/inline-alert";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { toast } from "@/components/ui/toast";
 import { saveSecret } from "../mail/statement-actions";
 import { FormDialog, SelectField, TextField } from "./form-dialog";
-import { attempt, focusLost, secretInput } from "./statement-view";
+import { attempt, focusLost, secretInput, startNotice } from "./statement-view";
 
 export type SecretOption = { id: string; name: string };
 
@@ -63,6 +64,12 @@ function PasswordInput({
   );
 }
 
+/** A notice beside the save's own message, not an error: it did save. */
+function sayIfNotStarted(started: boolean) {
+  const notice = startNotice("secret", started);
+  if (notice) toast.add({ type: "info", title: notice, timeout: 10_000 });
+}
+
 /** Adds a secret, or renames one and replaces its password. */
 export function SecretDialog({
   trigger,
@@ -94,7 +101,9 @@ export function SecretDialog({
           String(formData.get("value") ?? ""),
         );
         const result = await attempt(() => saveSecret(input));
-        return result.ok ? { ok: true } : result;
+        if (!result.ok) return result;
+        sayIfNotStarted(result.data.started);
+        return { ok: true };
       }}
     >
       <TextField
@@ -162,6 +171,7 @@ export function SecretPicker({
         setError(result.error);
         return;
       }
+      sayIfNotStarted(result.data.started);
       setAdded((all) => [...all, { id: result.data.id, name: name.trim() }]);
       onChange(result.data.id);
       refocus.current = true;

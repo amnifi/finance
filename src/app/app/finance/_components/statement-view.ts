@@ -92,7 +92,9 @@ export function fixFor(
   if (status === "needs_password") return "password";
   // The sender's account wins when read, so another can't be chosen.
   if (status === "needs_account") return source.accountId ? "retry" : "account";
-  return status === "unreadable" ||
+  // `reading` too: one whose read never queued waits for this.
+  return status === "reading" ||
+    status === "unreadable" ||
     status === "not_balanced" ||
     status === "failed"
     ? "retry"
@@ -375,4 +377,16 @@ export function focusLost(): boolean {
 /** `when` is formatted on the server, in the finance zone. */
 export function lastCheckedText(when: string | null): string {
   return when ? `Last checked ${when}` : "Not checked yet";
+}
+
+/** For a change that was saved while its check or read couldn't be queued. */
+export function startNotice(
+  kind: "sender" | "secret",
+  started: boolean,
+  senderOn = true,
+): string | null {
+  if (started) return null;
+  return kind === "sender" && senderOn
+    ? "Saved, but the check couldn’t start. Run “Check older statements” in a few minutes."
+    : "Saved, but the check couldn’t start. Use “Try again” on the statement.";
 }

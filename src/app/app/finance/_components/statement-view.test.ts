@@ -22,6 +22,7 @@ import {
   secretInput,
   sidedAmount,
   sourceChanges,
+  startNotice,
 } from "./statement-view";
 
 const counts = {
@@ -90,7 +91,8 @@ describe("fixFor", () => {
     expect(fixFor("unreadable", source)).toBe("retry");
     expect(fixFor("not_balanced", source)).toBe("retry");
     expect(fixFor("checked", source)).toBeNull();
-    expect(fixFor("reading", source)).toBeNull();
+    // One whose read never queued would otherwise wait with nothing to press.
+    expect(fixFor("reading", source)).toBe("retry");
   });
 
   it("doesn't offer an account the sender already sets", () => {
@@ -464,5 +466,25 @@ describe("lastCheckedText", () => {
       "Last checked today, 3:00 pm",
     );
     expect(lastCheckedText(null)).toBe("Not checked yet");
+  });
+});
+
+describe("startNotice", () => {
+  it("says nothing when the work was queued", () => {
+    expect(startNotice("sender", true)).toBeNull();
+    expect(startNotice("secret", true)).toBeNull();
+  });
+
+  it("says what to do when it wasn't", () => {
+    expect(startNotice("sender", false)).toContain(
+      "Run “Check older statements” in a few minutes.",
+    );
+    expect(startNotice("secret", false)).toContain(
+      "Use “Try again” on the statement.",
+    );
+  });
+
+  it("doesn't point a sender that is off at a button it hasn't got", () => {
+    expect(startNotice("sender", false, false)).toContain("“Try again”");
   });
 });

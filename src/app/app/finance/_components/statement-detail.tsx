@@ -186,7 +186,9 @@ export function StatementDetailView({
         <p role="status" className="text-sm text-muted-foreground">
           Reading it now. This page updates by itself.
         </p>
-      ) : checked ? null : (
+      ) : null}
+
+      {checked ? null : (
         <Problem
           statement={statement}
           source={source}
@@ -362,14 +364,24 @@ function Problem({
   const [secretId, setSecretId] = useState(source?.secretId ?? "");
   const [accountId, setAccountId] = useState("");
   const fix = fixFor(statement.status, source, statement.mailboxRemoved);
+  // A button disabled while running drops focus, so a refusal gives it back.
+  const button = useRef<HTMLButtonElement>(null);
+  const refused = useRef(false);
+  useEffect(() => {
+    if (pending || !refused.current) return;
+    refused.current = false;
+    if (focusLost()) button.current?.focus();
+  });
   return (
     <section className="surface space-y-3 rounded-2xl p-4 sm:p-5">
       <p className="text-sm text-pretty wrap-anywhere">
-        {problemText(
-          { ...statement, sourceId: source ? statement.sourceId : null },
-          undefined,
-          source?.enabled === false,
-        )}
+        {isReading(statement)
+          ? "Taking a long time?"
+          : problemText(
+              { ...statement, sourceId: source ? statement.sourceId : null },
+              undefined,
+              source?.enabled === false,
+            )}
       </p>
       {fix === "password" && source?.secretId ? (
         <p className="text-sm text-muted-foreground text-pretty">
@@ -403,6 +415,7 @@ function Problem({
       ) : null}
       {fix ? (
         <Button
+          ref={button}
           loading={pending}
           disabled={
             pending ||
@@ -422,8 +435,11 @@ function Problem({
                     fix === "password" ? secretId || undefined : undefined,
                 }),
               "Reading it again",
-              // A refusal leaves focus on the button.
-              (ok) => ok && onRetried(),
+              // Success moves focus on; a refusal returns it to the button.
+              (ok) => {
+                if (ok) onRetried();
+                else refused.current = true;
+              },
             )
           }
         >

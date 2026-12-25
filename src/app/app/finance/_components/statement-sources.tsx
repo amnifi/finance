@@ -37,6 +37,7 @@ import {
   lastCheckedText,
   monthOptions,
   sourceChanges,
+  startNotice,
 } from "./statement-view";
 import { useNeighbourFocus } from "./use-neighbour-focus";
 
@@ -147,14 +148,17 @@ function SourceRow({
       const result = await attempt(() =>
         saveStatementSource({ id: source.id, enabled }),
       );
-      toast.add(
-        result.ok
-          ? {
-              type: "success",
-              title: enabled ? "Sender turned on" : "Sender turned off",
-            }
-          : { type: "error", title: result.error },
-      );
+      if (!result.ok) {
+        toast.add({ type: "error", title: result.error });
+        return;
+      }
+      const notice = startNotice("sender", result.data.started, enabled);
+      toast.add({
+        type: notice ? "info" : "success",
+        title: enabled ? "Sender turned on" : "Sender turned off",
+        description: notice ?? undefined,
+        timeout: notice ? 10_000 : undefined,
+      });
     });
   }
 
@@ -293,7 +297,16 @@ function SourceDialog({
         });
         if (!changes) return { ok: true };
         const result = await attempt(() => saveStatementSource(changes));
-        return result.ok ? { ok: true } : result;
+        if (!result.ok) return result;
+        const notice = startNotice(
+          "sender",
+          result.data.started,
+          source?.enabled ?? true,
+        );
+        if (notice) {
+          toast.add({ type: "info", title: notice, timeout: 10_000 });
+        }
+        return { ok: true };
       }}
     >
       <SourceFields source={source} accounts={accounts} secrets={secrets} />
