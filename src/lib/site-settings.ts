@@ -11,7 +11,15 @@ export type SiteSettings = {
   termsUrl: string | null;
   privacyUrl: string | null;
   /** An analytics script for every page; none unless set. */
-  analytics: { src: string; site: string | undefined } | null;
+  analytics: {
+    src: string;
+    site: string | undefined;
+    /**
+     * Whether visits are linked to the signed-in account. Only when they can
+     * be deleted with it too: see `analytics-forget.ts`.
+     */
+    linksPeople: boolean;
+  } | null;
 };
 
 /** An http(s) address, or null: these end up in links and script tags. */
@@ -25,6 +33,20 @@ function webAddress(value: string | undefined): string | null {
   }
 }
 
+/**
+ * Where to delete one person's analytics, on the server the script comes
+ * from. Null unless the site and a token of 32 characters or more are set.
+ */
+export function forgetEndpoint(
+  env: Record<string, string | undefined>,
+): { url: string; site: string; token: string } | null {
+  const src = webAddress(env.ANALYTICS_SRC);
+  const site = env.ANALYTICS_SITE;
+  const token = env.ANALYTICS_FORGET_TOKEN?.trim();
+  if (!src || !site || !token || token.length < 32) return null;
+  return { url: new URL("/api/analytics/forget", src).href, site, token };
+}
+
 export function readSiteSettings(
   env: Record<string, string | undefined>,
 ): SiteSettings {
@@ -32,7 +54,13 @@ export function readSiteSettings(
   return {
     termsUrl: webAddress(env.TERMS_URL),
     privacyUrl: webAddress(env.PRIVACY_URL),
-    analytics: src ? { src, site: env.ANALYTICS_SITE || undefined } : null,
+    analytics: src
+      ? {
+          src,
+          site: env.ANALYTICS_SITE || undefined,
+          linksPeople: forgetEndpoint(env) !== null,
+        }
+      : null,
   };
 }
 
