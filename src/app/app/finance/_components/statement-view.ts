@@ -7,7 +7,7 @@ import type {
   FinanceAccountType,
   FinanceStatementStatus,
 } from "@/lib/db/schema/finance";
-import { formatDayWithYear } from "@/lib/finance/model";
+import { formatDayWithYear, formatMoney } from "@/lib/finance/model";
 import type {
   StatementLineView,
   StatementListItem,
@@ -84,8 +84,10 @@ export function groupLines<
 export function fixFor(
   status: FinanceStatementStatus,
   source: { accountId: string | null } | null,
+  mailboxRemoved = false,
 ): "password" | "account" | "retry" | null {
-  if (!source) return null;
+  // The file is read from the mail, so without it nothing can be tried.
+  if (!source || mailboxRemoved) return null;
   if (status === "needs_password") return "password";
   // The sender's account wins when read, so another can't be chosen.
   if (status === "needs_account") return source.accountId ? "retry" : "account";
@@ -190,6 +192,8 @@ export function reviewHref(accountId: string): Route {
   return `/app/finance/transactions?status=needs_review&account=${encodeURIComponent(accountId)}` as Route;
 }
 
+export const DISCONNECTED =
+  "The Gmail account this came from was disconnected. Connect it again, then check this sender’s older statements.";
 export const REMOVED_SENDER =
   "The sender was removed, so this can’t be read again.";
 const UNREACHABLE =
@@ -197,10 +201,13 @@ const UNREACHABLE =
 
 /** The one sentence a statement that wasn't checked shows. */
 export function problemText(
-  statement: Pick<StatementListItem, "status" | "error" | "sourceId">,
+  statement: Pick<StatementListItem, "status" | "error" | "sourceId"> & {
+    mailboxRemoved?: boolean;
+  },
   fix?: string,
 ): string {
   if (!statement.sourceId) return REMOVED_SENDER;
+  if (statement.mailboxRemoved) return DISCONNECTED;
   return statement.error ?? fix ?? "No reason was recorded.";
 }
 
@@ -271,4 +278,31 @@ export async function attempt<T = undefined>(
     unstable_rethrow(error);
     return { ok: false, error: UNREACHABLE };
   }
+}
+
+/** The button beside a count in the list, only when it has something to do. */
+export function countAction(
+  kind: ListCount["kind"],
+  { accountId, counts }: Pick<StatementListItem, "accountId" | "counts">,
+): "review" | "choose" | null {
+  if (kind === "unclear") return "choose";
+  return kind === "added" && accountId && counts.addedToReview > 0
+    ? "review"
+    : null;
+}
+
+export function sidedAmount(
+  amount: number,
+  direction: StatementLineView["direction"],
+  currency?: string,
+): string {
+  return `${formatMoney(amount, currency)} ${direction === "debit" ? "out" : "in"}`;
+}
+
+/** Being read now: one whose Gmail account was removed never will be. */
+export function isReading({
+  status,
+  mailboxRemoved,
+}: Pick<StatementListItem, "status" | "mailboxRemoved">): boolean {
+  return status === "reading" && !mailboxRemoved;
 }

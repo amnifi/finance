@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   attempt,
   balanceLabels,
+  countAction,
+  DISCONNECTED,
   emptySteps,
   fixFor,
   groupLines,
@@ -15,6 +17,7 @@ import {
   readingNotice,
   retryBlocked,
   secretInput,
+  sidedAmount,
   sourceChanges,
 } from "./statement-view";
 
@@ -24,6 +27,7 @@ const counts = {
   unclear: 0,
   beforeTracking: 0,
   dismissed: 0,
+  addedToReview: 0,
 };
 
 describe("listCounts", () => {
@@ -296,5 +300,54 @@ describe("attempt", () => {
       ok: false,
       error: "Couldn’t reach the server. Check your connection and try again.",
     });
+  });
+});
+
+describe("countAction", () => {
+  const at = {
+    accountId: "a",
+    counts: { ...counts, added: 2, addedToReview: 1, unclear: 1 },
+  };
+
+  it("offers Review only while an added row still waits", () => {
+    expect(countAction("added", at)).toBe("review");
+    expect(
+      countAction("added", {
+        ...at,
+        counts: { ...at.counts, addedToReview: 0 },
+      }),
+    ).toBeNull();
+    expect(countAction("added", { ...at, accountId: null })).toBeNull();
+  });
+
+  it("offers Choose for unclear lines and nothing for the rest", () => {
+    expect(countAction("unclear", at)).toBe("choose");
+    expect(countAction("matched", at)).toBeNull();
+    expect(countAction("books_only", at)).toBeNull();
+  });
+});
+
+describe("a removed Gmail account", () => {
+  const statement = {
+    status: "needs_password" as const,
+    sourceId: "s",
+    error: "Choose a password.",
+    mailboxRemoved: true,
+  };
+
+  it("offers no fix and says how to get it read", () => {
+    expect(fixFor("needs_password", { accountId: null }, true)).toBeNull();
+    expect(problemText(statement)).toBe(DISCONNECTED);
+  });
+
+  it("gives way to a removed sender, which nothing brings back", () => {
+    expect(problemText({ ...statement, sourceId: null })).toBe(REMOVED_SENDER);
+  });
+});
+
+describe("sidedAmount", () => {
+  it("says which way the money went", () => {
+    expect(sidedAmount(12345, "debit")).toBe("₹123.45 out");
+    expect(sidedAmount(100, "credit", "INR")).toBe("₹1 in");
   });
 });

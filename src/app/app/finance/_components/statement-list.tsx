@@ -24,7 +24,9 @@ import type { StatementListItem } from "@/lib/finance/statement-queries";
 import { cn } from "@/lib/utils";
 import { STATEMENTS_HREF, statementHref } from "./mail-tabs";
 import {
+  countAction,
   emptySteps,
+  isReading,
   type ListCount,
   listCounts,
   periodText,
@@ -96,15 +98,22 @@ const STATUS_ICON: Record<FinanceStatementStatus, typeof Clock> = {
 export function StatementStatusPill({
   status,
   sourceId,
+  mailboxRemoved,
 }: {
   status: FinanceStatementStatus;
   sourceId: string | null;
+  mailboxRemoved: boolean;
 }) {
-  // Nothing can be done about it, so it doesn't ask.
-  if (!sourceId && status !== "checked" && status !== "reading") {
+  // Nothing can be done about these from here, so the pill doesn't ask.
+  const stuck = mailboxRemoved
+    ? "Gmail disconnected"
+    : !sourceId && status !== "checked" && status !== "reading"
+      ? "Sender removed"
+      : null;
+  if (stuck) {
     return (
       <StatusPill tone="slate" icon={CircleAlert}>
-        Sender removed
+        {sourceId ? stuck : "Sender removed"}
       </StatusPill>
     );
   }
@@ -233,6 +242,7 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
         <StatementStatusPill
           status={statement.status}
           sourceId={statement.sourceId}
+          mailboxRemoved={statement.mailboxRemoved}
         />
       </div>
       <p className="text-xs text-muted-foreground wrap-anywhere">
@@ -243,6 +253,7 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
         <ul className="space-y-1">
           {listCounts(statement).map((count) => {
             const Icon = COUNT_ICON[count.kind];
+            const action = countAction(count.kind, statement);
             return (
               <li
                 key={count.kind}
@@ -255,14 +266,14 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
                   />
                   {count.text}
                 </span>
-                {count.kind === "added" && statement.accountId ? (
+                {action === "review" && statement.accountId ? (
                   <Link
                     href={reviewHref(statement.accountId)}
                     className={small}
                   >
                     Review
                   </Link>
-                ) : count.kind === "unclear" ? (
+                ) : action === "choose" ? (
                   <Link
                     href={href}
                     aria-label={`Choose: ${named}`}
@@ -277,10 +288,12 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
         </ul>
       ) : (
         <p className="text-sm text-pretty wrap-anywhere">
-          {statement.status === "reading"
+          {isReading(statement)
             ? "Reading it now. This page updates by itself."
             : problemText(statement)}{" "}
-          {statement.status !== "reading" && statement.sourceId ? (
+          {!isReading(statement) &&
+          statement.sourceId &&
+          !statement.mailboxRemoved ? (
             <Link
               href={href}
               aria-label={`Fix this: ${named}`}

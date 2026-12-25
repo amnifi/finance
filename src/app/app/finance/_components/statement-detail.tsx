@@ -43,11 +43,13 @@ import {
   balanceLabels,
   fixFor,
   groupLines,
+  isReading,
   nextToFocus,
   periodText,
   problemText,
   retryBlocked,
   reviewHref,
+  sidedAmount,
   statementTitle,
 } from "./statement-view";
 
@@ -148,6 +150,7 @@ export function StatementDetailView({
           <StatementStatusPill
             status={statement.status}
             sourceId={statement.sourceId}
+            mailboxRemoved={statement.mailboxRemoved}
           />
         </div>
         <p className="text-xs text-muted-foreground wrap-anywhere">
@@ -174,7 +177,7 @@ export function StatementDetailView({
         </InlineAlert>
       ) : null}
 
-      {statement.status === "reading" ? (
+      {isReading(statement) ? (
         <p role="status" className="text-sm text-muted-foreground">
           Reading it now. This page updates by itself.
         </p>
@@ -188,7 +191,7 @@ export function StatementDetailView({
         />
       )}
 
-      <RefreshWhileReading reading={statement.status === "reading" ? 1 : 0} />
+      <RefreshWhileReading reading={isReading(statement) ? 1 : 0} />
 
       {groups.choose.length > 0 || allDone ? (
         <Section
@@ -245,7 +248,7 @@ export function StatementDetailView({
               <Entry
                 text={tx.description}
                 day={tx.day}
-                amount={formatMoney(tx.amount, tx.currency)}
+                amount={sidedAmount(tx.amount, tx.direction, tx.currency)}
                 detail={[
                   tx.accountName,
                   tx.mayBeNext && "May be on the next statement",
@@ -353,7 +356,7 @@ function Problem({
   const { pending, error, run } = useAction();
   const [secretId, setSecretId] = useState(source?.secretId ?? "");
   const [accountId, setAccountId] = useState("");
-  const fix = fixFor(statement.status, source);
+  const fix = fixFor(statement.status, source, statement.mailboxRemoved);
   return (
     <section className="surface space-y-3 rounded-2xl p-4 sm:p-5">
       <p className="text-sm text-pretty wrap-anywhere">
@@ -492,7 +495,7 @@ function Entry({
 }
 
 const amountOf = (line: StatementLineView) =>
-  `${formatMoney(line.amount)} ${line.direction === "debit" ? "out" : "in"}`;
+  sidedAmount(line.amount, line.direction);
 
 function Line({
   line,
@@ -620,7 +623,7 @@ function Candidate({
       <Entry
         text={tx.description}
         day={tx.day}
-        amount={formatMoney(tx.amount, tx.currency)}
+        amount={sidedAmount(tx.amount, tx.direction, tx.currency)}
         detail={[tx.accountName]}
       />
       <Button
