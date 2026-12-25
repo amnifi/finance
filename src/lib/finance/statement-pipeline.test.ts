@@ -1,0 +1,737 @@
+/**
+ * A PDF all the way to checked lines: the real reader, account finder, table
+ * cutter and checker, with only the AI's answer stubbed.
+ */
+
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { chat } from "@/lib/ai/chat";
+import { extractStatement, verifyStatement } from "./statement-extract";
+import { readPdf } from "./statement-pdf";
+import { findStatementAccount, statementTable } from "./statement-text";
+
+vi.mock("@/lib/ai/chat", async (original) => ({
+  ...(await original<typeof import("@/lib/ai/chat")>()),
+  chat: vi.fn(),
+}));
+vi.mock("./ai-limit", () => ({ aiLimitReached: vi.fn() }));
+
+type Kind = "bank" | "card";
+type Direction = "debit" | "credit";
+/** A printed transaction: `key` is the word of its narration a reader knows. */
+type Txn = { day: string; key: string; amount: number; direction: Direction };
+type Expected = { opening: number; closing: number; lines: Txn[] };
+
+const owner = { name: "Asha Sample", emails: ["asha@example.com"] };
+const ACCOUNT = "50100012341234";
+const CARD = "XXXXXXXXXXXX4321";
+const accounts = [
+  { id: "bank", last4: "1234" },
+  { id: "card", last4: "4321" },
+  { id: "other", last4: "9999" },
+];
+const PERSONAL = [
+  /asha/i,
+  /\bsample\b/i,
+  /lotus/i,
+  /example\.com/i,
+  /98765[\s-]*43210/,
+  /ABCDE1234F/,
+  /5010[\s-]*0012[\s-]*3412[\s-]*34/,
+  /4111[\s-]*1111[\s-]*1111/,
+];
+
+/* ---------------------------------------------------------------- the AI */
+
+const AMOUNT = /\d[\d,]*\.\d{2}(?: ?Cr)?/g;
+const DATED = /^\s*(\d{2})\/(\d{2})\/(\d{2})\b/;
+
+/**
+ * Answers as a model would, from the lines it is sent: a row for each dated
+ * line it recognises, with that line's own number and figures. `directions`
+ * is its understanding of the wording; a line it does not know is skipped,
+ * unless it is `credulous` and takes every dated figure for a payment.
+ */
+function model(kind: Kind, truth: Txn[], credulous = false) {
+  return async (messages: { role: string; content: unknown }[]) => {
+    const sent = String(messages.at(-1)?.content)
+      .split("\n")
+      .map((line) => {
+        const [, number = "", text = ""] = line.match(/^(\d+)\| (.*)$/) ?? [];
+        return { number: Number(number), text };
+      });
+    const rows = sent.flatMap(({ number, text }) => {
+      const date = text.match(DATED);
+      const found = text.match(AMOUNT) ?? [];
+      const known = truth.find((t) => text.includes(t.key));
+      if (!date || found.length === 0 || (!known && !credulous)) return [];
+      const balance = kind === "bank" ? found.at(-1) : null;
+      const amount = kind === "bank" ? found.at(-2) : found.at(-1);
+      const direction = known?.direction ?? "debit";
+      return [
+        {
+          line: number,
+          date: `20${date[3]}-${date[2]}-${date[1]}`,
+          description: known?.key ?? "Payment",
+          reference: null,
+          debit: direction === "debit" ? (amount ?? null) : null,
+          credit: direction === "credit" ? (amount ?? null) : null,
+          balance,
+        },
+      ];
+    });
+    const said = (name: RegExp) => {
+      for (const { text } of sent) {
+        const found = text.match(
+          new RegExp(`(?:${name.source})\\D{0,40}?([\\d,]+\\.\\d{2})`, "i"),
+        );
+        if (found) return found[1];
+      }
+      return null;
+    };
+    return JSON.stringify({
+      rows,
+      opening: said(/opening balance|previous (?:balance|dues)/),
+      closing: said(/closing balance|total amount due/),
+      period_start: null,
+      period_end: null,
+    });
+  };
+}
+
+/* --------------------------------------------------------------- the PDF */
+
+/** A bare PDF, one content stream a page, landscape A4 in Courier. */
+function makePdf(contents: string[]): Uint8Array {
+  const kids = contents.map((_, i) => `${4 + i * 2} 0 R`);
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    ...contents.flatMap((content, i) => [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F0 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    ]),
+  ];
+  let pdf = "%PDF-1.7\n";
+  const offsets = objects.map((body, i) => {
+    const offset = pdf.length;
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return String(offset).padStart(10, "0");
+  });
+  const xref = pdf.length;
+  const size = objects.length + 1;
+  pdf += `xref\n0 ${size}\n0000000000 65535 f \n`;
+  pdf += offsets.map((offset) => `${offset} 00000 n \n`).join("");
+  pdf += `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new TextEncoder().encode(pdf);
+}
+
+/** Text starting at `x`, or, for `[edge]`, ending there. */
+type Cell = [x: number | [edge: number], text: string];
+/** One printed line. */
+type Printed = Cell[];
+
+const draw = (pages: Printed[][]) =>
+  makePdf(
+    pages.map((lines) =>
+      lines
+        .flatMap((cells, i) =>
+          cells
+            .filter(([, text]) => text)
+            .map(([x, text]) => {
+              // Every Courier glyph at 9pt is 5.4pt wide.
+              const left = Array.isArray(x) ? x[0] - text.length * 5.4 : x;
+              return `BT /F0 9 Tf ${left} ${560 - i * 16} Td (${text}) Tj ET`;
+            }),
+        )
+        .join("\n"),
+    ),
+  );
+
+const text = (value: string, x = 30): Printed => [[x, value]];
+const rupees = (minor: number) =>
+  (minor / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 });
+const printedDate = (day: string) =>
+  `${day.slice(8)}/${day.slice(5, 7)}/${day.slice(2, 4)}`;
+
+/* --------------------------------------------------------- bank layouts */
+
+const txn = (
+  day: number,
+  key: string,
+  direction: Direction,
+  amount: number,
+): Txn => ({
+  day: `2026-12-${String(day).padStart(2, "0")}`,
+  key,
+  direction,
+  amount,
+});
+
+const OPENING = 10_00_000;
+const TXNS = [
+  txn(2, "GROCER", "debit", 25_000),
+  txn(3, "SALARY", "credit", 50_00_000),
+  txn(5, "POWER", "debit", 1_20_050),
+  txn(8, "RENT", "debit", 18_00_000),
+  txn(11, "REFUND", "credit", 49_900),
+  txn(15, "PHARMACY", "debit", 86_025),
+  txn(19, "FUEL", "debit", 2_00_000),
+  txn(23, "INTEREST", "credit", 12_300),
+];
+
+const signedAmount = (t: Txn) =>
+  t.direction === "credit" ? t.amount : -t.amount;
+const CLOSING = TXNS.reduce((sum, t) => sum + signedAmount(t), OPENING);
+const BALANCES = TXNS.map((_, i) =>
+  TXNS.slice(0, i + 1).reduce((sum, t) => sum + signedAmount(t), OPENING),
+);
+
+const letterhead: Printed[] = [
+  text("SAMPLE BANK LIMITED"),
+  text("Asha Sample"),
+  text("12 Lotus Towers, Chennai 600001"),
+  [
+    [30, "asha@example.com"],
+    [200, "Phone 9876543210"],
+    [350, "PAN ABCDE1234F"],
+  ],
+  text(`Account No: ${ACCOUNT}`),
+  text("Statement period 01/12/26 to 31/12/26"),
+];
+
+const DEBIT = 560;
+const CREDIT = 660;
+const BALANCE = 780;
+
+const heading = (out: string, into: string): Printed[] => [
+  [
+    [30, "Date"],
+    [100, "Narration"],
+    [330, "Ref No"],
+    [[DEBIT], out],
+    [[CREDIT], into],
+    [[BALANCE], "Balance"],
+  ],
+];
+const HEAD = heading("Debit", "Credit");
+const TWO_LINE_HEAD: Printed[] = [
+  [
+    [30, "Transaction"],
+    [100, "Narration"],
+    [[DEBIT], "Withdrawal"],
+    [[CREDIT], "Deposit"],
+    [[BALANCE], "Closing"],
+  ],
+  [
+    [30, "Date"],
+    [[DEBIT], "Amt."],
+    [[CREDIT], "Amt."],
+    [[BALANCE], "Balance"],
+  ],
+];
+
+const bankRow = (t: Txn, balance: number): Printed => [
+  [30, printedDate(t.day)],
+  [100, `UPI-${t.key} STORES`],
+  [330, "612345678901"],
+  [[t.direction === "debit" ? DEBIT : CREDIT], rupees(t.amount)],
+  [[BALANCE], rupees(balance)],
+];
+const bankRows = (change: { row?: number; amount?: number } = {}) =>
+  TXNS.map((t, i) =>
+    bankRow(
+      i === change.row ? { ...t, amount: change.amount ?? t.amount } : t,
+      BALANCES[i],
+    ),
+  );
+
+const balanceLine = (name: string, value: number): Printed => [
+  [100, name],
+  [[BALANCE], rupees(value)],
+];
+const summaryBox: Printed[] = [
+  text("Statement Summary"),
+  [
+    [30, "Opening Balance"],
+    [200, "Total Debits"],
+    [350, "Total Credits"],
+    [500, "Closing Balance"],
+  ],
+  [
+    [30, rupees(OPENING)],
+    [200, rupees(23_31_075)],
+    [350, rupees(50_62_200)],
+    [500, rupees(CLOSING)],
+  ],
+];
+const footer = (page: number, of: number): Printed =>
+  text(`Page ${page} of ${of}. Queries: help@samplebank.example.com`);
+
+/**
+ * A statement on one page: either with balance lines around the rows, or with
+ * only the summary box under them, as several banks print.
+ */
+const onePage = (
+  head: Printed[],
+  balances: "lines" | "box",
+  rows = bankRows(),
+) =>
+  draw([
+    [
+      ...letterhead,
+      ...head,
+      ...(balances === "lines"
+        ? [balanceLine("Opening Balance", OPENING)]
+        : []),
+      ...rows,
+      ...(balances === "lines"
+        ? [balanceLine("Closing Balance", CLOSING)]
+        : summaryBox),
+    ],
+  ]);
+
+const threePages = (repeat: boolean, rows = bankRows()) =>
+  draw(
+    [rows.slice(0, 3), rows.slice(3, 6), rows.slice(6)].map((part, page) => [
+      ...(repeat || page === 0 ? [...letterhead, ...HEAD] : []),
+      ...(page === 0 ? [balanceLine("Opening Balance", OPENING)] : []),
+      ...part,
+      ...(page === 2 ? summaryBox : []),
+      footer(page + 1, 3),
+    ]),
+  );
+
+const bankTruth: Expected = { opening: OPENING, closing: CLOSING, lines: TXNS };
+const newestFirst: Expected = { ...bankTruth, lines: [...TXNS].reverse() };
+
+/* --------------------------------------------------------- card layouts */
+
+const DUE = 2_00_000;
+const CARD_TXNS = [
+  txn(3, "RECEIVED", "credit", 2_00_000),
+  txn(4, "GROCER", "debit", 1_20_050),
+  txn(9, "FUEL", "debit", 79_950),
+  txn(14, "BOOKS", "debit", 45_000),
+  txn(21, "REVERSAL", "credit", 45_000),
+];
+const PURCHASES = 2_45_000;
+const PAYMENTS = 2_45_000;
+const TOTAL_DUE = DUE + PURCHASES - PAYMENTS;
+const cardTruth: Expected = {
+  opening: DUE,
+  closing: TOTAL_DUE,
+  lines: CARD_TXNS,
+};
+
+const cardHeader = (number = CARD): Printed[] => [
+  text("SAMPLE BANK CREDIT CARD STATEMENT"),
+  text("Asha Sample"),
+  text("12 Lotus Towers, Chennai 600001"),
+  text("Email: asha@example.com  Mobile: 9876543210"),
+  text(`Card No: ${number}`),
+  text("Statement period 01/12/26 to 31/12/26"),
+];
+const boxAcross: Printed[] = [
+  text("Account Summary"),
+  [
+    [30, "Previous Balance"],
+    [200, "Purchases"],
+    [350, "Payments"],
+    [500, "Total Amount Due"],
+  ],
+  [
+    [30, rupees(DUE)],
+    [200, rupees(PURCHASES)],
+    [350, rupees(PAYMENTS)],
+    [500, rupees(TOTAL_DUE)],
+  ],
+];
+const boxDown: Printed[] = [
+  text("Account Summary"),
+  ...[
+    ["Previous Balance", DUE],
+    ["Purchases", PURCHASES],
+    ["Payments", PAYMENTS],
+    ["Total Amount Due", TOTAL_DUE],
+  ].map(
+    ([name, value]): Printed => [
+      [30, String(name)],
+      [[300], rupees(Number(value))],
+    ],
+  ),
+];
+
+/** One Amount column, money in marked Cr. */
+const markedCard = (box: Printed[], rows = CARD_TXNS, number = CARD) =>
+  draw([
+    [
+      ...cardHeader(number),
+      ...box,
+      [
+        [30, "Date"],
+        [100, "Transaction Description"],
+        [[BALANCE], "Amount"],
+      ],
+      ...rows.map(
+        (t): Printed => [
+          [30, printedDate(t.day)],
+          [100, `POS ${t.key} CHENNAI`],
+          [
+            [BALANCE],
+            `${rupees(t.amount)}${t.direction === "credit" ? " Cr" : ""}`,
+          ],
+        ],
+      ),
+    ],
+  ]);
+
+/** Money out and in in columns of their own, with no marks. */
+const columnCard = draw([
+  [
+    ...cardHeader(),
+    ...boxDown,
+    [
+      [30, "Date"],
+      [100, "Description"],
+      [[DEBIT], "Purchases"],
+      [[CREDIT], "Payments"],
+    ],
+    ...CARD_TXNS.map(
+      (t): Printed => [
+        [30, printedDate(t.day)],
+        [100, `POS ${t.key} CHENNAI`],
+        [[t.direction === "debit" ? DEBIT : CREDIT], rupees(t.amount)],
+      ],
+    ),
+  ],
+]);
+
+/* ------------------------------------------------------------- pipeline */
+
+async function pipeline(
+  bytes: Uint8Array,
+  kind: Kind,
+  truth: Txn[],
+  { password = null as string | null, credulous = false } = {},
+) {
+  vi.mocked(chat).mockImplementation(model(kind, truth, credulous));
+  const read = await readPdf(bytes, password);
+  if (!read.ok) throw new Error(read.reason);
+  const account = findStatementAccount(read.lines, accounts);
+  const table = statementTable(read.lines, owner);
+  // An empty table refuses the statement: the AI is not asked.
+  const result =
+    table.length > 0
+      ? await extractStatement("usr_asha", table, kind)
+      : ({ ok: false, reason: "no table", kind: "unreadable" } as const);
+  const sent = vi
+    .mocked(chat)
+    .mock.calls.map(([messages]) => String(messages.at(-1)?.content))
+    .join("\n");
+  return { lines: read.lines, account, table, result, sent };
+}
+
+type Run = Awaited<ReturnType<typeof pipeline>>;
+
+function expectPrivate({ sent }: Run) {
+  for (const personal of PERSONAL) expect(sent).not.toMatch(personal);
+}
+
+function expectAccepted(run: Run, kind: Kind, expected: Expected) {
+  expect(run.account).toBe(kind);
+  if (!run.result.ok) {
+    throw new Error(`${run.result.reason}\n${run.table.join("\n")}`);
+  }
+  const { statement } = run.result;
+  expect({
+    opening: statement.opening,
+    closing: statement.closing,
+    lines: statement.lines.map(({ day, amount, direction }) => ({
+      day,
+      amount,
+      direction,
+    })),
+  }).toEqual({
+    opening: expected.opening,
+    closing: expected.closing,
+    lines: expected.lines.map(({ day, amount, direction }) => ({
+      day,
+      amount,
+      direction,
+    })),
+  });
+  expect(verifyStatement(statement, kind)).toBeNull();
+}
+
+/**
+ * A layout's two tests. Privacy is apart, so that a known failure to read
+ * cannot also hide a leak.
+ */
+function layout(
+  name: string,
+  bytes: () => Uint8Array,
+  kind: Kind,
+  expected: Expected,
+  { fails = false, password = null as string | null } = {},
+) {
+  const run = () => pipeline(bytes(), kind, expected.lines, { password });
+  describe(name, () => {
+    it("sends the AI no personal details", async () => {
+      const done = await run();
+      expectPrivate(done);
+    });
+    (fails ? it.fails : it)("reads every line", async () =>
+      expectAccepted(await run(), kind, expected),
+    );
+  });
+}
+
+const fixture = (name: string) => () =>
+  new Uint8Array(
+    readFileSync(
+      new URL(`../../../test/fixtures/statements/${name}.pdf`, import.meta.url),
+    ),
+  );
+
+beforeEach(() => {
+  vi.mocked(chat).mockReset();
+});
+
+describe("fixtures", () => {
+  const bank: Expected = {
+    opening: 10_00_000,
+    closing: 14_75_000,
+    lines: [
+      txn(2, "STORE", "debit", 25_000),
+      txn(5, "EMPLOYER", "credit", 5_00_000),
+    ],
+  };
+  const card: Expected = {
+    opening: 2_00_000,
+    closing: 2_00_000,
+    lines: [
+      txn(3, "RECEIVED", "credit", 2_00_000),
+      txn(4, "MART", "debit", 1_20_050),
+      txn(9, "FUEL", "debit", 79_950),
+    ],
+  };
+  const password = "SAMP0101";
+  layout("bank, AES-256", fixture("bank-aes256"), "bank", bank, { password });
+  layout("bank, RC4", fixture("bank-rc4"), "bank", bank, { password });
+  layout("card", fixture("card-aes128"), "card", card, { password });
+});
+
+describe("bank layouts", () => {
+  layout(
+    "three pages, heading repeated, summary box",
+    () => threePages(true),
+    "bank",
+    bankTruth,
+  );
+  layout(
+    "three pages, heading on page 1 only",
+    () => threePages(false),
+    "bank",
+    bankTruth,
+  );
+
+  const heads = [
+    ["Debit/Credit", HEAD],
+    [
+      "Withdrawal Amt./Deposit Amt.",
+      heading("Withdrawal Amt.", "Deposit Amt."),
+    ],
+    ["Debits/Credits", heading("Debits", "Credits")],
+    ["two-line heading", TWO_LINE_HEAD],
+  ] as const;
+  for (const [name, head] of heads) {
+    layout(
+      `${name}, with balance lines`,
+      () => onePage(head, "lines"),
+      "bank",
+      bankTruth,
+    );
+    // Fails for the two-line heading only: `headingsIn` (statement-text.ts)
+    // reads the two lines as one heading and passes both on, but `layoutOf`
+    // (statement-figures.ts) reads columns from single lines, so only "Date
+    // Amt. Amt. Balance" counts. It names no debit or credit column, and with
+    // no opening balance sent the first line's direction can't be shown.
+    layout(
+      `${name}, balances in a summary box only`,
+      () => onePage(head, "box"),
+      "bank",
+      bankTruth,
+      { fails: head === TWO_LINE_HEAD },
+    );
+  }
+
+  layout(
+    "newest first, with balance lines",
+    () => onePage(HEAD, "lines", bankRows().reverse()),
+    "bank",
+    newestFirst,
+  );
+  layout(
+    "newest first, balances in a summary box only",
+    () => onePage(HEAD, "box", bankRows().reverse()),
+    "bank",
+    newestFirst,
+  );
+
+  layout(
+    "the owner's name and number inside a narration",
+    () =>
+      onePage(HEAD, "lines", [
+        ...bankRows(),
+        text(`TRF ASHA SAMPLE ${ACCOUNT}`, 100),
+      ]),
+    "bank",
+    bankTruth,
+  );
+});
+
+describe("card layouts", () => {
+  // Fails: the labels and their figures are on separate lines. `factIn`
+  // (statement-text.ts) sends the labels and drops the figures, which name
+  // nothing; `ends` (statement-extract.ts) requires a card to print both.
+  layout(
+    "summary box across, Purchases and Payments, Cr marks",
+    () => markedCard(boxAcross),
+    "card",
+    cardTruth,
+    { fails: true },
+  );
+  layout(
+    "summary box down, Cr marks",
+    () => markedCard(boxDown),
+    "card",
+    cardTruth,
+  );
+  // Fails: `readPdf` places a right-aligned amount by its right edge, some 16
+  // characters past where "Purchases" starts; `headedSide`
+  // (statement-columns.ts) takes the first column only within 5, and a card
+  // has no running balance to prove it otherwise.
+  layout(
+    "Purchases and Payments columns",
+    () => columnCard,
+    "card",
+    cardTruth,
+    { fails: true },
+  );
+});
+
+/**
+ * pdf.js hands over digit groups set in Courier one by one, and `readPdf`
+ * (statement-pdf.ts, `joiner`) never joins a piece that starts with a digit to
+ * the one before: two or more spaces come between them. statement-mask.ts
+ * reads a number across single spaces only, so it neither finds nor hides it.
+ */
+describe("a number printed in groups", () => {
+  const spaced = "4111 1111 1111 4321";
+
+  it.fails("still names the card account", async () => {
+    const bytes = markedCard(boxDown, CARD_TXNS, spaced);
+    const run = await pipeline(bytes, "card", CARD_TXNS);
+    expect(run.account).toBe("card");
+  });
+
+  it.fails.each([
+    ["a card number", spaced],
+    ["an account number", "5010 0012 3412 34"],
+  ])("hides %s in a narration", async (_, number) => {
+    const bytes = onePage(HEAD, "lines", [
+      ...bankRows(),
+      text(`TRF TO ${number}`, 100),
+    ]);
+    const run = await pipeline(bytes, "bank", TXNS);
+    expectPrivate(run);
+  });
+});
+
+describe("a fixed-deposit table after the transactions", () => {
+  const deposits = (title: string, head: Printed): Printed[] => [
+    text(title),
+    head,
+    ...["01/04/26", "15/06/26", "20/09/26"].map(
+      (date, i): Printed => [
+        [30, date],
+        [100, `FD00012${i}`],
+        [[DEBIT], rupees(50_00_000 + i)],
+        [[BALANCE], rupees(53_50_000 + i)],
+      ],
+    ),
+  ];
+  const tables = {
+    "under its own heading": deposits("Fixed Deposits", [
+      [30, "Open Date"],
+      [100, "Deposit No"],
+      [[DEBIT], "Principal Amount"],
+      [[BALANCE], "Maturity Amount"],
+    ]),
+    "with a heading that names no date": deposits("Fixed Deposits", [
+      [100, "Deposit No"],
+      [[DEBIT], "Principal"],
+      [[BALANCE], "Maturity Value"],
+    ]),
+  };
+  const pages = (table: Printed[], where: "same page" | "next page") => {
+    const statement = [
+      ...letterhead,
+      ...HEAD,
+      balanceLine("Opening Balance", OPENING),
+      ...bankRows(),
+      balanceLine("Closing Balance", CLOSING),
+    ];
+    return draw(
+      where === "same page"
+        ? [[...statement, ...table]]
+        : [statement, [...letterhead, ...table]],
+    );
+  };
+
+  describe.each(Object.entries(tables))("%s", (_, table) => {
+    describe.each(["same page", "next page"] as const)("on the %s", (where) => {
+      it.each([
+        ["skips what it does not know", false],
+        ["takes every dated figure for a payment", true],
+      ])("is never taken as payments by a model that %s", async (_, c) => {
+        const run = await pipeline(pages(table, where), "bank", TXNS, {
+          credulous: c,
+        });
+        expectPrivate(run);
+        // Refusing is safe; accepting must give the transactions and no more.
+        if (run.result.ok) expectAccepted(run, "bank", bankTruth);
+        else expect(run.result.kind).toMatch(/unreadable|not_balanced/);
+      });
+    });
+  });
+});
+
+describe("one row changed so the balances don't follow", () => {
+  it.each([
+    ["a one-page statement", () => onePage(HEAD, "lines", changed())],
+    ["a three-page statement", () => threePages(true, changed())],
+    ["a newest-first one", () => onePage(HEAD, "lines", changed().reverse())],
+  ])("is not_balanced on %s", async (_, bytes) => {
+    const run = await pipeline(bytes(), "bank", TXNS);
+    expectPrivate(run);
+    expect(run.account).toBe("bank");
+    expect(run.result).toMatchObject({ ok: false, kind: "not_balanced" });
+  });
+
+  it("is not_balanced on a card", async () => {
+    const rows = CARD_TXNS.map((t, i) =>
+      i === 2 ? { ...t, amount: t.amount + 100 } : t,
+    );
+    const run = await pipeline(markedCard(boxDown, rows), "card", CARD_TXNS);
+    expectPrivate(run);
+    expect(run.account).toBe("card");
+    expect(run.result).toMatchObject({ ok: false, kind: "not_balanced" });
+  });
+
+  function changed() {
+    return bankRows({ row: 3, amount: TXNS[3].amount + 100 });
+  }
+});
