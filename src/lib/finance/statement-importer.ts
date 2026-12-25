@@ -439,6 +439,8 @@ async function read(statement: FinanceStatement): Promise<void> {
       and(
         eq(financeAccounts.userId, ownerId),
         inArray(financeAccounts.type, STATEMENT_ACCOUNTS),
+        // A statement's amounts are read as rupees.
+        eq(financeAccounts.currency, "INR"),
       ),
     );
   // The sender's account, one the owner chose for this statement, or the one

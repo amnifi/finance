@@ -520,6 +520,46 @@ describe("reading a statement", () => {
     expect(extractStatement).not.toHaveBeenCalled();
   });
 
+  it("never takes an account that isn't in rupees", async () => {
+    const s = await setup();
+    const dollars = await seedAccount(s.owner, {
+      name: "Dollars",
+      currency: "USD",
+    });
+
+    // Found from the statement: the dollar account is not a candidate.
+    const id = await readOne(s);
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      accountId: s.account,
+    });
+
+    // Nor when the sender or the statement names it.
+    await db
+      .update(financeStatementSources)
+      .set({ accountId: dollars })
+      .where(eq(financeStatementSources.id, s.source));
+    const bySender = await readOne(s, "bank-rc4");
+    await db
+      .update(financeStatementSources)
+      .set({ accountId: null })
+      .where(eq(financeStatementSources.id, s.source));
+    const byStatement = await seedStatement(s, mail("card-aes128"));
+    await db
+      .update(financeStatements)
+      .set({ accountId: dollars })
+      .where(eq(financeStatements.id, byStatement));
+    await readStatement(byStatement);
+
+    for (const other of [bySender, byStatement]) {
+      expect((await statement(other)).status).toBe("needs_account");
+      expect(await linesOf(other)).toEqual([]);
+    }
+    expect(
+      (await booksOf(s.owner)).filter((row) => row.accountId === dollars),
+    ).toEqual([]);
+  });
+
   it("writes nothing when the statement does not add up", async () => {
     const s = await setup();
     vi.mocked(extractStatement).mockResolvedValue({
