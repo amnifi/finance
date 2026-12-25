@@ -1,0 +1,1114 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AiUnavailableError } from "@/lib/ai/chat";
+import { db } from "@/lib/db";
+import { auditLogs } from "@/lib/db/schema/audit";
+import { user } from "@/lib/db/schema/auth";
+import {
+  financeAccounts,
+  financeCreditLimitGroups,
+  financeInstitutions,
+  financeMailboxes,
+  financeMailQueries,
+  financeStatementLines,
+  financeStatementSources,
+  financeStatements,
+  financeTransactions,
+} from "@/lib/db/schema/finance";
+import {
+  type GmailMessageDetail,
+  getGmailAttachment,
+  getGmailMessage,
+  listGmailMessageIds,
+} from "@/lib/google/gmail";
+import {
+  newFinanceAccountId,
+  newFinanceStatementId,
+  newFinanceStatementSourceId,
+  newFinanceTransactionId,
+} from "@/lib/ids";
+import { mailboxesToSync, syncMailbox } from "./mail-automation";
+import { importMail } from "./mail-importer";
+import { createSecret, updateSecret } from "./secrets";
+import { extractStatement } from "./statement-extract";
+import {
+  checkSource,
+  readStatement,
+  recheckStatement,
+} from "./statement-importer";
+import type { Statement } from "./statement-types";
+
+/** Every job the queue was asked to add, in order. */
+const queue = vi.hoisted(() => ({
+  jobs: [] as { name: string; data: unknown; opts: unknown }[],
+  down: false,
+}));
+
+vi.mock("bullmq", () => ({
+  Queue: class {
+    async add(name: string, data: unknown, opts: unknown) {
+      if (queue.down) throw new Error("queue down");
+      queue.jobs.push({ name, data, opts });
+    }
+    async addBulk(jobs: { name: string; data: unknown; opts: unknown }[]) {
+      queue.jobs.push(...jobs);
+    }
+    async close() {}
+  },
+}));
+vi.mock("@/lib/redis", () => ({ createRedis: () => ({}) }));
+vi.mock("./mailboxes", async (original) => ({
+  ...(await original<typeof import("./mailboxes")>()),
+  mailboxAccessToken: async () => "token",
+}));
+vi.mock("./mail-importer", () => ({ importMail: vi.fn() }));
+vi.mock("./statement-extract", async (original) => ({
+  ...(await original<typeof import("./statement-extract")>()),
+  extractStatement: vi.fn(),
+}));
+vi.mock("@/lib/google/gmail", async (original) => ({
+  ...(await original<typeof import("@/lib/google/gmail")>()),
+  listGmailMessageIds: vi.fn(),
+  getGmailMessage: vi.fn(),
+  getGmailAttachment: vi.fn(),
+  gmailHistoryId: async () => "1",
+  gmailMessagesAddedSince: async () => ({ added: false, historyId: "1" }),
+}));
+
+process.env.GOOGLE_TOKEN_ENCRYPTION_KEY = randomBytes(32).toString("base64");
+
+const PASSWORD = "SAMP0101";
+const SENDER = "statements@bank.example";
+
+const fixture = (name: string) =>
+  new Uint8Array(
+    readFileSync(
+      new URL(`../../../test/fixtures/statements/${name}.pdf`, import.meta.url),
+    ),
+  );
+
+/** What `bank-aes256.pdf` says, as the mocked model reads it. */
+const BANK: Statement = {
+  periodStart: "2026-12-01",
+  periodEnd: "2026-12-31",
+  opening: 1_000_000,
+  closing: 1_475_000,
+  lines: [
+    {
+      position: 0,
+      day: "2026-12-02",
+      description: "UPI-SAMPLE STORE payment",
+      reference: "612345678901",
+      direction: "debit",
+      amount: 25_000,
+      balanceAfter: 975_000,
+    },
+    {
+      position: 1,
+      day: "2026-12-05",
+      description: "NEFT SAMPLE EMPLOYER",
+      reference: "N339260012345",
+      direction: "credit",
+      amount: 500_000,
+      balanceAfter: 1_475_000,
+    },
+  ],
+};
+
+/** What `card-aes128.pdf` says. */
+const CARD: Statement = {
+  periodStart: "2026-12-01",
+  periodEnd: "2026-12-31",
+  opening: 200_000,
+  closing: 200_000,
+  lines: [
+    {
+      position: 0,
+      day: "2026-12-03",
+      description: "PAYMENT RECEIVED",
+      reference: null,
+      direction: "credit",
+      amount: 200_000,
+      balanceAfter: null,
+    },
+    {
+      position: 1,
+      day: "2026-12-04",
+      description: "SAMPLE MART",
+      reference: null,
+      direction: "debit",
+      amount: 120_050,
+      balanceAfter: null,
+    },
+    {
+      position: 2,
+      day: "2026-12-09",
+      description: "SAMPLE FUEL",
+      reference: null,
+      direction: "debit",
+      amount: 79_950,
+      balanceAfter: null,
+    },
+  ],
+};
+
+const inbox = new Map<string, GmailMessageDetail>();
+const files = new Map<string, Uint8Array>();
+
+function mail(
+  file = "bank-aes256",
+  extra: Partial<GmailMessageDetail> = {},
+): GmailMessageDetail {
+  const id = randomUUID();
+  const message: GmailMessageDetail = {
+    id,
+    threadId: id,
+    from: `Bank <${SENDER}>`,
+    to: "",
+    cc: "",
+    subject: "Your statement",
+    date: "2026-12-20T06:00:00.000Z",
+    snippet: "",
+    unread: true,
+    hasAttachment: true,
+    labelIds: [],
+    messageIdHeader: `<${id}@bank.example>`,
+    text: null,
+    html: null,
+    verifiedFrom: SENDER,
+    attachments: [
+      {
+        filename: "statement.pdf",
+        mimeType: "application/pdf",
+        size: 4_000,
+        partId: "1",
+        attachmentId: `att-${id}`,
+      },
+    ],
+    ...extra,
+  };
+  inbox.set(id, message);
+  files.set(id, fixture(file));
+  return message;
+}
+
+beforeEach(() => {
+  inbox.clear();
+  files.clear();
+  queue.jobs.length = 0;
+  queue.down = false;
+  vi.mocked(listGmailMessageIds)
+    .mockReset()
+    .mockImplementation(async () => ({
+      ids: [...inbox.keys()],
+      nextPageToken: null,
+    }));
+  vi.mocked(getGmailMessage)
+    .mockReset()
+    .mockImplementation(async (_token, id) => {
+      const message = inbox.get(id);
+      if (!message) throw new Error("no such message");
+      return message;
+    });
+  vi.mocked(getGmailAttachment)
+    .mockReset()
+    .mockImplementation(async (_token, id) => files.get(id) as Uint8Array);
+  vi.mocked(extractStatement)
+    .mockReset()
+    .mockImplementation(async (_owner, _table, kind) => ({
+      ok: true,
+      statement: structuredClone(kind === "card" ? CARD : BANK),
+    }));
+  vi.mocked(importMail).mockReset();
+});
+
+async function seedOwner(name = "Asha Sample") {
+  const id = randomUUID();
+  await db.insert(user).values({ id, name, email: `${id}@example.com` });
+  return id;
+}
+
+async function seedAccount(
+  owner: string,
+  extra: Partial<typeof financeAccounts.$inferInsert> = {},
+) {
+  const id = newFinanceAccountId();
+  await db.insert(financeAccounts).values({
+    id,
+    userId: owner,
+    type: "savings",
+    name: "Salary",
+    last4: "1234",
+    balance: 1_000_000,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    ...extra,
+  });
+  return id;
+}
+
+async function seedMailbox(owner: string) {
+  const id = randomUUID();
+  await db.insert(financeMailboxes).values({
+    id,
+    userId: owner,
+    email: `${id}@example.com`,
+    refreshTokenEncrypted: "x",
+    scope: "x",
+  });
+  return id;
+}
+
+async function seedSource(
+  owner: string,
+  extra: Partial<typeof financeStatementSources.$inferInsert> = {},
+) {
+  const id = newFinanceStatementSourceId();
+  await db
+    .insert(financeStatementSources)
+    .values({ id, userId: owner, sender: SENDER, ...extra });
+  return id;
+}
+
+/** An owner with a mailbox, a bank account, a secret and a source. */
+async function setup(password = PASSWORD) {
+  const owner = await seedOwner();
+  const account = await seedAccount(owner);
+  const mailbox = await seedMailbox(owner);
+  const secret = (await createSecret(owner, { name: "Bank", value: password }))
+    .id;
+  const source = await seedSource(owner, { secretId: secret });
+  return { owner, account, mailbox, secret, source };
+}
+
+async function seedStatement(
+  setup: { owner: string; mailbox: string; source: string },
+  message: GmailMessageDetail,
+) {
+  const id = newFinanceStatementId();
+  await db.insert(financeStatements).values({
+    id,
+    userId: setup.owner,
+    sourceId: setup.source,
+    mailboxId: setup.mailbox,
+    gmailMessageId: message.id,
+    partId: "1",
+    fileName: "statement.pdf",
+    receivedAt: new Date(message.date),
+    status: "reading",
+  });
+  return id;
+}
+
+async function seedRow(
+  owner: string,
+  accountId: string,
+  extra: Partial<typeof financeTransactions.$inferInsert> = {},
+) {
+  const id = newFinanceTransactionId();
+  await db.insert(financeTransactions).values({
+    id,
+    userId: owner,
+    accountId,
+    direction: "debit",
+    amount: 25_000,
+    occurredAt: new Date("2026-12-02T06:30:00Z"),
+    description: "Store",
+    ...extra,
+  });
+  return id;
+}
+
+const statement = async (id: string) =>
+  (
+    await db
+      .select()
+      .from(financeStatements)
+      .where(eq(financeStatements.id, id))
+  )[0];
+
+const linesOf = (id: string) =>
+  db
+    .select()
+    .from(financeStatementLines)
+    .where(eq(financeStatementLines.statementId, id))
+    .orderBy(asc(financeStatementLines.position));
+
+const booksOf = (owner: string) =>
+  db
+    .select()
+    .from(financeTransactions)
+    .where(eq(financeTransactions.userId, owner))
+    .orderBy(asc(financeTransactions.occurredAt));
+
+const balanceOf = async (id: string) =>
+  (await db.select().from(financeAccounts).where(eq(financeAccounts.id, id)))[0]
+    .balance;
+
+const jobsNamed = (name: string) => queue.jobs.filter((j) => j.name === name);
+
+/** A statement row, read once. */
+async function readOne(
+  s: Awaited<ReturnType<typeof setup>>,
+  file = "bank-aes256",
+) {
+  const id = await seedStatement(s, mail(file));
+  await readStatement(id);
+  return id;
+}
+
+describe("reading a statement", () => {
+  it("adds a missing line for review and moves no balance", async () => {
+    const s = await setup();
+    const held = await seedRow(s.owner, s.account, {
+      reference: "612345678901",
+    });
+
+    const id = await readOne(s);
+
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      error: null,
+      accountId: s.account,
+      periodStart: "2026-12-01",
+      periodEnd: "2026-12-31",
+      opening: 1_000_000,
+      closing: 1_475_000,
+    });
+    const books = await booksOf(s.owner);
+    expect(books).toHaveLength(2);
+    expect(books[1]).toMatchObject({
+      accountId: s.account,
+      amount: 500_000,
+      direction: "credit",
+      status: "needs_review",
+      source: "statement",
+      reference: "N339260012345",
+      description: "NEFT SAMPLE EMPLOYER",
+    });
+    expect(await linesOf(id)).toMatchObject([
+      { outcome: "matched", transactionId: held, amount: 25_000 },
+      { outcome: "added", transactionId: books[1].id, amount: 500_000 },
+    ]);
+    expect(await balanceOf(s.account)).toBe(1_000_000);
+    const audit = await db.select().from(auditLogs);
+    expect(audit).toMatchObject([
+      {
+        action: "finance.statement.checked",
+        actorType: "system",
+        userId: s.owner,
+        targetId: id,
+        metadata: { matched: 1, added: 1, unclear: 0, beforeTracking: 0 },
+      },
+    ]);
+  });
+
+  it("changes nothing when read twice", async () => {
+    const s = await setup();
+    const id = await readOne(s);
+    const before = [await booksOf(s.owner), await linesOf(id)];
+
+    await readStatement(id);
+    // The same mail found again is not a second statement.
+    await checkSource(s.source, null);
+
+    expect([await booksOf(s.owner), await linesOf(id)]).toEqual(before);
+    expect(await db.select().from(financeStatements)).toHaveLength(1);
+  });
+
+  it("adds nothing when the same file reaches a second mailbox", async () => {
+    const s = await setup();
+    const first = await readOne(s);
+    const other = { ...s, mailbox: await seedMailbox(s.owner) };
+
+    const second = await readOne(other);
+
+    expect(await statement(second)).toMatchObject({
+      status: "duplicate",
+      fileHash: null,
+    });
+    expect((await statement(first)).fileHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(await linesOf(second)).toEqual([]);
+    expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+
+  it("keeps one of two jobs reading the same file at the same moment", async () => {
+    const s = await setup();
+    const other = { ...s, mailbox: await seedMailbox(s.owner) };
+    const a = await seedStatement(s, mail());
+    const b = await seedStatement(other, mail());
+
+    await Promise.all([readStatement(a), readStatement(b)]);
+
+    const statuses = [await statement(a), await statement(b)].map(
+      (row) => row.status,
+    );
+    expect(statuses.sort()).toEqual(["checked", "duplicate"]);
+    expect(await booksOf(s.owner)).toHaveLength(2);
+    expect(await db.select().from(financeStatementLines)).toHaveLength(2);
+  });
+
+  it("asks for a password when it is wrong, and reads after the secret is replaced", async () => {
+    const s = await setup("not-it");
+    const id = await readOne(s);
+    expect(await statement(id)).toMatchObject({
+      status: "needs_password",
+      error: expect.stringContaining("password"),
+    });
+    expect(await booksOf(s.owner)).toEqual([]);
+    expect(await linesOf(id)).toEqual([]);
+
+    await updateSecret(s.owner, s.secret, { value: PASSWORD });
+    await readStatement(id);
+
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      error: null,
+    });
+    expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+
+  it("asks for a password when the source has none", async () => {
+    const owner = await seedOwner();
+    const mailbox = await seedMailbox(owner);
+    const source = await seedSource(owner);
+    const id = await seedStatement({ owner, mailbox, source }, mail());
+
+    await readStatement(id);
+
+    expect((await statement(id)).status).toBe("needs_password");
+  });
+
+  it("ignores mail Gmail did not verify", async () => {
+    const s = await setup();
+    mail("bank-aes256", { verifiedFrom: null });
+    mail("bank-aes256", { verifiedFrom: "statements@evil.example" });
+
+    await checkSource(s.source, null);
+    expect(await db.select().from(financeStatements)).toEqual([]);
+    expect(queue.jobs).toEqual([]);
+
+    // Recorded all the same, a row is refused again before the file is fetched.
+    const id = await seedStatement(
+      s,
+      mail("bank-aes256", { verifiedFrom: null }),
+    );
+    await readStatement(id);
+
+    expect((await statement(id)).status).toBe("failed");
+    expect(getGmailAttachment).not.toHaveBeenCalled();
+    expect(await booksOf(s.owner)).toEqual([]);
+  });
+
+  it("asks for the account when two share the last four digits", async () => {
+    const s = await setup();
+    await seedAccount(s.owner, { name: "Second", type: "current" });
+
+    const id = await readOne(s);
+
+    expect(await statement(id)).toMatchObject({
+      status: "needs_account",
+      accountId: null,
+    });
+    expect(await linesOf(id)).toEqual([]);
+    expect(await booksOf(s.owner)).toEqual([]);
+    expect(extractStatement).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when the statement does not add up", async () => {
+    const s = await setup();
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: true,
+      statement: { ...BANK, closing: 1_475_100 },
+    });
+
+    const id = await readOne(s);
+
+    expect(await statement(id)).toMatchObject({
+      status: "not_balanced",
+      error: expect.stringContaining("₹1.00"),
+    });
+    expect(await linesOf(id)).toEqual([]);
+    expect(await booksOf(s.owner)).toEqual([]);
+  });
+
+  it("says why a statement the model could not be checked on is unreadable", async () => {
+    const s = await setup();
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: false,
+      reason: "No transactions were found.",
+    });
+
+    const id = await readOne(s);
+
+    expect(await statement(id)).toMatchObject({
+      status: "unreadable",
+      error: "No transactions were found.",
+    });
+    expect(await booksOf(s.owner)).toEqual([]);
+  });
+
+  it("calls a scanned PDF unreadable, and a huge one without fetching it", async () => {
+    const s = await setup();
+    const scanned = await readOne(s, "image-only");
+    const huge = await seedStatement(
+      s,
+      mail("bank-aes256", {
+        attachments: [
+          {
+            filename: "statement.pdf",
+            mimeType: "application/pdf",
+            size: 11 * 1024 * 1024,
+            partId: "1",
+            attachmentId: "huge",
+          },
+        ],
+      }),
+    );
+    vi.mocked(getGmailAttachment).mockClear();
+    await readStatement(huge);
+
+    expect(await statement(scanned)).toMatchObject({
+      status: "unreadable",
+      error: expect.stringContaining("Scanned"),
+    });
+    expect(await statement(huge)).toMatchObject({
+      status: "unreadable",
+      error: expect.stringContaining("10 MB"),
+    });
+    expect(getGmailAttachment).not.toHaveBeenCalled();
+  });
+
+  it("matches an alert imported between extraction and the write", async () => {
+    const s = await setup();
+    const id = await seedStatement(s, mail());
+    let reading: Promise<void> | undefined;
+    let alert = "";
+    await db.transaction(async (tx) => {
+      // Holds the write back: everything before it runs, the books are not
+      // loaded for it until this commits.
+      await tx.execute(
+        sql`select 1 from finance_accounts where id = ${s.account} for no key update`,
+      );
+      reading = readStatement(id);
+      await vi.waitFor(
+        async () => {
+          const { rows } = await db.execute(
+            sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+          );
+          expect(rows).not.toHaveLength(0);
+        },
+        { timeout: 8_000, interval: 25 },
+      );
+      expect(extractStatement).toHaveBeenCalled();
+      alert = await seedRow(s.owner, s.account, {
+        status: "needs_review",
+        source: "gmail",
+      });
+    });
+    await reading;
+
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "matched",
+      transactionId: alert,
+    });
+    expect(
+      (await booksOf(s.owner)).filter((row) => row.amount === 25_000),
+    ).toHaveLength(1);
+  });
+
+  it("leaves one set of lines and transactions after a crash half way", async () => {
+    const s = await setup();
+    const id = await seedStatement(s, mail());
+    await db.execute(
+      sql`create or replace function crash_second_line() returns trigger language plpgsql as $$ begin if new.position = 1 then raise exception 'crash'; end if; return new; end $$`,
+    );
+    await db.execute(
+      sql`create trigger crash_second_line before insert on finance_statement_lines for each row execute function crash_second_line()`,
+    );
+    try {
+      await expect(readStatement(id)).rejects.toThrow();
+      expect(await booksOf(s.owner)).toEqual([]);
+      expect(await linesOf(id)).toEqual([]);
+      expect((await statement(id)).status).toBe("reading");
+    } finally {
+      await db.execute(
+        sql`drop trigger crash_second_line on finance_statement_lines`,
+      );
+      await db.execute(sql`drop function crash_second_line()`);
+    }
+
+    await readStatement(id);
+    await readStatement(id);
+
+    expect((await statement(id)).status).toBe("checked");
+    expect(await booksOf(s.owner)).toHaveLength(2);
+    expect(await linesOf(id)).toHaveLength(2);
+  });
+
+  it("never uses another owner's account, secret or statement", async () => {
+    const stranger = await setup();
+    const s = await setup();
+    // A source that points at someone else's secret and account.
+    await db
+      .update(financeStatementSources)
+      .set({ secretId: stranger.secret })
+      .where(eq(financeStatementSources.id, s.source));
+    const id = await readOne(s);
+    expect((await statement(id)).status).toBe("needs_password");
+
+    await db
+      .update(financeStatementSources)
+      .set({ secretId: s.secret, accountId: stranger.account })
+      .where(eq(financeStatementSources.id, s.source));
+    await readStatement(id);
+    expect((await statement(id)).status).toBe("needs_account");
+    expect(await booksOf(stranger.owner)).toEqual([]);
+
+    await db
+      .update(financeStatementSources)
+      .set({ accountId: null })
+      .where(eq(financeStatementSources.id, s.source));
+    await readStatement(id);
+    const lines = await linesOf(id);
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: "unclear", transactionId: null })
+      .where(eq(financeStatementLines.statementId, id));
+    await recheckStatement(stranger.owner, id);
+    expect(await linesOf(id)).toEqual(
+      lines.map((line) => ({
+        ...line,
+        outcome: "unclear",
+        transactionId: null,
+      })),
+    );
+  });
+
+  it("matches a card bill payment recorded from the bank side", async () => {
+    const s = await setup();
+    const card = await seedAccount(s.owner, {
+      type: "credit_card",
+      name: "Card",
+      last4: "4321",
+      balance: 200_000,
+    });
+    const payment = await seedRow(s.owner, s.account, {
+      type: "bill_settlement",
+      settledAccountId: card,
+      amount: 200_000,
+      occurredAt: new Date("2026-12-02T06:30:00Z"),
+    });
+
+    const id = await readOne(s, "card-aes128");
+
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      accountId: card,
+    });
+    expect(await linesOf(id)).toMatchObject([
+      { outcome: "matched", transactionId: payment },
+      { outcome: "added" },
+      { outcome: "added" },
+    ]);
+    const books = await booksOf(s.owner);
+    expect(books).toHaveLength(3);
+    expect(books.filter((row) => row.direction === "credit")).toEqual([]);
+  });
+
+  it("adds nothing for a line equal to an ignored row", async () => {
+    const s = await setup();
+    const ignored = await seedRow(s.owner, s.account, { status: "ignored" });
+
+    const id = await readOne(s);
+
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "matched",
+      transactionId: ignored,
+    });
+    expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+
+  it("matches the row that already holds the reference, however old", async () => {
+    const s = await setup();
+    const old = await seedRow(s.owner, s.account, {
+      reference: "612345678901",
+      occurredAt: new Date("2026-10-01T06:30:00Z"),
+    });
+    const other = await seedRow(s.owner, s.account, {
+      reference: "N339260012345",
+      direction: "credit",
+      amount: 100,
+      occurredAt: new Date("2026-10-01T06:30:00Z"),
+    });
+
+    const id = await readOne(s);
+
+    expect(await linesOf(id)).toMatchObject([
+      { outcome: "matched", transactionId: old },
+      // Same reference, another amount: the owner's call.
+      { outcome: "unclear", transactionId: null },
+    ]);
+    expect((await booksOf(s.owner)).map((r) => r.id).sort()).toEqual(
+      [old, other].sort(),
+    );
+  });
+
+  it("leaves lines from before the account was added", async () => {
+    const s = await setup();
+    await db
+      .update(financeAccounts)
+      .set({ createdAt: new Date("2026-12-03T00:00:00Z") })
+      .where(eq(financeAccounts.id, s.account));
+
+    const id = await readOne(s);
+
+    expect(await linesOf(id)).toMatchObject([
+      { outcome: "before_tracking", transactionId: null },
+      { outcome: "added" },
+    ]);
+  });
+});
+
+describe("rechecking", () => {
+  it("keeps added, dismissed and still-valid matched lines, and brings nothing back", async () => {
+    const s = await setup();
+    const card = await seedAccount(s.owner, {
+      type: "credit_card",
+      name: "Card",
+      last4: "4321",
+    });
+    const held = await seedRow(s.owner, card, { amount: 120_050 });
+    const id = await readOne(s, "card-aes128");
+    const [payment, mart, fuel] = await linesOf(id);
+    expect(mart).toMatchObject({ outcome: "matched", transactionId: held });
+    // The owner deletes an added transaction and dismisses a line.
+    await db
+      .delete(financeTransactions)
+      .where(eq(financeTransactions.id, payment.transactionId as string));
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: "dismissed" })
+      .where(eq(financeStatementLines.id, fuel.id));
+    const before = await booksOf(s.owner);
+    vi.mocked(getGmailMessage).mockClear();
+    vi.mocked(extractStatement).mockClear();
+
+    await recheckStatement(s.owner, id);
+
+    expect(await linesOf(id)).toMatchObject([
+      { outcome: "added", transactionId: null },
+      { outcome: "matched", transactionId: held },
+      { outcome: "dismissed" },
+    ]);
+    expect(await booksOf(s.owner)).toEqual(before);
+    expect(getGmailMessage).not.toHaveBeenCalled();
+    expect(extractStatement).not.toHaveBeenCalled();
+  });
+
+  it("looks again at a match whose transaction is gone", async () => {
+    const s = await setup();
+    const held = await seedRow(s.owner, s.account);
+    const id = await readOne(s);
+    await db
+      .delete(financeTransactions)
+      .where(eq(financeTransactions.id, held));
+
+    await recheckStatement(s.owner, id);
+
+    const [line] = await linesOf(id);
+    expect(line.outcome).toBe("added");
+    expect((await booksOf(s.owner)).map((r) => r.id)).toContain(
+      line.transactionId,
+    );
+    expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+
+  it("keeps the other side of a transfer between pooled cards open", async () => {
+    const s = await setup();
+    const bankId = randomUUID();
+    const groupId = randomUUID();
+    await db
+      .insert(financeInstitutions)
+      .values({ id: bankId, userId: s.owner, name: "Sample Bank" });
+    await db.insert(financeCreditLimitGroups).values({
+      id: groupId,
+      userId: s.owner,
+      institutionId: bankId,
+      name: "Shared",
+      creditLimit: 1_000_000,
+    });
+    const card = {
+      type: "credit_card" as const,
+      institutionId: bankId,
+      limitGroupId: groupId,
+      dueDay: 20,
+    };
+    const first = await seedAccount(s.owner, {
+      ...card,
+      name: "One",
+      last4: "4321",
+    });
+    const second = await seedAccount(s.owner, {
+      ...card,
+      name: "Two",
+      // A card with no due day of its own is on the other's bill.
+      dueDay: null,
+      last4: "8765",
+    });
+    const transfer = await seedRow(s.owner, first, {
+      type: "transfer",
+      settledAccountId: second,
+      amount: 200_000,
+      occurredAt: new Date("2026-12-03T06:30:00Z"),
+    });
+    const [payment] = CARD.lines;
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: true,
+      statement: {
+        ...CARD,
+        lines: [payment, { ...payment, position: 1, direction: "debit" }],
+      },
+    });
+    const id = await readOne(s, "card-aes128");
+    const lines = await linesOf(id);
+    expect(lines).toMatchObject([
+      { outcome: "matched", transactionId: transfer },
+      { outcome: "matched", transactionId: transfer },
+    ]);
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: "unclear", transactionId: null })
+      .where(eq(financeStatementLines.id, lines[1].id));
+
+    await recheckStatement(s.owner, id);
+
+    expect(await linesOf(id)).toEqual(lines);
+    expect(await booksOf(s.owner)).toHaveLength(1);
+  });
+
+  it("does not offer a row one kept line holds to another", async () => {
+    const s = await setup();
+    const id = await readOne(s);
+    const [store, salary] = await linesOf(id);
+    // A second, equal line that was left open.
+    await db.insert(financeStatementLines).values({
+      ...store,
+      id: randomUUID(),
+      position: 2,
+      reference: null,
+      outcome: "unclear",
+      transactionId: null,
+    });
+
+    await recheckStatement(s.owner, id);
+
+    const lines = await linesOf(id);
+    expect(lines.slice(0, 2)).toEqual([store, salary]);
+    expect(lines[2].outcome).toBe("added");
+    expect(lines[2].transactionId).not.toBe(store.transactionId);
+  });
+});
+
+describe("failures", () => {
+  it("throws while the AI is unavailable, and fails on the last attempt", async () => {
+    const s = await setup();
+    const id = await seedStatement(s, mail());
+    vi.mocked(extractStatement).mockRejectedValue(
+      new AiUnavailableError("The AI provider could not be reached."),
+    );
+
+    await expect(readStatement(id)).rejects.toThrow(id);
+    expect((await statement(id)).status).toBe("reading");
+
+    await expect(readStatement(id, { lastAttempt: true })).rejects.toThrow();
+    expect(await statement(id)).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("AI model"),
+    });
+    expect(await booksOf(s.owner)).toEqual([]);
+  });
+
+  it("puts no secret value in errors, audit rows or job data", async () => {
+    const s = await setup("Sup3r-Secret-Wrong");
+    mail();
+    await checkSource(s.source, null);
+    const [row] = await db.select().from(financeStatements);
+    await readStatement(row.id);
+    await updateSecret(s.owner, s.secret, { value: PASSWORD });
+    await readStatement(row.id);
+    const retried = await seedStatement(s, mail("card-aes128"));
+    vi.mocked(extractStatement).mockRejectedValue(
+      new Error(`boom ${PASSWORD} 50100012341234`),
+    );
+    await seedAccount(s.owner, { type: "credit_card", last4: "4321" });
+    const thrown = await readStatement(retried, { lastAttempt: true }).catch(
+      (error: Error) => `${error.message} ${error.stack} ${error.cause}`,
+    );
+
+    const everything = JSON.stringify([
+      thrown,
+      queue.jobs,
+      await db.select().from(auditLogs),
+      await db.select().from(financeStatements),
+    ]);
+    expect(thrown).toContain(retried);
+    for (const secret of [
+      PASSWORD,
+      "Sup3r-Secret-Wrong",
+      "50100012341234",
+      "SAMPLE STORE",
+    ]) {
+      expect(everything).not.toContain(secret);
+    }
+    expect(queue.jobs.map((job) => job.data)).toContainEqual({
+      statementId: row.id,
+    });
+  });
+});
+
+describe("checking a source", () => {
+  it("records each PDF once and queues it, oldest first and 24 at most", async () => {
+    const s = await setup();
+    // Gmail lists the newest first.
+    const newestFirst = Array.from({ length: 30 }, () => mail());
+
+    await checkSource(s.source, null);
+
+    const rows = await db.select().from(financeStatements);
+    expect(rows).toHaveLength(24);
+    expect(rows.map((r) => r.gmailMessageId).sort()).toEqual(
+      newestFirst
+        .slice(6)
+        .map((m) => m.id)
+        .sort(),
+    );
+    expect(rows[0]).toMatchObject({
+      userId: s.owner,
+      sourceId: s.source,
+      mailboxId: s.mailbox,
+      partId: "1",
+      fileName: "statement.pdf",
+      status: "reading",
+    });
+    expect(jobsNamed("statement-read")).toHaveLength(24);
+    expect(jobsNamed("statement-read")[0].opts).toMatchObject({
+      deduplication: {
+        id: expect.stringMatching(/^statement-read:/),
+        keepLastIfActive: true,
+      },
+    });
+    expect(vi.mocked(listGmailMessageIds).mock.calls[0][1].query).toBe(
+      `from:${SENDER} has:attachment filename:pdf newer_than:5d`,
+    );
+
+    vi.mocked(getGmailMessage).mockClear();
+    await checkSource(s.source, null);
+    // Only the six left are read; the recorded ones are not fetched again.
+    expect(getGmailMessage).toHaveBeenCalledTimes(6);
+    expect(await db.select().from(financeStatements)).toHaveLength(30);
+  });
+
+  it("queues a statement again when a crash left it with no job", async () => {
+    const s = await setup();
+    const id = await seedStatement(s, mail());
+
+    await checkSource(s.source, null);
+
+    expect(jobsNamed("statement-read").map((j) => j.data)).toEqual([
+      { statementId: id },
+    ]);
+  });
+
+  it("keeps a sender's quotes and operators as plain words", async () => {
+    const s = await setup();
+    await db
+      .update(financeStatementSources)
+      .set({
+        sender: 'Statements@Bank.example" OR from:x',
+        subjectWords: 'card" OR from:x {a} -b',
+      })
+      .where(eq(financeStatementSources.id, s.source));
+
+    await checkSource(s.source, "2026-01-01");
+
+    expect(vi.mocked(listGmailMessageIds).mock.calls[0][1].query).toBe(
+      [
+        'from:"statements@bank.example or from:x"',
+        "has:attachment filename:pdf",
+        'subject:card subject:"OR" subject:"from:x" subject:"{a}" subject:"-b"',
+        // Midnight in India.
+        `after:${Date.parse("2025-12-31T18:30:00Z") / 1000}`,
+      ].join(" "),
+    );
+  });
+
+  it("does nothing for a source that is off", async () => {
+    const s = await setup();
+    mail();
+    await db
+      .update(financeStatementSources)
+      .set({ enabled: false })
+      .where(
+        and(
+          eq(financeStatementSources.id, s.source),
+          eq(financeStatementSources.userId, s.owner),
+        ),
+      );
+
+    await checkSource(s.source, null);
+
+    expect(listGmailMessageIds).not.toHaveBeenCalled();
+  });
+});
+
+describe("the mail sync", () => {
+  it("queues a check of the owner's sources, and polls owners who only have those", async () => {
+    const s = await setup();
+    await seedSource(s.owner, { enabled: false });
+
+    expect(await mailboxesToSync()).toEqual([s.mailbox]);
+    await syncMailbox(s.mailbox);
+
+    expect(queue.jobs).toMatchObject([
+      { name: "statement-check", data: { sourceId: s.source, since: null } },
+    ]);
+  });
+
+  it("succeeds when the statement check cannot be queued", async () => {
+    const s = await setup();
+    await db.insert(financeMailQueries).values({
+      id: randomUUID(),
+      userId: s.owner,
+      name: "Alerts",
+      conditions: {
+        combinator: "and",
+        conditions: [{ field: "from", value: "alerts@bank.example" }],
+      },
+      gmailQuery: "from:alerts@bank.example",
+      autoImport: true,
+    });
+    vi.mocked(importMail).mockResolvedValue({
+      scanned: 1,
+      imported: 1,
+      skipped: 0,
+      failed: 0,
+      alreadyRead: 0,
+      more: false,
+      transactionIds: [],
+      verifiedSenders: {},
+      error: null,
+    });
+    queue.down = true;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const stats = await syncMailbox(s.mailbox);
+
+    expect(stats).toMatchObject({ imported: 1, error: null });
+    expect(log).toHaveBeenCalledWith(
+      `[mail] queueing the statement check for ${s.mailbox} failed`,
+    );
+    log.mockRestore();
+  });
+});

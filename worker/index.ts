@@ -10,10 +10,15 @@ import {
   closeMailQueue,
   enqueueMailSync,
   MAIL_QUEUE,
+  type MailJob,
+  type MailJobName,
   type MailSyncJob,
+  type StatementCheckJob,
+  type StatementReadJob,
 } from "@/lib/finance/mail-queue";
 import { pruneMailSyncRuns } from "@/lib/finance/mail-sync-log";
 import { rematchTickedLines } from "@/lib/finance/settlement-rematch";
+import { checkSource, readStatement } from "@/lib/finance/statement-importer";
 import { pruneRateLimitCounters } from "@/lib/rate-limit";
 import { createRedis } from "@/lib/redis";
 import { runGoogleConnectionValidation } from "./google";
@@ -186,31 +191,51 @@ const worker = new Worker<Record<string, never>, void, MaintenanceJobName>(
   },
 );
 
+async function mailSync({ mailboxId, trigger }: MailSyncJob) {
+  const stats = await syncMailbox(mailboxId, trigger ?? "poll");
+  if (stats.imported || stats.skipped || stats.failed || stats.error) {
+    console.log(
+      `[mail] ${mailboxId}: imported ${stats.imported}, confirmed ${stats.confirmed},` +
+        ` skipped ${stats.skipped}, failed ${stats.failed}` +
+        (stats.error ? `, stopped: ${stats.error}` : ""),
+    );
+  }
+}
+
 /**
- * Automatic mail syncs, one mailbox per job. Two at a time: each spends most
- * of its time waiting on Gmail and the AI model, not on the database.
+ * Automatic mail syncs, one mailbox per job, and statement checks. Two at a
+ * time: each spends most of its time waiting on Gmail and the AI model, not
+ * on the database.
  */
-const mailWorker = new Worker<MailSyncJob, void, "sync">(
+const mailWorker = new Worker<MailJob, void, MailJobName>(
   MAIL_QUEUE,
   async (job) => {
-    const stats = await syncMailbox(
-      job.data.mailboxId,
-      job.data.trigger ?? "poll",
-    );
-    if (stats.imported || stats.skipped || stats.failed || stats.error) {
-      console.log(
-        `[mail] ${job.data.mailboxId}: imported ${stats.imported}, confirmed ${stats.confirmed},` +
-          ` skipped ${stats.skipped}, failed ${stats.failed}` +
-          (stats.error ? `, stopped: ${stats.error}` : ""),
-      );
+    if (job.name === "statement-check") {
+      const { sourceId, since } = job.data as StatementCheckJob;
+      await checkSource(sourceId, since);
+    } else if (job.name === "statement-read") {
+      const { statementId } = job.data as StatementReadJob;
+      await readStatement(statementId, {
+        lastAttempt: job.attemptsMade + 1 >= (job.opts.attempts ?? 1),
+      });
+    } else {
+      await mailSync(job.data as MailSyncJob);
     }
   },
   { connection: createRedis("bullmq"), concurrency: 2 },
 );
 
 mailWorker.on("failed", (job, error) => {
+  // A statement job's error could quote the statement, so only ids are said.
+  if (job?.name === "statement-check" || job?.name === "statement-read") {
+    const data = job.data as Partial<StatementCheckJob & StatementReadJob>;
+    console.error(
+      `[mail] ${job.name} ${data.statementId ?? data.sourceId} failed`,
+    );
+    return;
+  }
   console.error(
-    `[mail] sync ${job?.data.mailboxId ?? "unknown"} failed`,
+    `[mail] sync ${(job?.data as MailSyncJob | undefined)?.mailboxId ?? "unknown"} failed`,
     error,
   );
 });

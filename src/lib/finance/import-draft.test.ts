@@ -223,9 +223,26 @@ describe("draftRow", () => {
       figures: FIGURES,
       text: "Statement line: UPI to Asha Sample.",
     });
+    const { id, ...row } = draft.row;
 
-    expect(draft.row.source).toBe("statement");
-    expect(draft.row.status).toBe("needs_review");
-    expect(draft.row.type).toBe("transaction");
+    expect(id).toBeTruthy();
+    expect(row).toEqual({
+      userId: "owner-1",
+      accountId: "acc-bank",
+      instrumentId: null,
+      type: "transaction",
+      settledAccountId: null,
+      notes: null,
+      direction: "debit",
+      amount: 150000,
+      occurredAt: OCCURRED_AT,
+      description: "UPI to Asha Sample",
+      counterparty: "Asha Sample",
+      reference: "UPI-100200",
+      balanceAfter: 350000,
+      status: "needs_review",
+      source: "statement",
+      currency: "INR",
+    });
   });
 });

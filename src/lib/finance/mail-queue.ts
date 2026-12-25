@@ -1,11 +1,12 @@
-import { Queue } from "bullmq";
+import { type JobsOptions, Queue } from "bullmq";
 import { createRedis } from "@/lib/redis";
 import type { MailSyncTrigger } from "./mail-sync-log";
 
 /**
- * Automatic mail syncs, one job per mailbox. Its own queue rather than a
- * maintenance job: a sync carries the mailbox it is for, runs for as long
- * as the AI model takes, and must not hold up the sweeper behind it.
+ * Work on connected mailboxes: automatic mail syncs, one job per mailbox,
+ * and statement checks. Its own queue rather than a maintenance job: a job
+ * carries what it is for, runs for as long as the AI model takes, and must
+ * not hold up the sweeper behind it.
  *
  * Braced for Dragonfly's `--lock_on_hashtags`, as `MAINTENANCE_QUEUE` is.
  */
@@ -17,10 +18,19 @@ export type MailSyncJob = {
   trigger?: MailSyncTrigger;
 };
 
-let queue: Queue<MailSyncJob, void, "sync"> | null = null;
+/** Search one statement source's mail; `since` null means the last days. */
+export type StatementCheckJob = { sourceId: string; since: string | null };
+
+export type StatementReadJob = { statementId: string };
+
+export type MailJob = MailSyncJob | StatementCheckJob | StatementReadJob;
+
+export type MailJobName = "sync" | "statement-check" | "statement-read";
+
+let queue: Queue<MailJob, void, MailJobName> | null = null;
 
 function mailQueue() {
-  queue ??= new Queue<MailSyncJob, void, "sync">(MAIL_QUEUE, {
+  queue ??= new Queue<MailJob, void, MailJobName>(MAIL_QUEUE, {
     connection: createRedis("bullmq"),
     defaultJobOptions: {
       removeOnComplete: 100,
@@ -50,6 +60,36 @@ export async function enqueueMailSync(
       data: { mailboxId, trigger },
       opts: { deduplication: { id: `mail-sync:${mailboxId}` } },
     })),
+  );
+}
+
+/**
+ * A statement job is one per id while it waits. BullMQ drops the key when the
+ * job finishes, so it can be asked for again; `keepLastIfActive` keeps one
+ * asked for while it runs, which may follow a replaced password. A priority
+ * puts every alert sync ahead of the waiting statement jobs.
+ */
+const statementOptions = (id: string): JobsOptions => ({
+  priority: 1,
+  deduplication: { id, keepLastIfActive: true },
+});
+
+export async function enqueueStatementCheck(
+  sourceId: string,
+  since: string | null,
+): Promise<void> {
+  await mailQueue().add(
+    "statement-check",
+    { sourceId, since },
+    statementOptions(`statement-check:${sourceId}:${since ?? "recent"}`),
+  );
+}
+
+export async function enqueueStatementRead(statementId: string): Promise<void> {
+  await mailQueue().add(
+    "statement-read",
+    { statementId },
+    statementOptions(`statement-read:${statementId}`),
   );
 }
 

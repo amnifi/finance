@@ -60,7 +60,7 @@ export async function loadDraftContext(ownerId: string) {
   // What each card bill still asks, to tell which card a bank debit to CRED
   // or the issuer paid.
   const cardAccounts = accounts.filter((a) => a.type === "credit_card");
-  const dues =
+  const dues: Awaited<ReturnType<typeof loadCardDues>> =
     cardAccounts.length > 0
       ? await loadCardDues(ownerId, accounts, financeDayKey(new Date()))
       : new Map();
