@@ -51,13 +51,18 @@ const queue = vi.hoisted(() => ({
   down: false,
   /** Redis away: BullMQ holds the command and never answers. */
   hung: false,
+  /** Runs before an add fails, as another job would in the meantime. */
+  meanwhile: null as null | (() => Promise<unknown>),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("bullmq", () => ({
   Queue: class {
     async add(name: string, data: Record<string, unknown>) {
-      if (queue.down) throw new Error("queue down");
+      if (queue.down) {
+        await queue.meanwhile?.();
+        throw new Error("queue down");
+      }
       if (queue.hung) await new Promise(() => {});
       queue.jobs.push({ name, data });
     }
@@ -75,6 +80,7 @@ beforeEach(() => {
   queue.jobs = [];
   queue.down = false;
   queue.hung = false;
+  queue.meanwhile = null;
   ENQUEUE.timeoutMs = 5_000;
 });
 
@@ -230,7 +236,10 @@ describe("secrets", () => {
     const result = await as(person, () =>
       saveSecret({ name: "  My   bank ", value: VALUE }),
     );
-    expect(result).toEqual({ ok: true, data: { id: expect.any(String) } });
+    expect(result).toEqual({
+      ok: true,
+      data: { id: expect.any(String), started: true },
+    });
     const [row] = await secretsOf(person);
     expect(row.name).toBe("My bank");
     expect(await openSecret(person.id, row.id)).toBe(VALUE);
@@ -249,7 +258,7 @@ describe("secrets", () => {
     const source = await seedSource(person, { secretId: id });
     await seedStatement(person, source, "needs_password");
     const result = await as(person, () => saveSecret({ id, name: "Renamed" }));
-    expect(result).toEqual({ ok: true, data: { id } });
+    expect(result).toEqual({ ok: true, data: { id, started: true } });
     expect(await openSecret(person.id, id)).toBe(VALUE);
     expect((await secretsOf(person))[0].name).toBe("Renamed");
     expect(queue.jobs).toEqual([]);
@@ -381,7 +390,7 @@ describe("secrets", () => {
     const result = await as(person, () =>
       saveSecret({ id, name: "Bank", value: "new pass" }),
     );
-    expect(result.ok).toBe(true);
+    expect(result).toEqual({ ok: true, data: { id, started: false } });
     expect(await openSecret(person.id, id)).toBe("new pass");
     expect((await statementRow(waiting)).status).toBe("reading");
     expect(JSON.stringify(log.mock.calls)).not.toContain("new pass");
@@ -403,7 +412,7 @@ describe("secrets", () => {
       saveSecret({ id, name: "Bank", value: "new pass" }),
     );
     expect(Date.now() - started).toBeLessThan(2_000);
-    expect(result.ok).toBe(true);
+    expect(result).toEqual({ ok: true, data: { id, started: false } });
     expect(await openSecret(person.id, id)).toBe("new pass");
   });
 
@@ -492,7 +501,10 @@ describe("statement senders", () => {
       }),
     );
     const [row] = await sourcesOf(person);
-    expect(result).toEqual({ ok: true, data: { id: row.id } });
+    expect(result).toEqual({
+      ok: true,
+      data: { id: row.id, started: true },
+    });
     expect(row).toMatchObject({
       subjectWords: "card statement",
       accountId,
@@ -624,8 +636,26 @@ describe("statement senders", () => {
     const result = await as(person, () =>
       saveStatementSource({ sender: "example.com" }),
     );
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({ ok: true, data: { started: false } });
     expect(await sourcesOf(person)).toHaveLength(1);
+  });
+
+  it("waits one time limit for the check and every read together", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const person = await seedPerson();
+    const id = await seedSource(person);
+    await seedStatement(person, id, "needs_password");
+    await seedStatement(person, id, "needs_account");
+    const secretId = await seedSecret(person);
+    const accountId = await seedAccount(person);
+    queue.hung = true;
+    ENQUEUE.timeoutMs = 600;
+    const from = Date.now();
+    const result = await as(person, () =>
+      saveStatementSource({ id, secretId, accountId }),
+    );
+    expect(Date.now() - from).toBeLessThan(1_100);
+    expect(result).toEqual({ ok: true, data: { id, started: false } });
   });
 });
 
@@ -766,14 +796,25 @@ describe("retrying a statement", () => {
     expect((await statementRow(id)).status).toBe("unreadable");
   });
 
-  it("says when the sender was removed", async () => {
+  it.each([
+    [
+      "the sender was removed",
+      {},
+      "The sender this statement was read for was removed. Add the sender again, then check its older statements.",
+    ],
+    [
+      "the sender and the mailbox were removed",
+      { mailboxId: null },
+      "The sender and the Gmail account for this statement were removed. Connect the account and add the sender again, then check its older statements.",
+    ],
+  ])("says what to do when %s", async (_label, values, error) => {
     const person = await seedPerson();
-    const id = await seedStatement(person, null, "failed");
+    const id = await seedStatement(person, null, "failed", values);
     expect(await as(person, () => retryStatement({ id }))).toEqual({
       ok: false,
-      error:
-        "The sender this statement was read for was removed, so it can't be read again.",
+      error,
     });
+    expect(queue.jobs).toEqual([]);
   });
 
   it("refuses another owner's statement, account and password", async () => {
@@ -806,15 +847,57 @@ describe("retrying a statement", () => {
     expect(queue.jobs).toEqual([]);
   });
 
-  it("stays queued for the next check when the queue is down", async () => {
+  const NOT_STARTED = {
+    ok: false,
+    error: "Couldn't start reading it. Try again in a minute.",
+  };
+
+  it("puts the statement back when the queue is down, keeping what was saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const person = await seedPerson();
+    const source = await seedSource(person);
+    const id = await seedStatement(person, source, "needs_password", {
+      error: "why",
+    });
+    const accountId = await seedAccount(person);
+    const secretId = await seedSecret(person);
+    queue.down = true;
+    expect(
+      await as(person, () => retryStatement({ id, accountId, secretId })),
+    ).toEqual(NOT_STARTED);
+    expect(await statementRow(id)).toMatchObject({
+      status: "needs_password",
+      error: "why",
+      accountId,
+    });
+    expect((await sourceRow(source)).secretId).toBe(secretId);
+  });
+
+  it("leaves what another job made of it meanwhile", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const person = await seedPerson();
     const id = await seedStatement(person, await seedSource(person), "failed");
     queue.down = true;
+    queue.meanwhile = () =>
+      db
+        .update(financeStatements)
+        .set({ status: "unreadable", error: "read meanwhile" })
+        .where(eq(financeStatements.id, id));
+    expect(await as(person, () => retryStatement({ id }))).toEqual(NOT_STARTED);
+    expect(await statementRow(id)).toMatchObject({
+      status: "unreadable",
+      error: "read meanwhile",
+    });
+  });
+
+  it("reads one statement of a sender that is turned off", async () => {
+    const person = await seedPerson();
+    const source = await seedSource(person, { enabled: false });
+    const id = await seedStatement(person, source, "failed");
     expect(await as(person, () => retryStatement({ id }))).toEqual({
       ok: true,
     });
-    expect((await statementRow(id)).status).toBe("reading");
+    expect(reads()).toEqual([id]);
   });
 });
 
@@ -1183,8 +1266,26 @@ describe("resolving a line", () => {
         outcome: "unclear",
         transactionId: null,
       });
+      expect((await audits(person))[0].metadata).toMatchObject({
+        releasedLineIds: [theirs],
+      });
     },
   );
+
+  it("refuses an action sent with a transaction", async () => {
+    const person = await seedPerson();
+    const { first, transactionId } = await seedUnclear(person);
+    for (const input of [
+      { lineId: first, action: "dismiss", transactionId },
+      { lineId: first, action: "add", transactionId: "anything at all" },
+    ]) {
+      expect(
+        (await as(person, () => call(resolveStatementLine, input))) as object,
+      ).toMatchObject({ ok: false });
+    }
+    expect((await lineRow(first)).outcome).toBe("unclear");
+    expect(await audits(person)).toEqual([]);
+  });
 
   it("leaves a sibling card's row with the line of its own card", async () => {
     const person = await seedPerson();

@@ -1,6 +1,6 @@
 "use server";
 
-import { and, asc, eq, inArray, ne, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
@@ -89,19 +89,22 @@ function isUniqueViolation(error: unknown): boolean {
 
 // ----------------------------------------------------------------- queueing
 
-/**
- * Queues statements already marked `reading`. The change is saved by now. If
- * the queue is down, a later check of the sender picks up its marked rows, but
- * only while the sender is on; otherwise a row stays `reading` until the owner
- * retries it.
- */
-async function queueReads(statementIds: string[]): Promise<void> {
-  try {
-    for (const id of statementIds) await enqueueStatementRead(id);
-  } catch {
-    console.error("[finance] queueing statements failed");
-  }
+/** Whether every job was taken. Run together, so they share one time limit. */
+async function queued(jobs: Promise<void>[]): Promise<boolean> {
+  const results = await Promise.allSettled(jobs);
+  const failed = results.some((result) => result.status === "rejected");
+  if (failed) console.error("[finance] queueing statement work failed");
+  return !failed;
 }
+
+/**
+ * Queues statements already marked `reading`; false when the queue didn't take
+ * them all. The change is saved by then. A later check of the sender picks up
+ * its marked rows, but only while the sender is on; otherwise a row stays
+ * `reading` until the owner retries it.
+ */
+const queueReads = (statementIds: string[]) =>
+  queued(statementIds.map((id) => enqueueStatementRead(id)));
 
 /** Marks the owner's statements waiting on `status`, to be read again. */
 async function markWaiting(
@@ -182,13 +185,14 @@ async function secretProblem(
 
 /**
  * Saves a password under a name. With an `id` and no `value`, only the name
- * changes. A new value makes the statements waiting on it be read again.
+ * changes. A new value makes the statements waiting on it be read again;
+ * `started` is false when that couldn't be queued.
  */
 export async function saveSecret(input: {
   id?: string | null;
   name: string;
   value?: string;
-}): Promise<ActionResult<{ id: string }>> {
+}): Promise<ActionResult<{ id: string; started: boolean }>> {
   const ctx = await authorize("finance.secret.save");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
   if (!isObject(input)) return refuse(BAD_REQUEST);
@@ -235,6 +239,7 @@ export async function saveSecret(input: {
     savedId,
   );
 
+  let started = true;
   if (id && value !== undefined) {
     const sources = await db
       .select({ id: financeStatementSources.id })
@@ -245,7 +250,7 @@ export async function saveSecret(input: {
           eq(financeStatementSources.secretId, id),
         ),
       );
-    await queueReads(
+    started = await queueReads(
       await markWaiting(
         ctx.ownerId,
         sources.map((source) => source.id),
@@ -253,7 +258,7 @@ export async function saveSecret(input: {
     );
   }
   revalidatePath("/app/finance", "layout");
-  return { ok: true, data: { id: savedId } };
+  return { ok: true, data: { id: savedId, started } };
 }
 
 export async function removeSecret(id: string): Promise<ActionResult> {
@@ -316,6 +321,7 @@ function parseSender(input: string): string | null {
 /**
  * Adds a sender, or with `id` changes only the fields passed; null clears
  * `subjectWords`, `accountId` or `secretId`. An enabled one is checked now.
+ * `started` is false when a check or a read couldn't be queued.
  */
 export async function saveStatementSource(input: {
   id?: string | null;
@@ -324,7 +330,7 @@ export async function saveStatementSource(input: {
   accountId?: string | null;
   secretId?: string | null;
   enabled?: boolean;
-}): Promise<ActionResult<{ id: string }>> {
+}): Promise<ActionResult<{ id: string; started: boolean }>> {
   const ctx = await authorize("finance.statement_source.save");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
   if (!isObject(input)) return refuse(BAD_REQUEST);
@@ -402,24 +408,22 @@ export async function saveStatementSource(input: {
     savedId,
   );
 
+  const waiting: string[] = [];
   if (current && changes.secretId && changes.secretId !== current.secretId) {
-    await queueReads(await markWaiting(ctx.ownerId, [savedId]));
+    waiting.push(...(await markWaiting(ctx.ownerId, [savedId])));
   }
   if (current && changes.accountId && changes.accountId !== current.accountId) {
-    await queueReads(
-      await markWaiting(ctx.ownerId, [savedId], "needs_account"),
+    waiting.push(
+      ...(await markWaiting(ctx.ownerId, [savedId], "needs_account")),
     );
   }
+  const jobs = [queueReads(waiting)];
   if (changes.enabled ?? current?.enabled ?? true) {
-    try {
-      await enqueueStatementCheck(savedId, null);
-    } catch {
-      // Saved all the same; the next mail sync checks it.
-      console.error("[finance] queueing a statement check failed");
-    }
+    jobs.push(queued([enqueueStatementCheck(savedId, null)]));
   }
+  const started = (await Promise.all(jobs)).every(Boolean);
   revalidatePath("/app/finance", "layout");
-  return { ok: true, data: { id: savedId } };
+  return { ok: true, data: { id: savedId, started } };
 }
 
 /** Stops reading a sender's mail. Its statements stay. */
@@ -511,17 +515,20 @@ export async function retryStatement(input: {
   if (statement.status === "checked" || statement.status === "duplicate") {
     return refuse(alreadyRead);
   }
-  if (!statement.mailboxId) {
-    return refuse(
-      "The Gmail account this statement came from was disconnected. Connect it again, then check this sender's older statements.",
-    );
-  }
   const source = statement.sourceId
     ? await findSource(ctx.ownerId, statement.sourceId)
     : undefined;
+  // A check of the mail takes over a row whose sender or mailbox was removed.
   if (!source) {
     return refuse(
-      "The sender this statement was read for was removed, so it can't be read again.",
+      statement.mailboxId
+        ? "The sender this statement was read for was removed. Add the sender again, then check its older statements."
+        : "The sender and the Gmail account for this statement were removed. Connect the account and add the sender again, then check its older statements.",
+    );
+  }
+  if (!statement.mailboxId) {
+    return refuse(
+      "The Gmail account this statement came from was disconnected. Connect it again, then check this sender's older statements.",
     );
   }
   const accountId = input.accountId || undefined;
@@ -577,8 +584,26 @@ export async function retryStatement(input: {
     { accountId, secretId },
   );
   const others = newSecret ? await markWaiting(ctx.ownerId, [source.id]) : [];
-  await queueReads([statement.id, ...others]);
-  return done();
+  const [started] = await Promise.all([
+    queued([enqueueStatementRead(statement.id)]),
+    queueReads(others),
+  ]);
+  if (started) return done();
+  // Nothing will read it, so it goes back to what it said, unless a job has
+  // had it since. A chosen account or password stays saved.
+  await db
+    .update(financeStatements)
+    .set({ status: statement.status, error: statement.error })
+    .where(
+      and(
+        eq(financeStatements.userId, ctx.ownerId),
+        eq(financeStatements.id, statement.id),
+        eq(financeStatements.status, "reading"),
+        isNull(financeStatements.error),
+      ),
+    );
+  revalidatePath("/app/finance", "layout");
+  return refuse("Couldn't start reading it. Try again in a minute.");
 }
 
 /** Compares a checked statement's open lines with today's books. */
@@ -671,23 +696,23 @@ async function dismissLine(line: FinanceStatementLine): Promise<string | null> {
 async function matchLine(
   line: FinanceStatementLine,
   transactionId: string,
-): Promise<string | null> {
-  if (!isOpenLine(line)) return IN_BOOKS;
+): Promise<{ problem: string } | { released: string[] }> {
+  if (!isOpenLine(line)) return { problem: IN_BOOKS };
   const ownerId = line.userId;
   let candidates: string[] | null = null;
   if (line.outcome === "unclear") {
     const compared = await compareStatement(ownerId, line.statementId);
     candidates =
       compared?.lines.find((l) => l.id === line.id)?.candidates ?? [];
-    if (!candidates.includes(transactionId)) return NOT_THIS_LINE;
+    if (!candidates.includes(transactionId)) return { problem: NOT_THIS_LINE };
   }
 
   return db.transaction(async (tx) => {
     const { statement, line: current } = await lockLine(tx, line);
-    if (!current || !statement?.accountId) return LINE_GONE;
-    if (!isOpenLine(current)) return IN_BOOKS;
+    if (!current || !statement?.accountId) return { problem: LINE_GONE };
+    if (!isOpenLine(current)) return { problem: IN_BOOKS };
     // Changed meanwhile, so the check above no longer fits it.
-    if (current.outcome !== line.outcome) return NOT_THIS_LINE;
+    if (current.outcome !== line.outcome) return { problem: NOT_THIS_LINE };
     // On the transaction: a second connection here can't be had once every
     // one is held by a choice waiting for this statement's lock.
     const accounts = await poolMembersOf(tx, ownerId, statement.accountId);
@@ -714,7 +739,8 @@ async function matchLine(
           eq(financeTransactions.id, transactionId),
         ),
       );
-    if (!row || row.balanceCheck || row.mergedInto) return NOT_THIS_LINE;
+    if (!row || row.balanceCheck || row.mergedInto)
+      return { problem: NOT_THIS_LINE };
     const paid = row.accountId !== null && accounts.includes(row.accountId);
     const received =
       row.settledAccountId !== null && accounts.includes(row.settledAccountId);
@@ -734,7 +760,7 @@ async function matchLine(
         row.amount === current.amount &&
         Math.abs(daysBetween(current.day, financeDayKey(row.occurredAt))) <=
           WINDOW_DAYS;
-      if (!fits) return NOT_THIS_LINE;
+      if (!fits) return { problem: NOT_THIS_LINE };
     }
 
     // This statement's own lines each hold a row outright.
@@ -767,7 +793,9 @@ async function matchLine(
       accountIds: accounts,
     });
     if (mine || elsewhere.taken) {
-      return "Another statement line already has that transaction.";
+      return {
+        problem: "Another statement line already has that transaction.",
+      };
     }
 
     await tx
@@ -776,7 +804,7 @@ async function matchLine(
       .where(eq(financeStatementLines.id, current.id));
     // Lines of another card's statement give up a row on this one.
     await releaseLines(tx, ownerId, elsewhere.release);
-    return null;
+    return { released: elsewhere.release };
   });
 }
 
@@ -793,13 +821,16 @@ export async function resolveStatementLine(
   const line = await findLine(ctx.ownerId, input.lineId);
   if (!line) return refuse(LINE_GONE);
 
-  const action = "action" in input ? input.action : null;
+  const action = "action" in input ? (input.action ?? null) : null;
   let transactionId: string | undefined;
-  if ("transactionId" in input) {
+  if ("transactionId" in input && input.transactionId !== undefined) {
+    // One choice at a time, so no unchecked text reaches the audit log.
+    if (action !== null) return refuse(BAD_REQUEST);
     if (!isText(input.transactionId)) return refuse(NOT_THIS_LINE);
     transactionId = input.transactionId;
   }
   let problem: string | null = null;
+  let released: string[] = [];
   try {
     if (action === "add") {
       const added = await addStatementLine(ctx.ownerId, line.id);
@@ -807,7 +838,9 @@ export async function resolveStatementLine(
       else problem = added.reason;
     } else if (action === "dismiss") problem = await dismissLine(line);
     else if (action === null && transactionId) {
-      problem = await matchLine(line, transactionId);
+      const matched = await matchLine(line, transactionId);
+      if ("problem" in matched) problem = matched.problem;
+      else released = matched.released;
     } else problem = "Choose what to do with this line.";
   } catch {
     console.error("[finance] resolving a statement line failed", line.id);
@@ -824,6 +857,7 @@ export async function resolveStatementLine(
       choice: action ?? "match",
       statementId: line.statementId,
       transactionId,
+      ...(released.length > 0 && { releasedLineIds: released }),
     },
   );
   return done();
