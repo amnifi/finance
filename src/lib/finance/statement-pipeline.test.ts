@@ -585,6 +585,42 @@ describe("bank layouts", () => {
   );
 });
 
+/** No opening balance anywhere: the first row is proven by its column alone. */
+describe("a two-line heading with no opening balance", () => {
+  const statement = (rows: Printed[]) =>
+    draw([[...letterhead, ...TWO_LINE_HEAD, ...rows]]);
+  const orders = {
+    "oldest first": bankTruth,
+    "newest first": newestFirst,
+  };
+
+  describe.each(Object.entries(orders))("%s", (name, truth) => {
+    const rows = () =>
+      name === "oldest first" ? bankRows() : bankRows().reverse();
+
+    layout("as printed", () => statement(rows()), "bank", truth);
+
+    // The model says the other direction: of one row, or of all of them.
+    const flips: [string, string[]][] = [
+      ...TXNS.map((t): [string, string[]] => [t.key, [t.key]]),
+      ["every row", TXNS.map((t) => t.key)],
+    ];
+    it.each(flips)("is not accepted with %s flipped", async (_, keys) => {
+      const said = truth.lines.map(
+        (t): Txn =>
+          keys.includes(t.key)
+            ? {
+                ...t,
+                direction: t.direction === "debit" ? "credit" : "debit",
+              }
+            : t,
+      );
+      const run = await pipeline(statement(rows()), "bank", said);
+      expect(run.result.ok).toBe(false);
+    });
+  });
+});
+
 describe("card layouts", () => {
   layout(
     "summary box across, Purchases and Payments, Cr marks",

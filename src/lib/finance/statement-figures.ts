@@ -157,9 +157,9 @@ const NOT_A_COLUMN = /\b(?:limit|card|due|date|details|mode)\b/i;
 const BALANCE_COLUMN = /\bbalance\b/i;
 const AMOUNT_COLUMN = /\b(?:amount|amt)\b/i;
 
-export function columnsOf(heading: string): Columns {
-  // A cell is the words up to a gap of two or more spaces.
-  const cells = [...heading.matchAll(/\S+(?: \S+)*/g)].map((m) => {
+/** A heading line's cells: the words up to a gap of two or more spaces. */
+const cellsOf = (heading: string) =>
+  [...heading.matchAll(/\S+(?: \S+)*/g)].map((m) => {
     const text = m[0];
     const column = !NOT_A_COLUMN.test(text);
     const out = column && OUT_COLUMN.test(text);
@@ -170,13 +170,23 @@ export function columnsOf(heading: string): Columns {
     const spaced = isSpaced(heading, m.index);
     return { start: m.index, end, spaced, out, into, balance, amount };
   });
+
+/**
+ * A heading's columns. `above` is the line of column words over it: a bank may
+ * name money out and money in there, and only `Amt.` under them.
+ */
+export function columnsOf(heading: string, above = ""): Columns {
+  const cells = cellsOf(heading);
   const isMoney = (c: (typeof cells)[number]) =>
     c.out || c.into || c.balance || c.amount;
   const money = cells.filter(isMoney);
+  // Both sides come from one line or the other, never one from each.
+  const named = cells.some((c) => c.out || c.into) ? cells : cellsOf(above);
   // "Debit / Credit" is one column, which says nothing of direction.
-  const debit = cells.findLast((c) => c.out && !c.into);
-  const credit = cells.findLast((c) => c.into && !c.out);
-  const balance = cells.findLast((c) => c.balance);
+  const debit = named.findLast((c) => c.out && !c.into);
+  const credit = named.findLast((c) => c.into && !c.out);
+  const balance =
+    cells.findLast((c) => c.balance) ?? named.findLast((c) => c.balance);
   const headed = (
     { start, end, spaced }: Omit<Heading, "side">,
     side: Heading["side"],
@@ -320,8 +330,12 @@ export type Layout = {
 
 export function layoutOf(table: string[]): Layout {
   let latest: Columns | null = null;
-  const columns = table.map((line) => {
-    if (isHeading(line)) latest = columnsOf(line);
+  const columns = table.map((line, i) => {
+    if (isHeading(line)) {
+      const over = table[i - 1] ?? "";
+      // A row or a balance line is no part of a heading.
+      latest = columnsOf(line, /\d/.test(over) ? "" : over);
+    }
     return latest;
   });
   return { table, whole: wholeRupees(table), columns };
