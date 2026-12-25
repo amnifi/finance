@@ -137,7 +137,7 @@ type Row = {
 };
 
 /** The line as a row, or null: it must begin with a date and hold an amount. */
-function rowIn(text: string): Row | null {
+export function rowIn(text: string): Row | null {
   const start = ROW_START.exec(text);
   if (!start) return null;
   const date = start[0].length;
@@ -200,7 +200,7 @@ type Headings = {
  * A page's headings. Adjacent lines of column words are read together, since
  * banks print one heading over two or three lines.
  */
-function headingsIn(page: string[]): Headings {
+export function headingsIn(page: string[]): Headings {
   const lines = new Set<number>();
   let opening: [number, number] | undefined;
   for (let from = 0; from < page.length; ) {
@@ -249,7 +249,7 @@ function valuesAt(piece: string, from: number) {
  * A balance or period line cut down to the words that name the fact and the
  * figures and dates that go with them. Null when the line names none.
  */
-function factIn(text: string): { text: string; figure: boolean } | null {
+export function factIn(text: string): { text: string; figure: boolean } | null {
   const parts: { at: number; text: string }[] = [];
   let named = false;
   let figure = false;
@@ -360,7 +360,7 @@ function figureCells(line: string): BoxCell[] {
  * unless every cell stands in one label's column and each balance has exactly
  * one figure: a wrong pairing would give a balance the statement does not.
  */
-function boxedFacts(
+export function boxedFacts(
   above: string,
   labels: string,
   figures: string,
@@ -881,21 +881,24 @@ function hidden(
  * The statement's table, page by page, with the owner's details hidden. Empty,
  * so that nothing is sent, when there is no table heading or no row, when any
  * row would have to be left out, or when a row's figure can't be told from a
- * number to be hidden.
+ * number to be hidden. `others` are the lines about the PDF's other accounts,
+ * whose numbers are hidden too.
  */
 export function statementTable(
   lines: PdfLine[],
   owner: { name: string; emails: string[] },
+  others: string[] = [],
 ): string[] {
   const layout = layoutOf(lines);
   const { pages, opening, whole } = layout;
   if (opening < 0 || !whole) return [];
   if (!pages.some((page) => page.rows.size > 0)) return [];
   const header = headerOf(layout);
-  const mask = masker(header, owner);
+  const known = [...header, ...others];
+  const mask = masker(known, owner);
   const repeats = repeatOf(header);
   const money = moneySpans(layout);
-  const broken = wrappedMasker(header, owner);
+  const broken = wrappedMasker(known, owner);
   const sent = pages
     .flatMap((page, number) =>
       tableOf(
