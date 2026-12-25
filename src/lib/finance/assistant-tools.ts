@@ -70,6 +70,7 @@ import {
   financeCategories,
   financeSettlementItemSends,
   financeSettlementItems,
+  financeTransactionSourceEnum,
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import { getFamilyFor } from "@/lib/family/access";
@@ -462,6 +463,12 @@ const searchInput = z.object({
     .enum(["confirmed", "needs_review", "ignored"])
     .optional()
     .describe("Unset shows everything except ignored."),
+  source: z
+    .enum(financeTransactionSourceEnum.enumValues)
+    .optional()
+    .describe(
+      "How it was recorded: gmail = read from a bank email (source.kind mail in the results), statement = added from a bank statement, manual = added by hand. A bank email's transaction that a statement line matched stays gmail.",
+    ),
   payee: z.string().max(80).optional(),
   minAmount: rupees.optional(),
   maxAmount: rupees.optional(),
@@ -494,6 +501,7 @@ async function filtersFor(
     direction: input.direction,
     type: input.type,
     status: input.status,
+    source: input.source,
     payee: input.payee,
     amountMin:
       input.minAmount != null ? Math.round(input.minAmount * 100) : undefined,

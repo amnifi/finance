@@ -9,6 +9,7 @@ import { hasApp } from "@/lib/app-access";
 import { auth } from "@/lib/auth";
 import {
   financeTransactionDirectionEnum,
+  financeTransactionSourceEnum,
   financeTransactionStatusEnum,
   financeTransactionTypeEnum,
 } from "@/lib/db/schema/finance";
@@ -121,6 +122,10 @@ export default async function FinanceTransactionsPage({
       single(query.status),
       financeTransactionStatusEnum.enumValues,
     ),
+    source: parseEnum(
+      single(query.source),
+      financeTransactionSourceEnum.enumValues,
+    ),
     month: parseMonth(single(query.month)) ?? undefined,
     cycle: cycles.some((c) => c.month === single(query.cycle))
       ? single(query.cycle)
@@ -162,6 +167,7 @@ export default async function FinanceTransactionsPage({
     type: values.type,
     direction: values.direction,
     status: values.status,
+    source: values.source,
     month: values.month,
     // A cycle's window, narrowed further by a day range if both are set.
     from: latest(
