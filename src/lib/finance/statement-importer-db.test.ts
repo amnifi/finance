@@ -2120,3 +2120,151 @@ describe("the mail sync", () => {
     log.mockRestore();
   });
 });
+
+describe("a transfer between pooled cards and an overlapping statement", () => {
+  const AMOUNT = 200_000;
+  const DAY = "2026-12-03";
+  type Side = "debit" | "credit";
+
+  /** Cards One and Two on one bill, and a transfer between them. */
+  async function pooled() {
+    const s = await setup();
+    const bankId = randomUUID();
+    const groupId = randomUUID();
+    await db
+      .insert(financeInstitutions)
+      .values({ id: bankId, userId: s.owner, name: "Sample Bank" });
+    await db.insert(financeCreditLimitGroups).values({
+      id: groupId,
+      userId: s.owner,
+      institutionId: bankId,
+      name: "Shared",
+      creditLimit: 1_000_000,
+    });
+    const card = {
+      type: "credit_card" as const,
+      institutionId: bankId,
+      limitGroupId: groupId,
+    };
+    const one = await seedAccount(s.owner, {
+      ...card,
+      name: "One",
+      last4: "4321",
+      dueDay: 20,
+    });
+    const two = await seedAccount(s.owner, {
+      ...card,
+      name: "Two",
+      last4: "8765",
+    });
+    const transfer = await seedRow(s.owner, one, {
+      type: "transfer",
+      settledAccountId: two,
+      amount: AMOUNT,
+      occurredAt: new Date(`${DAY}T06:30:00Z`),
+    });
+
+    /** A statement of card One printing these sides of the transfer. */
+    const read = async (
+      file: "card-aes128" | "bank-rc4",
+      printed: [Side, string][],
+    ) => {
+      vi.mocked(extractStatement).mockResolvedValue({
+        ok: true,
+        statement: {
+          periodStart: "2026-12-01",
+          periodEnd: "2026-12-31",
+          // What is owed: spends raise it, credits lower it.
+          opening: 1_000_000,
+          closing: printed.reduce(
+            (owed, [direction]) =>
+              owed + (direction === "debit" ? AMOUNT : -AMOUNT),
+            1_000_000,
+          ),
+          lines: printed.map(([direction, day], position) => ({
+            position,
+            day,
+            description: "SAMPLE TRANSFER",
+            reference: null,
+            direction,
+            amount: AMOUNT,
+            balanceAfter: null,
+          })),
+        },
+      });
+      const id = await seedStatement(s, mail(file));
+      await db
+        .update(financeStatements)
+        .set({ accountId: one })
+        .where(eq(financeStatements.id, id));
+      await readStatement(id);
+      expect(await statement(id)).toMatchObject({ status: "checked" });
+      return id;
+    };
+    return { s, transfer, read };
+  }
+
+  const cases: {
+    name: string;
+    held: [Side, string][];
+    printed: [Side, string][];
+  }[] = [
+    {
+      name: "A: both sides held, on different days",
+      held: [
+        ["debit", DAY],
+        ["credit", "2026-12-04"],
+      ],
+      printed: [
+        ["debit", DAY],
+        ["credit", "2026-12-04"],
+      ],
+    },
+    {
+      name: "B: only the debit held",
+      held: [["debit", DAY]],
+      printed: [
+        ["debit", DAY],
+        ["credit", "2026-12-04"],
+      ],
+    },
+    {
+      name: "C: only the credit held",
+      held: [["credit", DAY]],
+      printed: [
+        ["credit", DAY],
+        ["debit", "2026-12-04"],
+      ],
+    },
+  ];
+
+  it.each(cases)("$name", async ({ held, printed }) => {
+    const { s, transfer, read } = await pooled();
+    await read("card-aes128", held);
+
+    const id = await read("bank-rc4", printed);
+
+    const both = printed.map(() => ({
+      outcome: "matched",
+      transactionId: transfer,
+    }));
+    const expectBoth = async () => {
+      expect(await linesOf(id)).toMatchObject(both);
+      expect((await booksOf(s.owner)).map((r) => r.id)).toEqual([transfer]);
+    };
+    await expectBoth();
+
+    // Rechecked with both lines open, then with each kept in turn.
+    const lines = await linesOf(id);
+    for (const open of [lines, [lines[0]], [lines[1]]]) {
+      for (const { id: lineId } of open) {
+        await db
+          .update(financeStatementLines)
+          .set({ outcome: "unclear", transactionId: null })
+          .where(eq(financeStatementLines.id, lineId));
+      }
+      await recheckStatement(s.owner, id);
+      await expectBoth();
+    }
+  });
+});
