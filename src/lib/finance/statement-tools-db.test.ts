@@ -403,6 +403,28 @@ describe("statement tools: sources", () => {
     });
   });
 
+  it("says when a sender was last checked and why a check failed", async () => {
+    const person = await seedPerson();
+    await seedSource(person, {
+      sender: "a.example.com",
+      lastCheckedAt: new Date("2026-12-01T20:00:00Z"),
+      lastError: "Connect Gmail again.",
+    });
+    await seedSource(person, { sender: "b.example.com" });
+    const [checked, never] = JSON.parse(
+      (await call(person, "list_statement_sources", {})).content,
+    );
+    // 20:00 UTC is 01:30 the next day in India.
+    expect(checked).toMatchObject({
+      lastCheckedAt: "2026-12-02T01:30",
+      lastError: "Connect Gmail again.",
+    });
+    expect(never).toMatchObject({ lastCheckedAt: null, lastError: null });
+    expect(findTool("list_statement_sources")?.description).toMatch(
+      /lastError/,
+    );
+  });
+
   it("changes only the fields given: a missing key keeps it, null clears it", async () => {
     const person = await seedPerson();
     const accountId = await seedAccount(person);

@@ -207,10 +207,16 @@ const listStatementSourcesTool = tool({
   name: "list_statement_sources",
   title: "Read statement senders",
   description:
-    "The bank senders whose statement PDFs the app reads from the owner's mail, with ids: sender (an address or domain), subjectWords (null: any subject), accountId and accountName (the account its statements belong to; null: found from each statement), secretId and secretName (the saved password that opens them; the password itself is never shown), and enabled (false: not checked). Call before save_statement_source, delete_statement_source, check_older_statements or retry_statement.",
+    "The bank senders whose statement PDFs the app reads from the owner's mail, with ids: sender (an address or domain), subjectWords (null: any subject), accountId and accountName (the account its statements belong to; null: found from each statement), secretId and secretName (the saved password that opens them; the password itself is never shown), enabled (false: not checked), lastCheckedAt (wall-clock, when a check of its mail last finished; null: never) and lastError (why that check failed or could not do everything, in words for the owner; null: nothing to report). Call before save_statement_source, delete_statement_source, check_older_statements or retry_statement.",
   input: z.object({}),
   write: false,
-  run: async (_input, { ownerId }) => listStatementSources(ownerId),
+  run: async (_input, { ownerId }) =>
+    (await listStatementSources(ownerId)).map((source) => ({
+      ...source,
+      lastCheckedAt: source.lastCheckedAt
+        ? toWallClock(source.lastCheckedAt)
+        : null,
+    })),
 });
 
 const listStatementsTool = tool({
