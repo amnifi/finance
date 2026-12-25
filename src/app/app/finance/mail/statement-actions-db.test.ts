@@ -15,9 +15,11 @@ import {
   financeStatementLines,
   financeStatementSources,
   financeStatements,
+  financeTransactions,
 } from "@/lib/db/schema/finance";
 import { createSecret, openSecret } from "@/lib/finance/secrets";
 import {
+  getStatement,
   listStatementSources,
   listStatements,
   statementProblems,
@@ -27,12 +29,14 @@ import {
   newFinanceStatementId,
   newFinanceStatementLineId,
   newFinanceStatementSourceId,
+  newFinanceTransactionId,
 } from "@/lib/ids";
 import {
   checkOlderStatements,
   recheckStatementAction,
   removeSecret,
   removeStatementSource,
+  resolveStatementLine,
   retryStatement,
   saveSecret,
   saveStatementSource,
@@ -203,6 +207,7 @@ describe("without the Finance app", () => {
       await checkOlderStatements({ sourceId: "x", sinceMonth: "2026-01" }),
       await retryStatement({ id: "x" }),
       await recheckStatementAction("x"),
+      await resolveStatementLine({ lineId: "x", action: "dismiss" }),
     ]);
     for (const result of results) {
       expect(result).toEqual({ ok: false, error: DENIED });
@@ -806,6 +811,425 @@ describe("comparing a statement again", () => {
   });
 });
 
+describe("a sender given an account", () => {
+  it("reads its statements that were waiting for one", async () => {
+    const person = await seedPerson();
+    const first = await seedAccount(person);
+    const second = await seedAccount(person);
+    const id = await seedSource(person);
+    const waiting = await seedStatement(person, id, "needs_account");
+    await seedStatement(person, id, "failed");
+    await seedStatement(person, await seedSource(person), "needs_account");
+
+    await as(person, () => saveStatementSource({ id, accountId: first }));
+    expect(reads()).toEqual([waiting]);
+    expect((await statementRow(waiting)).status).toBe("reading");
+
+    const again = async () => {
+      queue.jobs = [];
+      await db
+        .update(financeStatements)
+        .set({ status: "needs_account" })
+        .where(eq(financeStatements.id, waiting));
+    };
+    await again();
+    await as(person, () => saveStatementSource({ id, accountId: first }));
+    await as(person, () => saveStatementSource({ id, accountId: null }));
+    expect(reads()).toEqual([]);
+    await as(person, () => saveStatementSource({ id, accountId: second }));
+    expect(reads()).toEqual([waiting]);
+  });
+});
+
+// ------------------------------------------------------- lines of a statement
+
+type LineSeed = Partial<typeof financeStatementLines.$inferInsert>;
+
+/** A checked November statement of an account tracked all year. */
+async function seedChecked(person: Person, accountId?: string) {
+  const account = accountId ?? (await seedAccount(person));
+  await db
+    .update(financeAccounts)
+    .set({ createdAt: new Date("2026-01-01T00:00:00Z") })
+    .where(eq(financeAccounts.id, account));
+  const id = await seedStatement(person, await seedSource(person), "checked", {
+    accountId: account,
+    periodStart: "2026-11-01",
+    periodEnd: "2026-11-30",
+    opening: 100_000,
+    closing: 50_000,
+  });
+  let position = 0;
+  const line = async (values: LineSeed = {}) => {
+    const lineId = newFinanceStatementLineId();
+    await db.insert(financeStatementLines).values({
+      id: lineId,
+      statementId: id,
+      userId: person.id,
+      position: position++,
+      day: "2026-11-10",
+      description: "SAMPLE MART",
+      direction: "debit",
+      amount: 500,
+      outcome: "unclear",
+      ...values,
+    });
+    return lineId;
+  };
+  return { id, accountId: account, line };
+}
+
+async function seedTransaction(
+  person: Person,
+  accountId: string,
+  values: Partial<typeof financeTransactions.$inferInsert> = {},
+  day = "2026-11-10",
+) {
+  const id = newFinanceTransactionId();
+  await db.insert(financeTransactions).values({
+    id,
+    userId: person.id,
+    accountId,
+    direction: "debit",
+    amount: 500,
+    description: "Sample mart",
+    occurredAt: new Date(`${day}T06:00:00Z`),
+    ...values,
+  });
+  return id;
+}
+
+const lineRow = async (id: string) =>
+  (
+    await db
+      .select()
+      .from(financeStatementLines)
+      .where(eq(financeStatementLines.id, id))
+  )[0];
+
+const transactionsOf = (person: Person) =>
+  db
+    .select()
+    .from(financeTransactions)
+    .where(eq(financeTransactions.userId, person.id));
+
+const balanceOf = async (id: string) =>
+  (await db.select().from(financeAccounts).where(eq(financeAccounts.id, id)))[0]
+    .balance;
+
+/** Two equal lines and one recorded payment: both unclear. */
+async function seedUnclear(person: Person) {
+  const statement = await seedChecked(person);
+  const first = await statement.line();
+  const second = await statement.line();
+  const transactionId = await seedTransaction(person, statement.accountId);
+  return { ...statement, first, second, transactionId };
+}
+
+const resolve = (
+  person: Person,
+  input: Parameters<typeof resolveStatementLine>[0],
+) => as(person, () => resolveStatementLine(input));
+
+describe("resolving a line", () => {
+  it("takes a candidate without changing the transaction", async () => {
+    const person = await seedPerson();
+    const { first, transactionId } = await seedUnclear(person);
+    const before = await transactionsOf(person);
+    expect(await resolve(person, { lineId: first, transactionId })).toEqual({
+      ok: true,
+    });
+    expect(await lineRow(first)).toMatchObject({
+      outcome: "matched",
+      transactionId,
+    });
+    expect(await transactionsOf(person)).toEqual(before);
+    const [entry] = await audits(person);
+    expect(entry).toMatchObject({
+      action: "finance.statement_line.resolved",
+      targetId: first,
+      metadata: { choice: "match", transactionId },
+    });
+  });
+
+  it("gives one row to only one of two simultaneous choices", async () => {
+    const person = await seedPerson();
+    const { first, second, transactionId } = await seedUnclear(person);
+    const results = await Promise.all([
+      resolve(person, { lineId: first, transactionId }),
+      resolve(person, { lineId: second, transactionId }),
+    ]);
+    expect(results.map((r) => r.ok).sort()).toEqual([false, true]);
+    const held = [await lineRow(first), await lineRow(second)].filter(
+      (l) => l.transactionId === transactionId,
+    );
+    expect(held).toHaveLength(1);
+  });
+
+  it("refuses a row another statement of the account holds", async () => {
+    const person = await seedPerson();
+    const { first, accountId, transactionId } = await seedUnclear(person);
+    const other = await seedChecked(person, accountId);
+    await other.line({ outcome: "matched", transactionId });
+    expect((await resolve(person, { lineId: first, transactionId })).ok).toBe(
+      false,
+    );
+    expect((await lineRow(first)).transactionId).toBeNull();
+  });
+
+  it("refuses a row that isn't a candidate", async () => {
+    const person = await seedPerson();
+    const { first, accountId } = await seedUnclear(person);
+    const transactionId = await seedTransaction(person, accountId, {
+      amount: 900,
+    });
+    expect(await resolve(person, { lineId: first, transactionId })).toEqual({
+      ok: false,
+      error: "That transaction can't be this line.",
+    });
+    expect((await lineRow(first)).outcome).toBe("unclear");
+  });
+
+  it.each(["before_tracking", "dismissed"] as const)(
+    "links a %s line to a row of the same account, side, amount and days",
+    async (outcome) => {
+      const person = await seedPerson();
+      const { accountId, line } = await seedChecked(person);
+      const elsewhere = await seedAccount(person);
+      const refused = [
+        await seedTransaction(person, elsewhere),
+        await seedTransaction(person, accountId, { direction: "credit" }),
+        await seedTransaction(person, accountId, { amount: 501 }),
+        await seedTransaction(person, accountId, {}, "2026-11-14"),
+        await seedTransaction(person, accountId, { balanceCheck: true }),
+      ];
+      const lineId = await line({ outcome });
+      for (const transactionId of refused) {
+        expect((await resolve(person, { lineId, transactionId })).ok).toBe(
+          false,
+        );
+      }
+      const transactionId = await seedTransaction(
+        person,
+        accountId,
+        {},
+        "2026-11-13",
+      );
+      expect((await resolve(person, { lineId, transactionId })).ok).toBe(true);
+    },
+  );
+
+  it("links the receiving leg of a transfer", async () => {
+    const person = await seedPerson();
+    const { accountId, line } = await seedChecked(person);
+    const transactionId = await seedTransaction(
+      person,
+      await seedAccount(person),
+      { type: "transfer", settledAccountId: accountId },
+    );
+    const lineId = await line({ outcome: "dismissed", direction: "credit" });
+    expect((await resolve(person, { lineId, transactionId })).ok).toBe(true);
+  });
+
+  it("refuses a line already in the books, until its row is deleted", async () => {
+    const person = await seedPerson();
+    const { accountId, line } = await seedChecked(person);
+    const transactionId = await seedTransaction(person, accountId);
+    const lineId = await line({ outcome: "matched", transactionId });
+    for (const input of [
+      { lineId, action: "dismiss" as const },
+      { lineId, action: "add" as const },
+      { lineId, transactionId },
+    ]) {
+      expect(await resolve(person, input)).toEqual({
+        ok: false,
+        error: "This line is already in your books.",
+      });
+    }
+    await db
+      .delete(financeTransactions)
+      .where(eq(financeTransactions.id, transactionId));
+    expect((await resolve(person, { lineId, action: "dismiss" })).ok).toBe(
+      true,
+    );
+    expect((await lineRow(lineId)).outcome).toBe("dismissed");
+  });
+
+  it.each(["added", "matched"] as const)(
+    "adds a %s line again once its row was deleted",
+    async (outcome) => {
+      const person = await seedPerson();
+      const { line } = await seedChecked(person);
+      const lineId = await line({ outcome });
+      expect((await resolve(person, { lineId, action: "add" })).ok).toBe(true);
+      const [row] = await transactionsOf(person);
+      expect(await lineRow(lineId)).toMatchObject({
+        outcome: "added",
+        transactionId: row.id,
+      });
+    },
+  );
+
+  it("adds one review row after a dismissal, and moves no balance", async () => {
+    const person = await seedPerson();
+    const { accountId, line } = await seedChecked(person);
+    const lineId = await line();
+    const balance = await balanceOf(accountId);
+    await resolve(person, { lineId, action: "dismiss" });
+    expect(await lineRow(lineId)).toMatchObject({
+      outcome: "dismissed",
+      transactionId: null,
+    });
+    expect(await transactionsOf(person)).toEqual([]);
+    const results = await Promise.all([
+      resolve(person, { lineId, action: "add" }),
+      resolve(person, { lineId, action: "add" }),
+    ]);
+    expect(results.map((r) => r.ok).sort()).toEqual([false, true]);
+    expect(await transactionsOf(person)).toEqual([
+      expect.objectContaining({ status: "needs_review", source: "statement" }),
+    ]);
+    expect(await balanceOf(accountId)).toBe(balance);
+    expect((await audits(person)).map((a) => a.metadata)).toMatchObject([
+      { choice: "dismiss" },
+      { choice: "add" },
+    ]);
+  });
+
+  it("answers another owner's line and transaction like missing ones", async () => {
+    const person = await seedPerson();
+    const other = await seedPerson();
+    const mine = await seedUnclear(person);
+    const theirs = await seedUnclear(other);
+    const gone = { ok: false, error: "That statement line is gone." };
+    for (const input of [
+      { lineId: mine.first, action: "dismiss" as const },
+      { lineId: mine.first, action: "add" as const },
+      { lineId: mine.first, transactionId: mine.transactionId },
+      { lineId: "fsn_missing", action: "dismiss" as const },
+    ]) {
+      expect(await resolve(other, input)).toEqual(gone);
+    }
+    for (const lineId of [
+      mine.first,
+      await mine.line({ outcome: "dismissed" }),
+    ]) {
+      expect(
+        (
+          await resolve(person, {
+            lineId,
+            transactionId: theirs.transactionId,
+          })
+        ).ok,
+      ).toBe(false);
+    }
+    expect((await lineRow(mine.first)).outcome).toBe("unclear");
+    expect(await audits(other)).toEqual([]);
+  });
+});
+
+describe("showing a statement", () => {
+  it("is null for another owner's and for a duplicate", async () => {
+    const person = await seedPerson();
+    const { id } = await seedChecked(person);
+    const duplicate = await seedStatement(person, null, "duplicate");
+    expect(await getStatement((await seedPerson()).id, id)).toBeNull();
+    expect(await getStatement(person.id, duplicate)).toBeNull();
+    expect(await getStatement(person.id, "fsm_missing")).toBeNull();
+  });
+
+  it("has no lines until it is checked", async () => {
+    const person = await seedPerson();
+    const id = await seedStatement(person, await seedSource(person), "failed", {
+      error: "why",
+    });
+    expect(await getStatement(person.id, id)).toMatchObject({
+      status: "failed",
+      error: "why",
+      lines: [],
+      booksOnly: [],
+      balanceCheckInPeriod: false,
+    });
+  });
+
+  it("shows lines, candidates and what only the books have", async () => {
+    const person = await seedPerson();
+    const { id, accountId, first, second, transactionId, line } =
+      await seedUnclear(person);
+    const linked = await seedTransaction(person, accountId, { amount: 700 });
+    const matched = await line({
+      amount: 700,
+      outcome: "matched",
+      transactionId: linked,
+      reference: "612345678901",
+      balanceAfter: 90_000,
+    });
+    // The period ends on the 30th: the 28th is one of its last three days.
+    const early = await seedTransaction(
+      person,
+      accountId,
+      { amount: 111 },
+      "2026-11-27",
+    );
+    const late = await seedTransaction(
+      person,
+      accountId,
+      { amount: 222 },
+      "2026-11-28",
+    );
+    await seedTransaction(person, accountId, {
+      amount: 333,
+      balanceCheck: true,
+    });
+    const short = (txId: string, amount: number, day = "2026-11-10") => ({
+      id: txId,
+      day,
+      description: "Sample mart",
+      amount,
+      currency: "INR",
+      accountName: `Sample savings ${accountId}`,
+      status: "confirmed",
+    });
+
+    const shown = await getStatement(person.id, id);
+    expect(shown).toMatchObject({
+      id,
+      opening: 100_000,
+      closing: 50_000,
+      accountLast4: "1234",
+      periodStart: "2026-11-01",
+      balanceCheckInPeriod: true,
+      counts: { matched: 1, unclear: 2, added: 0 },
+    });
+    expect(shown?.lines.map((l) => l.id)).toEqual([first, second, matched]);
+    expect(shown?.lines[0]).toEqual({
+      id: first,
+      day: "2026-11-10",
+      description: "SAMPLE MART",
+      reference: null,
+      direction: "debit",
+      amount: 500,
+      balanceAfter: null,
+      outcome: "unclear",
+      transaction: null,
+      candidates: [short(transactionId, 500)],
+    });
+    expect(shown?.lines[2]).toMatchObject({
+      reference: "612345678901",
+      balanceAfter: 90_000,
+      transaction: short(linked, 700),
+      candidates: [],
+    });
+    expect(shown?.booksOnly).toEqual([
+      { ...short(early, 111, "2026-11-27"), mayBeNext: false },
+      { ...short(late, 222, "2026-11-28"), mayBeNext: true },
+    ]);
+
+    const list = await listStatements(person.id, { limit: 10, offset: 0 });
+    expect(list.statements[0].booksOnly).toBe(shown?.booksOnly.length);
+  });
+});
+
 describe("reads", () => {
   it("lists the owner's senders with their account and password names", async () => {
     const person = await seedPerson();
@@ -882,6 +1306,7 @@ describe("reads", () => {
       accountName: null,
       periodStart: null,
       error: "why",
+      booksOnly: null,
       receivedDay: "2026-12-10",
       counts: none,
     });
@@ -900,6 +1325,7 @@ describe("reads", () => {
       periodStart: "2026-11-01",
       periodEnd: "2026-11-30",
       closing: 1_475_000,
+      booksOnly: 0,
       counts: {
         matched: 2,
         added: 1,
@@ -917,7 +1343,7 @@ describe("reads", () => {
     const person = await seedPerson();
     const mailboxId = await seedMailbox(person);
     await db.insert(financeStatements).values(
-      Array.from({ length: 101 }, (_, i) => ({
+      Array.from({ length: 11 }, (_, i) => ({
         id: newFinanceStatementId(),
         userId: person.id,
         mailboxId,
@@ -929,8 +1355,8 @@ describe("reads", () => {
       })),
     );
     const list = await listStatements(person.id, { limit: 1000, offset: 0 });
-    expect(list.statements).toHaveLength(100);
-    expect(list.total).toBe(101);
+    expect(list.statements).toHaveLength(10);
+    expect(list.total).toBe(11);
   });
 
   it("names the statements that need the owner, and what to do", async () => {

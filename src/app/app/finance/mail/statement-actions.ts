@@ -1,17 +1,21 @@
 "use server";
 
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
 import { db } from "@/lib/db";
 import {
+  type FinanceStatementLine,
   financeAccounts,
   financeSecrets,
+  financeStatementLines,
   financeStatementSources,
   financeStatements,
+  financeTransactions,
 } from "@/lib/db/schema/finance";
 import { audit, authorize, done } from "@/lib/finance/action-context";
+import { daysBetween } from "@/lib/finance/cycle";
 import {
   enqueueStatementCheck,
   enqueueStatementRead,
@@ -22,7 +26,12 @@ import {
   deleteSecret,
   updateSecret,
 } from "@/lib/finance/secrets";
-import { recheckStatement } from "@/lib/finance/statement-importer";
+import { poolMembersOf } from "@/lib/finance/settlement-link";
+import {
+  addStatementLine,
+  compareStatement,
+  recheckStatement,
+} from "@/lib/finance/statement-importer";
 import { newFinanceStatementSourceId } from "@/lib/ids";
 
 /**
@@ -42,6 +51,11 @@ const MONTHS_MAX = 24;
 const SECRET_GONE = "That password is gone.";
 const SOURCE_GONE = "That sender is gone.";
 const STATEMENT_GONE = "That statement is gone.";
+const LINE_GONE = "That statement line is gone.";
+const IN_BOOKS = "This line is already in your books.";
+const NOT_THIS_LINE = "That transaction can't be this line.";
+/** How far apart a line and a row can be and still be one payment. */
+const MATCH_DAYS = 3;
 const NAME_TAKEN =
   "You already have a saved password with that name. Choose another.";
 
@@ -72,10 +86,11 @@ async function queueReads(statementIds: string[]): Promise<void> {
   }
 }
 
-/** Marks the owner's statements waiting for a password, to be read again. */
+/** Marks the owner's statements waiting on `status`, to be read again. */
 async function markWaiting(
   ownerId: string,
   sourceIds: string[],
+  status: "needs_password" | "needs_account" = "needs_password",
 ): Promise<string[]> {
   if (sourceIds.length === 0) return [];
   const rows = await db
@@ -84,7 +99,7 @@ async function markWaiting(
     .where(
       and(
         eq(financeStatements.userId, ownerId),
-        eq(financeStatements.status, "needs_password"),
+        eq(financeStatements.status, status),
         inArray(financeStatements.sourceId, sourceIds),
       ),
     )
@@ -355,6 +370,11 @@ export async function saveStatementSource(input: {
   if (current && changes.secretId && changes.secretId !== current.secretId) {
     await queueReads(await markWaiting(ctx.ownerId, [savedId]));
   }
+  if (current && changes.accountId && changes.accountId !== current.accountId) {
+    await queueReads(
+      await markWaiting(ctx.ownerId, [savedId], "needs_account"),
+    );
+  }
   if (changes.enabled ?? current?.enabled ?? true) {
     try {
       await enqueueStatementCheck(savedId, null);
@@ -536,6 +556,241 @@ export async function recheckStatementAction(
     "finance.statement.rechecked",
     "finance_statement",
     statement.id,
+  );
+  return done();
+}
+
+// -------------------------------------------------------------------- lines
+
+/** A line the owner can still decide: not one a recorded transaction holds. */
+const open = (line: FinanceStatementLine) =>
+  (line.outcome !== "added" && line.outcome !== "matched") ||
+  line.transactionId === null;
+
+async function findLine(ownerId: string, id: string) {
+  const [row] = await db
+    .select()
+    .from(financeStatementLines)
+    .where(
+      and(
+        eq(financeStatementLines.userId, ownerId),
+        eq(financeStatementLines.id, id),
+      ),
+    );
+  return row;
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Locks the statement and reads the line again under it. */
+async function lockLine(tx: Tx, line: FinanceStatementLine) {
+  const [statement] = await tx
+    .select()
+    .from(financeStatements)
+    .where(
+      and(
+        eq(financeStatements.userId, line.userId),
+        eq(financeStatements.id, line.statementId),
+      ),
+    )
+    .for("update");
+  const [current] = await tx
+    .select()
+    .from(financeStatementLines)
+    .where(
+      and(
+        eq(financeStatementLines.userId, line.userId),
+        eq(financeStatementLines.id, line.id),
+      ),
+    );
+  return { statement, line: current };
+}
+
+async function dismissLine(line: FinanceStatementLine): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    const current = (await lockLine(tx, line)).line;
+    if (!current) return LINE_GONE;
+    if (!open(current)) return IN_BOOKS;
+    await tx
+      .update(financeStatementLines)
+      .set({ outcome: "dismissed", transactionId: null })
+      .where(eq(financeStatementLines.id, current.id));
+    return null;
+  });
+}
+
+async function addAsNew(line: FinanceStatementLine): Promise<string | null> {
+  if (!open(line)) return IN_BOOKS;
+  // A line whose row was deleted still says added or matched, which the
+  // importer takes as recorded. Dismissed is what it may add, and a recheck
+  // leaves it alone should this stop half way.
+  const reset = await db
+    .update(financeStatementLines)
+    .set({ outcome: "dismissed" })
+    .where(
+      and(
+        eq(financeStatementLines.userId, line.userId),
+        eq(financeStatementLines.id, line.id),
+        inArray(financeStatementLines.outcome, ["added", "matched"]),
+        isNull(financeStatementLines.transactionId),
+      ),
+    )
+    .returning({ id: financeStatementLines.id });
+  const added = await addStatementLine(line.userId, line.id);
+  if (added.ok) return null;
+  if (reset.length > 0) {
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: line.outcome })
+      .where(
+        and(
+          eq(financeStatementLines.id, line.id),
+          eq(financeStatementLines.outcome, "dismissed"),
+          isNull(financeStatementLines.transactionId),
+        ),
+      );
+  }
+  return added.reason;
+}
+
+/**
+ * Says which recorded transaction a line is. An unclear line takes one of the
+ * candidates it has today; any other takes a row of the statement's account
+ * with the same side and amount, days apart at most. The row is not changed.
+ */
+async function matchLine(
+  line: FinanceStatementLine,
+  transactionId: string,
+): Promise<string | null> {
+  if (!open(line)) return IN_BOOKS;
+  const ownerId = line.userId;
+  let candidates: string[] | null = null;
+  if (line.outcome === "unclear") {
+    const compared = await compareStatement(ownerId, line.statementId);
+    candidates =
+      compared?.lines.find((l) => l.id === line.id)?.candidates ?? [];
+    if (!candidates.includes(transactionId)) return NOT_THIS_LINE;
+  }
+
+  return db.transaction(async (tx) => {
+    const { statement, line: current } = await lockLine(tx, line);
+    if (!current || !statement?.accountId) return LINE_GONE;
+    if (!open(current)) return IN_BOOKS;
+    // Changed meanwhile, so the check above no longer fits it.
+    if (current.outcome !== line.outcome) return NOT_THIS_LINE;
+    const accounts = await poolMembersOf(db, ownerId, statement.accountId);
+    // Another statement of the account locks the same rows, in the importer's
+    // order, so one transaction can't be given to two lines.
+    await tx
+      .select({ id: financeAccounts.id })
+      .from(financeAccounts)
+      .where(
+        and(
+          eq(financeAccounts.userId, ownerId),
+          inArray(financeAccounts.id, accounts),
+        ),
+      )
+      .orderBy(asc(financeAccounts.id))
+      .for("no key update");
+
+    const [row] = await tx
+      .select()
+      .from(financeTransactions)
+      .where(
+        and(
+          eq(financeTransactions.userId, ownerId),
+          eq(financeTransactions.id, transactionId),
+        ),
+      );
+    if (!row || row.balanceCheck || row.mergedInto) return NOT_THIS_LINE;
+    const paid = row.accountId !== null && accounts.includes(row.accountId);
+    const received =
+      row.settledAccountId !== null && accounts.includes(row.settledAccountId);
+    // A transfer between two pooled cards is a line on each side.
+    const bothSides = paid && received;
+    if (!candidates) {
+      const sides = bothSides
+        ? ["debit", "credit"]
+        : received
+          ? ["credit"]
+          : paid
+            ? [row.direction]
+            : [];
+      const fits =
+        sides.includes(current.direction) &&
+        row.currency === "INR" &&
+        row.amount === current.amount &&
+        Math.abs(daysBetween(current.day, financeDayKey(row.occurredAt))) <=
+          MATCH_DAYS;
+      if (!fits) return NOT_THIS_LINE;
+    }
+
+    const [holder] = await tx
+      .select({ id: financeStatementLines.id })
+      .from(financeStatementLines)
+      .innerJoin(
+        financeStatements,
+        eq(financeStatements.id, financeStatementLines.statementId),
+      )
+      .where(
+        and(
+          eq(financeStatementLines.userId, ownerId),
+          eq(financeStatementLines.transactionId, row.id),
+          ne(financeStatementLines.id, current.id),
+          inArray(financeStatements.accountId, accounts),
+          bothSides
+            ? eq(financeStatementLines.direction, current.direction)
+            : undefined,
+        ),
+      )
+      .limit(1);
+    if (holder) return "Another statement line already has that transaction.";
+
+    await tx
+      .update(financeStatementLines)
+      .set({ outcome: "matched", transactionId: row.id })
+      .where(eq(financeStatementLines.id, current.id));
+    return null;
+  });
+}
+
+/** The owner's decision on a line the comparison left to them. */
+export async function resolveStatementLine(
+  input:
+    | { lineId: string; transactionId: string }
+    | { lineId: string; action: "add" | "dismiss" },
+): Promise<ActionResult> {
+  const ctx = await authorize("finance.statement_line.resolve");
+  if (!ctx) return refuse(ACCESS_DENIED_ERROR);
+  const line = await findLine(ctx.ownerId, String(input.lineId));
+  if (!line) return refuse(LINE_GONE);
+
+  const action = "action" in input ? input.action : null;
+  const transactionId =
+    "transactionId" in input ? String(input.transactionId) : null;
+  let problem: string | null;
+  try {
+    if (action === "add") problem = await addAsNew(line);
+    else if (action === "dismiss") problem = await dismissLine(line);
+    else if (action === null && transactionId) {
+      problem = await matchLine(line, transactionId);
+    } else problem = "Choose what to do with this line.";
+  } catch {
+    console.error("[finance] resolving a statement line failed", line.id);
+    return refuse("Couldn't save that choice. Try again.");
+  }
+  if (problem) return refuse(problem);
+  await audit(
+    ctx.user.id,
+    ctx.ownerId,
+    "finance.statement_line.resolved",
+    "finance_statement_line",
+    line.id,
+    {
+      choice: action ?? "match",
+      statementId: line.statementId,
+      ...(action === null && { transactionId }),
+    },
   );
   return done();
 }

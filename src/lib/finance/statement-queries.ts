@@ -13,22 +13,27 @@ import {
   inArray,
   isNotNull,
   ne,
+  type SQL,
   sql,
 } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   type FinanceStatementLine,
   type FinanceStatementStatus,
+  type FinanceTransaction,
   financeAccounts,
   financeSecrets,
   financeStatementLines,
   financeStatementSources,
   financeStatements,
+  financeTransactions,
 } from "@/lib/db/schema/finance";
+import { addDays } from "./cycle";
 import { financeDayKey } from "./model";
+import { compareStatement } from "./statement-importer";
 
-/** Statements one list call returns at most. */
-const LIST_MAX = 100;
+/** Statements one list call returns at most: each checked one is compared. */
+const LIST_MAX = 10;
 /** Statements the Mail overview names at most. */
 const PROBLEMS_MAX = 50;
 
@@ -92,6 +97,8 @@ export type StatementListItem = {
   /** A bank's closing balance or a card's total due, in minor units. */
   closing: number | null;
   counts: StatementCounts;
+  /** Rows the books have and the statement doesn't; null unless checked. */
+  booksOnly: number | null;
 };
 
 const outcomes = (outcome: FinanceStatementLine["outcome"]) =>
@@ -99,70 +106,233 @@ const outcomes = (outcome: FinanceStatementLine["outcome"]) =>
     Number,
   );
 
+/** Statements as a list shows them, newest first, counted in one query. */
+function statementRows(where: SQL | undefined, limit: number, offset: number) {
+  const s = financeStatements;
+  return db
+    .select({
+      id: s.id,
+      sourceId: s.sourceId,
+      sender: financeStatementSources.sender,
+      status: s.status,
+      error: s.error,
+      fileName: s.fileName,
+      receivedAt: s.receivedAt,
+      accountId: s.accountId,
+      accountName: financeAccounts.name,
+      accountLast4: financeAccounts.last4,
+      periodStart: s.periodStart,
+      periodEnd: s.periodEnd,
+      opening: s.opening,
+      closing: s.closing,
+      matched: outcomes("matched"),
+      added: outcomes("added"),
+      unclear: outcomes("unclear"),
+      beforeTracking: outcomes("before_tracking"),
+      dismissed: outcomes("dismissed"),
+    })
+    .from(s)
+    .leftJoin(
+      financeStatementSources,
+      eq(financeStatementSources.id, s.sourceId),
+    )
+    .leftJoin(financeAccounts, eq(financeAccounts.id, s.accountId))
+    .leftJoin(
+      financeStatementLines,
+      eq(financeStatementLines.statementId, s.id),
+    )
+    .where(where)
+    .groupBy(s.id, financeStatementSources.id, financeAccounts.id)
+    .orderBy(desc(s.receivedAt), desc(s.id))
+    .limit(limit)
+    .offset(offset);
+}
+
+function listItem({
+  receivedAt,
+  opening,
+  matched,
+  added,
+  unclear,
+  beforeTracking,
+  dismissed,
+  ...row
+}: Awaited<ReturnType<typeof statementRows>>[number]) {
+  return {
+    ...row,
+    receivedDay: financeDayKey(receivedAt),
+    counts: { matched, added, unclear, beforeTracking, dismissed },
+  };
+}
+
+/** A duplicate is the same file as a statement already shown. */
+const shownTo = (ownerId: string) =>
+  and(
+    eq(financeStatements.userId, ownerId),
+    ne(financeStatements.status, "duplicate"),
+  );
+
 /** Newest first. `total` counts every statement the pages of this list hold. */
 export async function listStatements(
   ownerId: string,
   { limit, offset }: { limit: number; offset: number },
 ): Promise<{ statements: StatementListItem[]; total: number }> {
-  const s = financeStatements;
-  // A duplicate is the same file as a statement already listed.
-  const shown = and(eq(s.userId, ownerId), ne(s.status, "duplicate"));
   const [rows, [{ total }]] = await Promise.all([
-    db
-      .select({
-        id: s.id,
-        sourceId: s.sourceId,
-        sender: financeStatementSources.sender,
-        status: s.status,
-        error: s.error,
-        fileName: s.fileName,
-        receivedAt: s.receivedAt,
-        accountId: s.accountId,
-        accountName: financeAccounts.name,
-        accountLast4: financeAccounts.last4,
-        periodStart: s.periodStart,
-        periodEnd: s.periodEnd,
-        closing: s.closing,
-        matched: outcomes("matched"),
-        added: outcomes("added"),
-        unclear: outcomes("unclear"),
-        beforeTracking: outcomes("before_tracking"),
-        dismissed: outcomes("dismissed"),
-      })
-      .from(s)
-      .leftJoin(
-        financeStatementSources,
-        eq(financeStatementSources.id, s.sourceId),
-      )
-      .leftJoin(financeAccounts, eq(financeAccounts.id, s.accountId))
-      .leftJoin(
-        financeStatementLines,
-        eq(financeStatementLines.statementId, s.id),
-      )
-      .where(shown)
-      .groupBy(s.id, financeStatementSources.id, financeAccounts.id)
-      .orderBy(desc(s.receivedAt), desc(s.id))
-      .limit(Math.min(Math.max(Math.trunc(limit) || 0, 1), LIST_MAX))
-      .offset(Math.max(Math.trunc(offset) || 0, 0)),
-    db.select({ total: count() }).from(s).where(shown),
-  ]);
-  return {
-    total,
-    statements: rows.map(
-      ({
-        receivedAt,
-        matched,
-        added,
-        unclear,
-        beforeTracking,
-        dismissed,
-        ...row
-      }) => ({
-        ...row,
-        receivedDay: financeDayKey(receivedAt),
-        counts: { matched, added, unclear, beforeTracking, dismissed },
-      }),
+    statementRows(
+      shownTo(ownerId),
+      Math.min(Math.max(Math.trunc(limit) || 0, 1), LIST_MAX),
+      Math.max(Math.trunc(offset) || 0, 0),
     ),
+    db
+      .select({ total: count() })
+      .from(financeStatements)
+      .where(shownTo(ownerId)),
+  ]);
+  const statements = await Promise.all(
+    rows.map(async (row) => {
+      const compared =
+        row.status === "checked"
+          ? await compareStatement(ownerId, row.id)
+          : null;
+      return {
+        ...listItem(row),
+        booksOnly: compared?.booksOnly.length ?? null,
+      };
+    }),
+  );
+  return { total, statements };
+}
+
+/** A transaction as a statement shows it. */
+export type StatementTransaction = {
+  id: string;
+  /** `YYYY-MM-DD` in India. */
+  day: string;
+  description: string;
+  /** Minor units of `currency`. */
+  amount: number;
+  currency: string;
+  /** The account it was paid from or received into. */
+  accountName: string | null;
+  status: FinanceTransaction["status"];
+};
+
+export type StatementLineView = {
+  id: string;
+  day: string;
+  description: string;
+  reference: string | null;
+  direction: FinanceStatementLine["direction"];
+  amount: number;
+  balanceAfter: number | null;
+  outcome: FinanceStatementLine["outcome"];
+  /** The transaction it was matched or added as. */
+  transaction: StatementTransaction | null;
+  /** What an unclear line could be today. */
+  candidates: StatementTransaction[];
+};
+
+export type StatementDetail = Omit<StatementListItem, "booksOnly"> & {
+  opening: number | null;
+  balanceCheckInPeriod: boolean;
+  /** In printed order; empty unless the statement is checked. */
+  lines: StatementLineView[];
+  /** `mayBeNext`: in the period's last days, so it may be on the next one. */
+  booksOnly: (StatementTransaction & { mayBeNext: boolean })[];
+};
+
+async function shortTransactions(
+  ownerId: string,
+  ids: string[],
+): Promise<Map<string, StatementTransaction>> {
+  if (ids.length === 0) return new Map();
+  const t = financeTransactions;
+  const rows = await db
+    .select({
+      id: t.id,
+      occurredAt: t.occurredAt,
+      description: t.description,
+      amount: t.amount,
+      currency: t.currency,
+      accountName: financeAccounts.name,
+      status: t.status,
+    })
+    .from(t)
+    .leftJoin(financeAccounts, eq(financeAccounts.id, t.accountId))
+    .where(and(eq(t.userId, ownerId), inArray(t.id, ids)));
+  return new Map(
+    rows.map(({ occurredAt, ...row }) => [
+      row.id,
+      { ...row, day: financeDayKey(occurredAt) },
+    ]),
+  );
+}
+
+/** Null when the owner has no such statement, or it is a duplicate. */
+export async function getStatement(
+  ownerId: string,
+  id: string,
+): Promise<StatementDetail | null> {
+  const [row] = await statementRows(
+    and(shownTo(ownerId), eq(financeStatements.id, id)),
+    1,
+    0,
+  );
+  if (!row) return null;
+  const statement = { ...listItem(row), opening: row.opening };
+  const compared =
+    row.status === "checked" ? await compareStatement(ownerId, id) : null;
+  if (!compared) {
+    return {
+      ...statement,
+      balanceCheckInPeriod: false,
+      lines: [],
+      booksOnly: [],
+    };
+  }
+
+  const stored = await db
+    .select()
+    .from(financeStatementLines)
+    .where(
+      and(
+        eq(financeStatementLines.userId, ownerId),
+        eq(financeStatementLines.statementId, id),
+      ),
+    )
+    .orderBy(asc(financeStatementLines.position));
+  const candidates = new Map(compared.lines.map((l) => [l.id, l.candidates]));
+  const found = await shortTransactions(ownerId, [
+    ...new Set([
+      ...stored.flatMap((l) => l.transactionId ?? []),
+      ...compared.lines.flatMap((l) => l.candidates),
+      ...compared.booksOnly,
+    ]),
+  ]);
+  const these = (ids: string[]) => ids.flatMap((tx) => found.get(tx) ?? []);
+  // The last three days of the period, as the comparison counts them.
+  const lastDays = row.periodEnd ? addDays(row.periodEnd, -2) : "";
+
+  return {
+    ...statement,
+    balanceCheckInPeriod: compared.balanceCheckInPeriod,
+    lines: stored.map((line) => ({
+      id: line.id,
+      day: line.day,
+      description: line.description,
+      reference: line.reference,
+      direction: line.direction,
+      amount: line.amount,
+      balanceAfter: line.balanceAfter,
+      outcome: line.outcome,
+      transaction:
+        (line.transactionId && found.get(line.transactionId)) || null,
+      candidates: these(candidates.get(line.id) ?? []),
+    })),
+    booksOnly: these(compared.booksOnly).map((tx) => ({
+      ...tx,
+      mayBeNext: tx.day >= lastDays,
+    })),
   };
 }
 
