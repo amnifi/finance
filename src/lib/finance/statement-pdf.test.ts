@@ -365,6 +365,47 @@ describe("readPdf", () => {
     }
   });
 
+  it.each([
+    ["5,000.00", ["5,0", "00.00"]],
+    ["250.00", ["25", "0.00"]],
+    ["5,000.00", [..."5,000.00"]],
+    ["1,23,456.00", ["1,23,4", "56.00"]],
+    ["5,000.00", ["5,000.0", "0"]],
+  ])("keeps %s whole when drawn as %j", async (amount, pieces) => {
+    let x = 475 - wide(amount);
+    const drawn = pieces.map((piece, i) => {
+      const op = at(x, 700, piece, i % 2 ? "F1" : "F0");
+      x += wide(piece);
+      return op;
+    });
+    const [row, reference] = await read(
+      makePdf([[...drawn, endingAt(475, 680, "7.00")].join("\n")]),
+    );
+    expect(row.trim()).toBe(amount);
+    expect(endOf(row, amount)).toBe(endOf(reference, "7.00"));
+  });
+
+  it.each(["F0", "F1"])("reads fake bold once, redrawn in %s", async (font) => {
+    // The same text again, a fraction of a point along.
+    const twice = (x: number, text: string) => [
+      at(x, 700, text),
+      at(x + 0.2, 700, text, font),
+    ];
+    const [row] = await read(
+      makePdf([[...twice(40, "TOTAL"), ...twice(432, "5,000.00")].join("\n")]),
+    );
+    expect(row.trim().replace(/\s+/g, " ")).toBe("TOTAL 5,000.00");
+  });
+
+  it("keeps the same text drawn further along the row", async () => {
+    const [row] = await read(
+      makePdf([
+        [endingAt(400, 700, "250.00"), endingAt(475, 700, "250.00")].join("\n"),
+      ]),
+    );
+    expect(row.trim().replace(/\s+/g, " ")).toBe("250.00 250.00");
+  });
+
   it("reads a rotated page in rows", async () => {
     // With /Rotate 90, text running up the page's y axis is read left to right.
     const up = (x: number, y: number, text: string) =>

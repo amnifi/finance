@@ -31,6 +31,11 @@ const WORD_GAP = 0.15;
 const COLUMN_GAP = 0.7;
 /** Pieces of one number are closer than any font's space. */
 const NUMBER_GAP = 0.2;
+/**
+ * As good as no distance at all: digits this close are one number, and the
+ * same text this close to itself was drawn twice to look bold.
+ */
+const TOUCHING = 0.05;
 /** How far text may slope and still be read; more is a watermark. */
 const MAX_SLANT = 0.1;
 
@@ -82,12 +87,16 @@ function joiner(
   if (gap > size * COLUMN_GAP) return null;
   if (/^(?:\((?:cr|dr)\)|(?:cr|dr)\.?)$/i.test(next.str) && /\d$/.test(tail))
     return " ";
-  // One number in two pieces: nothing visible between them.
+  // One number in two pieces: nothing visible between them. Two digits must
+  // also not overlap, or separate numbers would run into one.
   const oneNumber =
     !spaced &&
     gap <= size * NUMBER_GAP &&
     ((/\d$/.test(tail) && /^[.,]\d/.test(next.str)) ||
-      (/(?:\d[.,]|(?:^| )[+-])$/.test(tail) && /^\d/.test(next.str)));
+      (/(?:\d[.,]|(?:^| )[+-])$/.test(tail) && /^\d/.test(next.str)) ||
+      (Math.abs(gap) <= size * TOUCHING &&
+        /\d$/.test(tail) &&
+        /^\d/.test(next.str)));
   if (oneNumber) return "";
   // A number is placed by its own position, never glued to the text before.
   if (/^[+-]?\d/.test(next.str)) return null;
@@ -129,11 +138,21 @@ function segments(run: { str: string; x: number; right: number }): Segment[] {
 function renderLine(items: Item[]): string {
   const runs: { str: string; tail: string; x: number; right: number }[] = [];
   let spaced = false;
+  let previous: Item | undefined;
   for (const item of [...items].sort((a, b) => a.x - b.x)) {
     if (!item.str.trim()) {
       spaced = true;
       continue;
     }
+    // Fake bold: read it once.
+    const near = item.height * TOUCHING;
+    if (
+      previous?.str === item.str &&
+      Math.abs(item.x - previous.x) < near &&
+      Math.abs(item.y - previous.y) < near
+    )
+      continue;
+    previous = item;
     const run = runs.at(-1);
     const join = run
       ? joiner(run.tail, item, item.x - run.right, spaced)
