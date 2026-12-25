@@ -690,6 +690,36 @@ describe("reading a statement", () => {
     });
   });
 
+  it("won't add a line from before the account was added, even once dismissed", async () => {
+    const s = await setup();
+    await db
+      .update(financeAccounts)
+      .set({ createdAt: new Date("2026-12-04T00:00:00Z") })
+      .where(eq(financeAccounts.id, s.account));
+    const id = await readOne(s);
+    const [early] = await linesOf(id);
+    expect(early).toMatchObject({ outcome: "before_tracking" });
+    const refused = {
+      ok: false,
+      reason:
+        "This line is from before you added this account, so its opening balance already includes it.",
+    };
+
+    expect(await addStatementLine(s.owner, early.id)).toEqual(refused);
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: "dismissed" })
+      .where(eq(financeStatementLines.id, early.id));
+    expect(await addStatementLine(s.owner, early.id)).toEqual(refused);
+
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "dismissed",
+      transactionId: null,
+    });
+    // Only the line after that day is in the books.
+    expect(await booksOf(s.owner)).toHaveLength(1);
+  });
+
   it.each([
     ["not_balanced", "The lines don't add up to the closing balance."],
     ["unreadable", "No transactions were found."],
@@ -1282,13 +1312,17 @@ describe("comparing for the owner", () => {
 
   it("matches the row that holds the line's reference instead of adding", async () => {
     const s = await setup();
-    await db
-      .update(financeAccounts)
-      .set({ createdAt: new Date("2026-12-03T00:00:00Z") })
-      .where(eq(financeAccounts.id, s.account));
     const id = await readOne(s);
     const [early] = await linesOf(id);
-    expect(early.outcome).toBe("before_tracking");
+    // Its transaction is left in place, without the line's reference.
+    await db
+      .update(financeTransactions)
+      .set({ reference: null })
+      .where(eq(financeTransactions.id, early.transactionId as string));
+    await db
+      .update(financeStatementLines)
+      .set({ outcome: "dismissed", transactionId: null })
+      .where(eq(financeStatementLines.id, early.id));
     const old = await seedRow(s.owner, s.account, {
       reference: "612345678901",
       occurredAt: new Date("2026-10-01T06:30:00Z"),
@@ -1302,7 +1336,7 @@ describe("comparing for the owner", () => {
       outcome: "matched",
       transactionId: old,
     });
-    expect(await booksOf(s.owner)).toHaveLength(2);
+    expect(await booksOf(s.owner)).toHaveLength(3);
   });
 });
 

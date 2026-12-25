@@ -913,7 +913,12 @@ describe("statement tools: writes reach their actions", () => {
 
   it("adds a line as a new transaction, also after a dismissal", async () => {
     const person = await seedPerson();
-    const { statementId } = await seedChecked(person);
+    const { accountId, statementId } = await seedChecked(person);
+    // Added before the line's day: an earlier line can't be added.
+    await db
+      .update(financeAccounts)
+      .set({ createdAt: new Date("2026-01-01T00:00:00Z") })
+      .where(eq(financeAccounts.id, accountId));
     const lineId = await seedLine(person, statementId, 1, {
       outcome: "dismissed",
     });

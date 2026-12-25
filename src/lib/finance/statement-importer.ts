@@ -1379,6 +1379,14 @@ export async function addStatementLine(
   const found = await checkedStatement(ownerId, asked.statementId);
   if (!found) return NOT_FOUND;
   const { statement, target } = found;
+  // The opening balance counts it already. Matching it to a row is still fine.
+  if (asked.day < target.trackedSince) {
+    return {
+      ok: false,
+      reason:
+        "This line is from before you added this account, so its opening balance already includes it.",
+    };
+  }
 
   const draft = { position: asked.position, ...draftFor(target, asked) };
   await fileByMerchant(ownerId, [draft], target.context);
