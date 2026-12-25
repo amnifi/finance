@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   dismissFailedMail,
+  readMail,
   retryFailedMail,
 } from "@/app/app/finance/mail/actions";
 import { actAs } from "@/lib/actions";
@@ -181,6 +182,29 @@ describe("failed mail", () => {
     expect(results).toEqual([
       { ok: false, error: expect.stringContaining("no longer in Gmail") },
       { ok: false, error: expect.stringContaining("was removed") },
+    ]);
+  });
+});
+
+describe("reading one email", () => {
+  it("keeps what fetches an attachment on the server", async () => {
+    const { person, mailboxId } = await seed();
+    vi.mocked(getGmailMessage).mockResolvedValue({
+      attachments: [
+        {
+          filename: "statement.pdf",
+          mimeType: "application/pdf",
+          size: 2048,
+          partId: "1",
+          attachmentId: "att-1",
+        },
+      ],
+    } as Awaited<ReturnType<typeof getGmailMessage>>);
+    const result = await actAs(person, () =>
+      readMail({ mailboxId, messageId: "m1" }),
+    );
+    expect(result.ok && result.data?.attachments).toStrictEqual([
+      { filename: "statement.pdf", mimeType: "application/pdf", size: 2048 },
     ]);
   });
 });

@@ -294,7 +294,10 @@ export async function getGmailAttachment(
     `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
     new URLSearchParams(),
   );
-  return new Uint8Array(Buffer.from(data ?? "", "base64url"));
+  if (!data) {
+    throw new GmailApiError("Gmail sent no data for that attachment.", 502);
+  }
+  return new Uint8Array(Buffer.from(data, "base64url"));
 }
 
 /**

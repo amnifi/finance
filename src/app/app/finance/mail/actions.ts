@@ -295,10 +295,18 @@ export async function dismissFailedMail(input: {
   return { ok: true, data: { changed: rows.length } };
 }
 
+/** One email as the browser gets it: nothing that fetches an attachment. */
+export type MailMessage = Omit<GmailMessageDetail, "attachments"> & {
+  attachments: Pick<
+    GmailMessageDetail["attachments"][number],
+    "filename" | "mimeType" | "size"
+  >[];
+};
+
 export async function readMail(input: {
   mailboxId: string;
   messageId: string;
-}): Promise<ActionResult<GmailMessageDetail>> {
+}): Promise<ActionResult<MailMessage>> {
   const ctx = await authorize("finance.mail.read");
   if (!ctx) return { ok: false, error: ACCESS_DENIED_ERROR };
   const mailbox = await getMailbox(ctx.ownerId, String(input.mailboxId));
@@ -307,7 +315,10 @@ export async function readMail(input: {
   try {
     const token = await mailboxAccessToken(mailbox);
     const message = await getGmailMessage(token, String(input.messageId));
-    return { ok: true, data: message };
+    const attachments = message.attachments.map(
+      ({ filename, mimeType, size }) => ({ filename, mimeType, size }),
+    );
+    return { ok: true, data: { ...message, attachments } };
   } catch (error) {
     return mailError(error);
   }

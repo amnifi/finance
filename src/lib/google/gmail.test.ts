@@ -20,11 +20,18 @@ describe("getGmailAttachment", () => {
   });
 
   it("encodes both ids in the URL", async () => {
-    const fetchMock = respond({ data: "" });
+    const fetchMock = respond({ data: "AA" });
     await getGmailAttachment("token", "m/1", "a?2");
     expect(fetchMock.mock.calls[0][0]).toContain(
       "/messages/m%2F1/attachments/a%3F2",
     );
+  });
+
+  it("throws rather than hand back nothing when there is no data", async () => {
+    respond({ size: 3 });
+    await expect(
+      getGmailAttachment("token", "m1", "a1"),
+    ).rejects.toBeInstanceOf(GmailApiError);
   });
 
   it("throws GmailApiError when Gmail has no such attachment", async () => {
