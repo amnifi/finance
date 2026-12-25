@@ -508,6 +508,11 @@ export async function retryStatement(input: {
   if (statement.status === "checked" || statement.status === "duplicate") {
     return refuse(alreadyRead);
   }
+  if (!statement.mailboxId) {
+    return refuse(
+      "The Gmail account this statement came from was removed, so it can't be read again.",
+    );
+  }
   const source = statement.sourceId
     ? await findSource(ctx.ownerId, statement.sourceId)
     : undefined;

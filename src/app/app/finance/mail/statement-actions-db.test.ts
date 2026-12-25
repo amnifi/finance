@@ -10,6 +10,8 @@ import {
   type FinanceAccountType,
   type FinanceStatementStatus,
   financeAccounts,
+  financeCreditLimitGroups,
+  financeInstitutions,
   financeMailboxes,
   financeSecrets,
   financeStatementLines,
@@ -1333,6 +1335,7 @@ describe("showing a statement", () => {
       description: "Sample mart",
       amount,
       currency: "INR",
+      direction: "debit",
       accountName: `Sample savings ${accountId}`,
       status: "confirmed",
     });
@@ -1373,6 +1376,148 @@ describe("showing a statement", () => {
 
     const list = await listStatements(person.id, { limit: 10, offset: 0 });
     expect(list.statements[0].booksOnly).toBe(shown?.booksOnly.length);
+  });
+});
+
+describe("what still needs review", () => {
+  it("counts added lines until their transaction is confirmed", async () => {
+    const person = await seedPerson();
+    const { id, accountId, line } = await seedChecked(person);
+    const transactionId = await seedTransaction(person, accountId, {
+      status: "needs_review",
+    });
+    await line({ outcome: "added", transactionId });
+    // Deleted since: nothing waits for it.
+    await line({ outcome: "added" });
+    await line({
+      outcome: "matched",
+      transactionId: await seedTransaction(person, accountId, {
+        status: "needs_review",
+      }),
+    });
+    const counts = async () => {
+      const list = await listStatements(person.id, { limit: 10, offset: 0 });
+      const shown = await getStatement(person.id, id);
+      expect(shown?.counts).toEqual(list.statements[0].counts);
+      return list.statements[0].counts;
+    };
+    expect(await counts()).toMatchObject({ added: 2, addedToReview: 1 });
+    await db
+      .update(financeTransactions)
+      .set({ status: "confirmed" })
+      .where(eq(financeTransactions.id, transactionId));
+    expect(await counts()).toMatchObject({ added: 2, addedToReview: 0 });
+  });
+});
+
+describe("a statement whose mailbox was removed", () => {
+  it("says so, and is not retried or given anything", async () => {
+    const person = await seedPerson();
+    const source = await seedSource(person);
+    const id = await seedStatement(person, source, "needs_password", {
+      mailboxId: null,
+    });
+    const accountId = await seedAccount(person);
+    const secretId = await seedSecret(person);
+    expect((await getStatement(person.id, id))?.mailboxRemoved).toBe(true);
+    const list = await listStatements(person.id, { limit: 10, offset: 0 });
+    expect(list.statements[0].mailboxRemoved).toBe(true);
+    expect(
+      await as(person, () => retryStatement({ id, accountId, secretId })),
+    ).toEqual({
+      ok: false,
+      error:
+        "The Gmail account this statement came from was removed, so it can't be read again.",
+    });
+    expect(await statementRow(id)).toMatchObject({
+      status: "needs_password",
+      accountId: null,
+    });
+    expect((await sourceRow(source)).secretId).toBeNull();
+    expect(queue.jobs).toEqual([]);
+  });
+
+  it("is not flagged once checked, or while the mailbox is there", async () => {
+    const person = await seedPerson();
+    const source = await seedSource(person);
+    const checked = await seedStatement(person, source, "checked", {
+      mailboxId: null,
+    });
+    const failed = await seedStatement(person, source, "failed");
+    for (const id of [checked, failed]) {
+      expect((await getStatement(person.id, id))?.mailboxRemoved).toBe(false);
+    }
+  });
+});
+
+describe("which way a transaction went on the statement's account", () => {
+  it("is credit for money received by a transfer", async () => {
+    const person = await seedPerson();
+    const { id, accountId, line } = await seedChecked(person);
+    const from = await seedAccount(person);
+    const received = { type: "transfer" as const, settledAccountId: accountId };
+    const linked = await seedTransaction(person, from, received);
+    await line({
+      outcome: "matched",
+      direction: "credit",
+      transactionId: linked,
+    });
+    const candidate = await seedTransaction(person, from, {
+      ...received,
+      amount: 700,
+    });
+    await line({ direction: "credit", amount: 700 });
+    await line({ direction: "credit", amount: 700 });
+    await seedTransaction(person, from, { ...received, amount: 900 });
+
+    const shown = await getStatement(person.id, id);
+    expect(shown?.lines[0].transaction?.direction).toBe("credit");
+    expect(shown?.lines[1].candidates).toMatchObject([
+      { id: candidate, direction: "credit" },
+    ]);
+    expect(shown?.booksOnly).toMatchObject([
+      { amount: 900, direction: "credit" },
+    ]);
+  });
+
+  it("follows the line for a transfer between cards of one bill", async () => {
+    const person = await seedPerson();
+    const institutionId = randomUUID();
+    await db
+      .insert(financeInstitutions)
+      .values({ id: institutionId, userId: person.id, name: "Sample Bank" });
+    const groupId = randomUUID();
+    await db.insert(financeCreditLimitGroups).values({
+      id: groupId,
+      userId: person.id,
+      institutionId,
+      name: "Shared",
+      creditLimit: 1_000_000,
+    });
+    const first = await seedAccount(person, "credit_card");
+    const second = await seedAccount(person, "credit_card");
+    // The second card has no due day, so it is on the first one's bill.
+    await db
+      .update(financeAccounts)
+      .set({ limitGroupId: groupId, dueDay: 20 })
+      .where(eq(financeAccounts.id, first));
+    await db
+      .update(financeAccounts)
+      .set({ limitGroupId: groupId })
+      .where(eq(financeAccounts.id, second));
+    const { id, line } = await seedChecked(person, first);
+    const transactionId = await seedTransaction(person, first, {
+      type: "transfer",
+      settledAccountId: second,
+    });
+    await line({ outcome: "matched", transactionId });
+    await line({ outcome: "matched", transactionId, direction: "credit" });
+
+    const shown = await getStatement(person.id, id);
+    expect(shown?.lines.map((l) => l.transaction?.direction)).toEqual([
+      "debit",
+      "credit",
+    ]);
   });
 });
 
@@ -1444,6 +1589,7 @@ describe("reads", () => {
       unclear: 0,
       beforeTracking: 0,
       dismissed: 0,
+      addedToReview: 0,
     };
     const all = await listStatements(person.id, { limit: 10, offset: 0 });
     expect(all.total).toBe(2);
@@ -1472,12 +1618,14 @@ describe("reads", () => {
       periodEnd: "2026-11-30",
       closing: 1_475_000,
       booksOnly: 0,
+      mailboxRemoved: false,
       counts: {
         matched: 2,
         added: 1,
         unclear: 1,
         beforeTracking: 1,
         dismissed: 1,
+        addedToReview: 0,
       },
     });
     const second = await listStatements(person.id, { limit: 1, offset: 1 });
