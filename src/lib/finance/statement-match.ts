@@ -11,7 +11,7 @@ import { addDays, daysBetween } from "./cycle";
 import type { StatementLine } from "./statement-types";
 
 /** How far apart a line and a row can be and still be one payment. */
-const WINDOW_DAYS = 3;
+export const WINDOW_DAYS = 3;
 /** A foreign charge may differ from its rupee line by 1 part in this: 5%. */
 const FOREIGN_PARTS = 20;
 /** Shorter references are too common to tell two payments apart. */
@@ -167,6 +167,14 @@ function legsOf(row: BookRow, accounts: ReadonlySet<string>): Leg[] {
     return paid ? [leg("debit"), leg("credit")] : [leg("credit")];
   }
   return paid ? [leg(row.direction)] : [];
+}
+
+/**
+ * Whether a row no line accounts for is in the period's last days, so it may
+ * be on the next statement.
+ */
+export function mayBeNext(day: string, periodEnd: string): boolean {
+  return day >= addDays(periodEnd, 1 - WINDOW_DAYS);
 }
 
 export function matchStatement(input: {
@@ -341,7 +349,6 @@ export function matchStatement(input: {
 
   const inPeriod = (row: BookRow) =>
     row.day >= period.start && row.day <= period.end;
-  const lastDays = addDays(period.end, 1 - WINDOW_DAYS);
   const taken = new Set(legs.filter((l) => l.taken).map((l) => l.row.id));
   const booksOnly = rows
     .filter(
@@ -352,7 +359,7 @@ export function matchStatement(input: {
         legsOf(row, accounts).length > 0,
     )
     .sort(byRow)
-    .map((row) => ({ id: row.id, mayBeNext: row.day >= lastDays }));
+    .map((row) => ({ id: row.id, mayBeNext: mayBeNext(row.day, period.end) }));
 
   return {
     lines: [...results.values()].sort((a, b) => a.position - b.position),

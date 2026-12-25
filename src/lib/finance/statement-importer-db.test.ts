@@ -39,9 +39,11 @@ import {
   addStatementLine,
   checkSource,
   compareStatement,
+  isOpenLine,
   readStatement,
   recheckStatement,
 } from "./statement-importer";
+import { mayBeNext, WINDOW_DAYS } from "./statement-match";
 import type { Statement } from "./statement-types";
 
 /** Every job the queue was asked to add, in order. */
@@ -1050,23 +1052,100 @@ describe("comparing for the owner", () => {
   });
 
   it("adds a dismissed line but not a matched one, or another owner's", async () => {
-    const { s, id, store } = await withUnclear();
+    const { s, id, rows, store } = await withUnclear();
     const stranger = await seedOwner();
     expect((await addStatementLine(stranger, store.id)).ok).toBe(false);
 
     await db
       .update(financeStatementLines)
-      .set({ outcome: "matched" })
+      .set({ outcome: "matched", transactionId: rows[0] })
       .where(eq(financeStatementLines.id, store.id));
     expect((await addStatementLine(s.owner, store.id)).ok).toBe(false);
     expect(await booksOf(s.owner)).toHaveLength(3);
 
     await db
       .update(financeStatementLines)
-      .set({ outcome: "dismissed" })
+      .set({ outcome: "dismissed", transactionId: null })
       .where(eq(financeStatementLines.id, store.id));
     expect((await addStatementLine(s.owner, store.id)).ok).toBe(true);
     expect((await linesOf(id))[0].outcome).toBe("added");
+  });
+
+  /** Read, then the owner deletes the row the second line added. */
+  async function orphaned() {
+    const s = await setup();
+    const id = await readOne(s);
+    const [, salary] = await linesOf(id);
+    await db
+      .delete(financeTransactions)
+      .where(eq(financeTransactions.id, salary.transactionId as string));
+    return { s, id, line: (await linesOf(id))[1] };
+  }
+
+  it.each(["added", "matched"] as const)(
+    "adds an %s line again once its transaction is gone",
+    async (outcome) => {
+      const { s, id, line } = await orphaned();
+      await db
+        .update(financeStatementLines)
+        .set({ outcome })
+        .where(eq(financeStatementLines.id, line.id));
+
+      const result = await addStatementLine(s.owner, line.id);
+
+      expect(result).toEqual({ ok: true, transactionId: expect.any(String) });
+      expect((await linesOf(id))[1]).toMatchObject({
+        outcome: "added",
+        transactionId: result.ok && result.transactionId,
+      });
+      expect(await booksOf(s.owner)).toHaveLength(2);
+      expect((await addStatementLine(s.owner, line.id)).ok).toBe(false);
+    },
+  );
+
+  it("leaves an orphaned line as it was when it is refused", async () => {
+    const { s, id, line } = await orphaned();
+    // Its reference is now on another amount.
+    await seedRow(s.owner, s.account, {
+      reference: "N339260012345",
+      direction: "credit",
+      amount: 100,
+    });
+
+    expect((await addStatementLine(s.owner, line.id)).ok).toBe(false);
+
+    expect((await linesOf(id))[1]).toEqual(line);
+  });
+
+  it("leaves an orphaned line as it was when adding it throws", async () => {
+    const { s, id, line } = await orphaned();
+    await db.execute(
+      sql`create or replace function crash_insert() returns trigger language plpgsql as $$ begin raise exception 'crash'; end $$`,
+    );
+    await db.execute(
+      sql`create trigger crash_insert before insert on finance_transactions for each row execute function crash_insert()`,
+    );
+    try {
+      await expect(addStatementLine(s.owner, line.id)).rejects.toThrow();
+    } finally {
+      await db.execute(sql`drop trigger crash_insert on finance_transactions`);
+      await db.execute(sql`drop function crash_insert()`);
+    }
+
+    expect((await linesOf(id))[1]).toEqual(line);
+  });
+
+  it("shares which lines are open and which days may be on the next statement", () => {
+    expect(isOpenLine({ outcome: "unclear", transactionId: null })).toBe(true);
+    expect(isOpenLine({ outcome: "dismissed", transactionId: null })).toBe(
+      true,
+    );
+    expect(isOpenLine({ outcome: "added", transactionId: null })).toBe(true);
+    expect(isOpenLine({ outcome: "added", transactionId: "t" })).toBe(false);
+    expect(isOpenLine({ outcome: "matched", transactionId: "t" })).toBe(false);
+    expect(WINDOW_DAYS).toBe(3);
+    expect(mayBeNext("2026-12-29", "2026-12-31")).toBe(true);
+    expect(mayBeNext("2026-12-28", "2026-12-31")).toBe(false);
   });
 
   it("matches the row that holds the line's reference instead of adding", async () => {

@@ -43,6 +43,34 @@ function mailQueue() {
 }
 
 /**
+ * How long a producer waits for Redis. The connection is BullMQ's, which holds
+ * a command until Redis returns, so without this a request would hang for the
+ * whole of an outage.
+ */
+export const ENQUEUE = { timeoutMs: 5_000 };
+
+/**
+ * Fails when Redis hasn't taken the job in time. The add stays buffered and
+ * may still go through once Redis is back; deduplication makes that harmless.
+ */
+async function inTime(adding: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      adding,
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("The job queue didn't answer.")),
+          ENQUEUE.timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Asks for a sync of each mailbox. A mailbox with one already waiting or
  * running gets no second job: Gmail pushes a burst of notifications for a
  * burst of mail, and one run reads all of it. Mail landing during a run is
@@ -54,12 +82,14 @@ export async function enqueueMailSync(
 ): Promise<void> {
   const unique = [...new Set(mailboxIds)];
   if (unique.length === 0) return;
-  await mailQueue().addBulk(
-    unique.map((mailboxId) => ({
-      name: "sync" as const,
-      data: { mailboxId, trigger },
-      opts: { deduplication: { id: `mail-sync:${mailboxId}` } },
-    })),
+  await inTime(
+    mailQueue().addBulk(
+      unique.map((mailboxId) => ({
+        name: "sync" as const,
+        data: { mailboxId, trigger },
+        opts: { deduplication: { id: `mail-sync:${mailboxId}` } },
+      })),
+    ),
   );
 }
 
@@ -78,18 +108,22 @@ export async function enqueueStatementCheck(
   sourceId: string,
   since: string | null,
 ): Promise<void> {
-  await mailQueue().add(
-    "statement-check",
-    { sourceId, since },
-    statementOptions(`statement-check:${sourceId}:${since ?? "recent"}`),
+  await inTime(
+    mailQueue().add(
+      "statement-check",
+      { sourceId, since },
+      statementOptions(`statement-check:${sourceId}:${since ?? "recent"}`),
+    ),
   );
 }
 
 export async function enqueueStatementRead(statementId: string): Promise<void> {
-  await mailQueue().add(
-    "statement-read",
-    { statementId },
-    statementOptions(`statement-read:${statementId}`),
+  await inTime(
+    mailQueue().add(
+      "statement-read",
+      { statementId },
+      statementOptions(`statement-read:${statementId}`),
+    ),
   );
 }
 

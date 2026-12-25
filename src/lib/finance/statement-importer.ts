@@ -612,16 +612,21 @@ async function loadBooks(reader: Reader, target: Target): Promise<BookRow[]> {
 }
 
 /** The side of a row that a line of some statement holds. */
-type Hold = {
+export type Holder = {
+  lineId: string;
+  /** The holding statement's account. */
+  accountId: string | null;
   transactionId: string;
   direction: "debit" | "credit";
   /** The day printed on the line holding it. */
   day: string;
 };
 
+type Legs = { accountId: string | null; settledAccountId: string | null };
+
 /** Whether a row is a line on each side for these accounts. */
-function bothSides(target: Target, row: BookRow): boolean {
-  const accounts = new Set(target.accountIds);
+function bothSides(accountIds: string[], row: Legs): boolean {
+  const accounts = new Set(accountIds);
   return (
     row.accountId !== null &&
     accounts.has(row.accountId) &&
@@ -634,11 +639,12 @@ function bothSides(target: Target, row: BookRow): boolean {
 function onlySides(
   target: Target,
   row: BookRow,
-  holds: Hold[],
+  holds: Holder[],
   day: string,
 ): BookRow {
   const sides = new Set(holds.map((h) => h.direction));
-  if (!bothSides(target, row) || sides.size > 1) return { ...row, day };
+  if (!bothSides(target.accountIds, row) || sides.size > 1)
+    return { ...row, day };
   return sides.has("debit")
     ? { ...row, day, settledAccountId: null }
     : { ...row, day, accountId: null };
@@ -651,24 +657,32 @@ function onlySides(
 function withoutHeld(
   target: Target,
   rows: BookRow[],
-  holds: Pick<Hold, "transactionId" | "direction">[],
+  holds: Pick<Holder, "transactionId" | "direction">[],
 ): BookRow[] {
   return rows.flatMap((row) => {
     const sides = new Set(
       holds.flatMap((h) => (h.transactionId === row.id ? [h.direction] : [])),
     );
     if (sides.size === 0) return [row];
-    if (!bothSides(target, row) || sides.size > 1) return [];
+    if (!bothSides(target.accountIds, row) || sides.size > 1) return [];
     return sides.has("debit")
       ? [{ ...row, accountId: null }]
       : [{ ...row, settledAccountId: null }];
   });
 }
 
-/** What other statements of these accounts already hold. */
-async function heldElsewhere(reader: Reader, target: Target): Promise<Hold[]> {
+/**
+ * What statements of these accounts other than `statementId` already hold.
+ * `accountIds` is the statement's account, or every card sharing its bill.
+ */
+export async function loadHolds(
+  reader: Reader,
+  target: { ownerId: string; statementId: string; accountIds: string[] },
+): Promise<Holder[]> {
   const holds = await reader
     .select({
+      lineId: financeStatementLines.id,
+      accountId: financeStatements.accountId,
       transactionId: financeStatementLines.transactionId,
       direction: financeStatementLines.direction,
       day: financeStatementLines.day,
@@ -686,7 +700,46 @@ async function heldElsewhere(reader: Reader, target: Target): Promise<Hold[]> {
         isNotNull(financeStatementLines.transactionId),
       ),
     );
-  return holds as Hold[];
+  return holds as Holder[];
+}
+
+/**
+ * Whether a line may take a row that other statements hold (`holds`, this
+ * row's only). Overlapping statements print the same line, so a held row is
+ * free to a line of that same day and to no other. A transfer between pooled
+ * cards is a line on each side, held apart.
+ *
+ * `release` are the other lines that give the row up if this one takes it.
+ */
+export function holdOn(input: {
+  row: Legs;
+  holds: Holder[];
+  line: { day: string; direction: Holder["direction"] };
+  statementAccountId: string;
+  accountIds: string[];
+}): { taken: boolean; release: string[] } {
+  const { row, line } = input;
+  const holds = bothSides(input.accountIds, row)
+    ? input.holds.filter((h) => h.direction === line.direction)
+    : input.holds;
+  return {
+    taken: holds.length > 0 && !holds.some((h) => h.day === line.day),
+    release: [],
+  };
+}
+
+/**
+ * Whether a line is still the owner's to decide on: not yet in the books, or
+ * its transaction has since been deleted.
+ */
+export function isOpenLine(line: {
+  outcome: StoredLine["outcome"];
+  transactionId: string | null;
+}): boolean {
+  return (
+    (line.outcome !== "added" && line.outcome !== "matched") ||
+    line.transactionId === null
+  );
 }
 
 /**
@@ -698,7 +751,7 @@ function compare(
   target: Target,
   lines: StatementLine[],
   rows: BookRow[],
-  holds: Hold[],
+  holds: Holder[],
 ) {
   const match = (some: StatementLine[], among: BookRow[]) =>
     matchStatement({
@@ -768,12 +821,7 @@ async function categoriesFor(
   lines: StatementLine[],
   rows: BookRow[],
 ): Promise<Map<number, string>> {
-  const found = compare(
-    target,
-    lines,
-    rows,
-    await heldElsewhere(db, target),
-  ).lines;
+  const found = compare(target, lines, rows, await loadHolds(db, target)).lines;
   const drafts = lines
     .filter((line) => found.get(line.position)?.outcome === "missing")
     .map((line) => ({ position: line.position, ...draftFor(target, line) }));
@@ -833,6 +881,7 @@ async function addLine(
   line: StatementLine,
   categories: Map<number, string>,
   taken: ReadonlySet<string>,
+  holds: Holder[],
 ): Promise<Written> {
   const draft = draftFor(target, line);
   if (draft.card.kind === "ordinary") {
@@ -862,24 +911,18 @@ async function addLine(
   const same =
     existing !== undefined &&
     !taken.has(existing.id) &&
+    !holdOn({
+      row: existing,
+      holds: holds.filter((h) => h.transactionId === existing.id),
+      line,
+      statementAccountId: target.accountId,
+      accountIds: target.accountIds,
+    }).taken &&
     !existing.balanceCheck &&
     existing.currency === "INR" &&
     existing.amount === line.amount;
   if (!same) return { outcome: "unclear", transactionId: null };
   return { outcome: "matched", transactionId: existing.id };
-}
-
-/** Rows other statements hold that this line may not be. */
-function heldOnOtherDays(holds: Hold[], line: StatementLine): string[] {
-  const same = holds.filter((h) => h.direction === line.direction);
-  return same
-    .filter(
-      (h) =>
-        !same.some(
-          (o) => o.transactionId === h.transactionId && o.day === line.day,
-        ),
-    )
-    .map((h) => h.transactionId);
 }
 
 /**
@@ -894,7 +937,7 @@ async function resolveLines(
   categories: Map<number, string>,
   held: Iterable<string>,
 ): Promise<Map<number, Written>> {
-  const holds = await heldElsewhere(tx, target);
+  const holds = await loadHolds(tx, target);
   const found = compare(target, lines, rows, holds).lines;
   const taken = new Set(held);
   for (const { transactionId } of found.values()) {
@@ -911,13 +954,7 @@ async function resolveLines(
       });
       continue;
     }
-    const result = await addLine(
-      tx,
-      target,
-      line,
-      categories,
-      new Set([...taken, ...heldOnOtherDays(holds, line)]),
-    );
+    const result = await addLine(tx, target, line, categories, taken, holds);
     if (result.transactionId) taken.add(result.transactionId);
     written.set(line.position, result);
   }
@@ -1166,7 +1203,7 @@ export async function compareStatement(
   if (!found) return null;
   const { statement, target } = found;
   const { lines, open, held, rows } = await openLines(db, target, statement);
-  const holds = await heldElsewhere(db, target);
+  const holds = await loadHolds(db, target);
   const result = compare(target, open, rows, holds);
   const today = result.lines;
   const accounted = new Set(held);
@@ -1193,9 +1230,6 @@ const NOT_FOUND: AddedLine = {
   reason: "That statement line wasn't found.",
 };
 
-const canAdd = (line: StoredLine) =>
-  line.outcome !== "added" && line.outcome !== "matched";
-
 const ALREADY: AddedLine = {
   ok: false,
   reason: "This line is already in your books.",
@@ -1219,7 +1253,7 @@ export async function addStatementLine(
       ),
     );
   if (!asked) return NOT_FOUND;
-  if (!canAdd(asked)) return ALREADY;
+  if (!isOpenLine(asked)) return ALREADY;
   const found = await checkedStatement(ownerId, asked.statementId);
   if (!found) return NOT_FOUND;
   const { statement, target } = found;
@@ -1237,14 +1271,14 @@ export async function addStatementLine(
     const { lines } = await openLines(tx, target, statement);
     const line = lines.find((l) => l.id === lineId);
     if (!line) return NOT_FOUND;
-    if (!canAdd(line)) return ALREADY;
-    const taken = new Set([
-      ...lines.flatMap((l) =>
+    if (!isOpenLine(line)) return ALREADY;
+    const taken = new Set(
+      lines.flatMap((l) =>
         l.id !== lineId && l.transactionId ? [l.transactionId] : [],
       ),
-      ...heldOnOtherDays(await heldElsewhere(tx, target), line),
-    ]);
-    const written = await addLine(tx, target, line, categories, taken);
+    );
+    const holds = await loadHolds(tx, target);
+    const written = await addLine(tx, target, line, categories, taken, holds);
     if (!written.transactionId) {
       return {
         ok: false,
