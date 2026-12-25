@@ -37,7 +37,12 @@ BullMQ/Redis in tests. The owner's first real statement was refused (section 3).
 
 (Files without a folder are in `src/lib/finance/`.)
 
-## 2. Next: the preview (approved, only its base exists)
+## 2. Done: the preview
+Built after this handoff was written; the plan below is kept for reference.
+Lines read: `statement-reading.ts`, `statement-rows.ts`, `statement-reading.tsx`.
+PDF pages: `statement-file.ts`, `statement-render.ts`, `statement-preview.ts`,
+the `pages/[page]` route and `statement-pages.tsx`. Not checked in a browser.
+
 Commit e87fe91 holds the base:
 - types `StatementReading`, `StatementReadingLine`, `StatementReadingBalance` in
   `statement-types.ts`
