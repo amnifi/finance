@@ -65,6 +65,16 @@ const STARTS_WITH_BALANCE = new RegExp(
   `^\\s*(?:${BALANCE_NAMES})(?![a-z])`,
   "i",
 );
+/** A cell that is a balance's name and nothing more. */
+const BALANCE_LABEL = new RegExp(
+  `^(?!payment due)(?:${BALANCE_NAMES})(?: ?\\((?:rs\\.?|inr|₹)\\))?$`,
+  "i",
+);
+/** A cell that is one figure and nothing more. */
+const FIGURE_CELL =
+  /^(?:(?:rs\.?|inr|₹) ?)?[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d{1,7})(?:\.\d{2})?(?: ?(?:\((?:cr|dr)\)|(?:cr|dr)\.?))?$/i;
+/** The signs a box may print between its figures. */
+const OPERATOR = /^[+=−-]$/;
 /** A line that names someone or somewhere, so it is never narration. */
 const ADDRESSEE = /\b(?:nominee|joint ?holder|address|[sdwc]\/o)\b/i;
 const PIN_LAST = /(?<!\d)\d{3} ?\d{3}[.,]?\s*$/;
@@ -248,6 +258,32 @@ function factIn(text: string): { text: string; figure: boolean } | null {
     }
   }
   return named ? { text: keepParts(parts), figure } : null;
+}
+
+const cellsOf = (text: string) =>
+  [...text.matchAll(PIECE)].filter((m) => !OPERATOR.test(m[0]));
+
+/**
+ * A summary box's balance labels, each with the figure printed under it. Null
+ * unless the two lines pair off one to one, every figure starting in its own
+ * label's column: a wrong pairing would give a balance the statement does not.
+ */
+function boxedFacts(labels: string, figures: string): string | null {
+  const names = cellsOf(labels);
+  const values = cellsOf(figures);
+  if (names.length !== values.length || /\d/.test(labels)) return null;
+  const paired = values.every((value, i) => {
+    const from = names[i].index - COLUMN_SLACK;
+    const to = (names[i + 1]?.index ?? Infinity) - COLUMN_SLACK;
+    return (
+      FIGURE_CELL.test(value[0]) && value.index >= from && value.index < to
+    );
+  });
+  if (!paired) return null;
+  const facts = names.flatMap((name, i) =>
+    BALANCE_LABEL.test(name[0]) ? [`${name[0]} ${values[i][0]}`] : [],
+  );
+  return facts.join("   ") || null;
 }
 
 function pagesOf(lines: PdfLine[]): string[][] {
@@ -543,6 +579,13 @@ function tableOf(
       kept.push(text);
       above = row;
       room = MAX_WRAPPED;
+      return;
+    }
+    // The figure line under the labels names nothing, so it is not sent again.
+    const boxed = rows.has(i + 1) ? null : boxedFacts(text, lines[i + 1] ?? "");
+    if (boxed) {
+      kept.push(boxed);
+      above = undefined;
       return;
     }
     const heading = inside(i) && headings.has(i);

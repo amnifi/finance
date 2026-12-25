@@ -1053,3 +1053,59 @@ describe("time limits", () => {
     }
   });
 });
+
+describe("a summary box with its figures under its labels", () => {
+  const labels = at(
+    [0, "Previous Balance"],
+    [22, "Payments"],
+    [36, "Purchases"],
+    [52, "Total Amount Due"],
+  );
+  const figures = at(
+    [0, "2,000.00"],
+    [22, "2,450.00"],
+    [36, "2,450.00"],
+    [52, "2,000.00 Cr"],
+  );
+  const paired = "Previous Balance 2,000.00   Total Amount Due 2,000.00 Cr";
+
+  it("sends each balance label with its own figure and nothing else", () => {
+    expect(under([row(labels), row(figures), row(ROW)])).toEqual([paired, ROW]);
+  });
+
+  it("reads figures set against the right of their columns", () => {
+    const right = at([8, "2,000.00"], [63, "1,500.00"]);
+    const two = at([0, "Previous Balance"], [52, "Total Amount Due"]);
+    expect(under([row(two), row(right), row(ROW)])[0]).toBe(
+      "Previous Balance 2,000.00   Total Amount Due 1,500.00",
+    );
+  });
+
+  it.each([
+    ["a figure is missing", at([0, "2,000.00"], [52, "2,000.00"])],
+    ["there is one figure too many", `${figures}   100.00`],
+    [
+      "a figure stands under the next label",
+      at([22, "2,000.00"], [30, "1.00"], [36, "2.00"], [52, "3.00"]),
+    ],
+    [
+      "a figure stands left of its label",
+      at([0, "1.00"], [10, "2.00"], [36, "3.00"], [52, "4.00"]),
+    ],
+    [
+      "one cell is a date",
+      at([0, "2,000.00"], [22, "05/01/27"], [36, "1.00"], [52, "2.00"]),
+    ],
+    [
+      "one cell is a name",
+      at([0, "2,000.00"], [22, "MEENA"], [36, "1.00"], [52, "2.00"]),
+    ],
+    [
+      "one cell is a card number",
+      at([0, "2,000.00"], [22, "XXXX4321"], [36, "1.00"], [52, "2.00"]),
+    ],
+  ])("pairs nothing when %s", (_, below) => {
+    const sent = under([row(labels), row(below), row(ROW)]).join("\n");
+    expect(sent).not.toMatch(/Balance \d|Due \d|meena|4321|05\/01/i);
+  });
+});

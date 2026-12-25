@@ -474,7 +474,7 @@ function layout(
   bytes: () => Uint8Array,
   kind: Kind,
   expected: Expected,
-  { fails = false, password = null as string | null } = {},
+  { password = null as string | null } = {},
 ) {
   const run = () => pipeline(bytes(), kind, expected.lines, { password });
   describe(name, () => {
@@ -482,9 +482,8 @@ function layout(
       const done = await run();
       expectPrivate(done);
     });
-    (fails ? it.fails : it)("reads every line", async () =>
-      expectAccepted(await run(), kind, expected),
-    );
+    it("reads every line", async () =>
+      expectAccepted(await run(), kind, expected));
   });
 }
 
@@ -553,17 +552,11 @@ describe("bank layouts", () => {
       "bank",
       bankTruth,
     );
-    // Fails for the two-line heading only: `headingsIn` (statement-text.ts)
-    // reads the two lines as one heading and passes both on, but `layoutOf`
-    // (statement-figures.ts) reads columns from single lines, so only "Date
-    // Amt. Amt. Balance" counts. It names no debit or credit column, and with
-    // no opening balance sent the first line's direction can't be shown.
     layout(
       `${name}, balances in a summary box only`,
       () => onePage(head, "box"),
       "bank",
       bankTruth,
-      { fails: head === TWO_LINE_HEAD },
     );
   }
 
@@ -593,15 +586,11 @@ describe("bank layouts", () => {
 });
 
 describe("card layouts", () => {
-  // Fails: the labels and their figures are on separate lines. `factIn`
-  // (statement-text.ts) sends the labels and drops the figures, which name
-  // nothing; `ends` (statement-extract.ts) requires a card to print both.
   layout(
     "summary box across, Purchases and Payments, Cr marks",
     () => markedCard(boxAcross),
     "card",
     cardTruth,
-    { fails: true },
   );
   layout(
     "summary box down, Cr marks",
@@ -609,17 +598,18 @@ describe("card layouts", () => {
     "card",
     cardTruth,
   );
-  // Fails: `readPdf` places a right-aligned amount by its right edge, some 16
-  // characters past where "Purchases" starts; `headedSide`
-  // (statement-columns.ts) takes the first column only within 5, and a card
-  // has no running balance to prove it otherwise.
-  layout(
-    "Purchases and Payments columns",
-    () => columnCard,
-    "card",
-    cardTruth,
-    { fails: true },
-  );
+  // A right-aligned amount stands well past where "Purchases" starts, and a
+  // card has no running balance to prove which column is which.
+  it("refuses Purchases and Payments columns with no Cr marks", async () => {
+    const run = await pipeline(columnCard, "card", CARD_TXNS);
+    expectPrivate(run);
+    expect(run.result).toEqual({
+      ok: false,
+      kind: "unreadable",
+      reason:
+        "This statement doesn't show which lines are money in, so it can't be checked.",
+    });
+  });
 });
 
 /**
@@ -707,6 +697,39 @@ describe("a fixed-deposit table after the transactions", () => {
         if (run.result.ok) expectAccepted(run, "bank", bankTruth);
         else expect(run.result.kind).toMatch(/unreadable|not_balanced/);
       });
+    });
+  });
+});
+
+describe("a dated fixed-deposit table", () => {
+  it("is refused, not checked without its deposits", async () => {
+    const bytes = draw([
+      [
+        ...letterhead,
+        ...HEAD,
+        balanceLine("Opening Balance", OPENING),
+        ...bankRows(),
+        balanceLine("Closing Balance", CLOSING),
+        text("Fixed Deposits"),
+        [
+          [30, "Open Date"],
+          [100, "Deposit No"],
+          [[DEBIT], "Principal Amount"],
+          [[BALANCE], "Maturity Amount"],
+        ],
+        [
+          [30, "01/04/26"],
+          [100, "FD000120"],
+          [[DEBIT], rupees(50_00_000)],
+          [[BALANCE], rupees(53_50_000)],
+        ],
+      ],
+    ]);
+    const run = await pipeline(bytes, "bank", TXNS);
+    expect(run.result).toEqual({
+      ok: false,
+      kind: "unreadable",
+      reason: "A transaction line was left out when reading.",
     });
   });
 });
