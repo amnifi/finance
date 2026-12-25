@@ -282,16 +282,25 @@ describe("extractStatement", () => {
   });
 
   it("refuses when the closing balance is missing", async () => {
-    const noClosing = table.slice(0, -1);
-    reply({ ...answer, closing: null });
-    expect(await extractStatement(owner, noClosing, "bank")).toMatchObject({
+    const noClosing = cardTable.slice(0, -1);
+    reply({ ...cardAnswer, closing: null });
+    expect(await extractStatement(owner, noClosing, "card")).toMatchObject({
       ok: false,
     });
   });
 
+  it("ends a bank that prints no closing on its last balance", async () => {
+    const noClosing = table.slice(0, -1);
+    const statement = await statementOf(
+      { ...answer, closing: null },
+      noClosing,
+    );
+    expect(statement.closing).toBe(1_475_000);
+  });
+
   it("refuses a balance that no balance line prints", async () => {
-    const lines = table.slice(0, -1);
-    expect(await readWith(answer, lines)).toMatchObject({
+    const lines = cardTable.slice(0, -1);
+    expect(await readWith(cardAnswer, lines, "card")).toMatchObject({
       reason: expect.stringMatching(/balance/),
     });
   });
@@ -812,16 +821,13 @@ describe("a bank that prints no opening balance", () => {
     );
   });
 
-  it("lets a printed opening win", async () => {
+  it("lets a printed opening stand in for the column proof", async () => {
     const lines = [
-      HEADS,
-      "Opening Balance 9,500.00",
-      out,
-      "Closing Balance 9,750.00",
+      "Date        Narration          Amount     Balance",
+      "Opening Balance 10,000.00",
+      "02/12/26    SAMPLE STORE       250.00    9,750.00",
     ];
-    expect(
-      await reasonOf([row(3, "02", "credit", "250.00")], lines),
-    ).toBeNull();
+    expect(await reasonOf([row(3, "02", "debit", "250.00")], lines)).toBeNull();
   });
 });
 
@@ -994,5 +1000,203 @@ describe("smaller checks", () => {
     expect(vi.mocked(chat).mock.calls[0][0][0].content).toMatch(
       /part of a statement.*only when the words/i,
     );
+  });
+});
+
+describe("one day, either way round", () => {
+  const day = (debit: string, credit: string, balance: string) =>
+    columns("02/12/26", "SAMPLE", debit, credit, balance);
+  const first = day("", "100.00", "1,100.00");
+  const second = day("", "100.00", "1,200.00");
+  const third = day("100.00", "", "1,100.00");
+  const statement = (heads: string, ...rows: string[]) => [
+    heads,
+    "Opening Balance 1,000.00",
+    ...rows,
+    "Closing Balance 1,100.00",
+  ];
+  const oldest = statement(HEADS, first, second, third);
+  const newest = statement(HEADS, third, second, first);
+  const answerOf = (...directions: ("debit" | "credit")[]) =>
+    directions.map((d, i) => row(3 + i, "02", d, "100.00"));
+
+  it("accepts it oldest first", async () => {
+    const rows = answerOf("credit", "credit", "debit");
+    expect(await reasonOf(rows, oldest)).toBeNull();
+  });
+
+  it("accepts it newest first", async () => {
+    const rows = answerOf("debit", "credit", "credit");
+    expect(await reasonOf(rows, newest)).toBeNull();
+  });
+
+  it("refuses the answer that only fits backwards", async () => {
+    const rows = answerOf("debit", "credit", "credit");
+    expect(await reasonOf(rows, oldest)).toMatch(MIXED);
+  });
+
+  it.each([
+    ["debit", "credit", "credit"],
+    ["credit", "credit", "debit"],
+  ] as const)(
+    "refuses %s %s %s when no column says which order",
+    async (...directions) => {
+      const single = "Date        Narration           Amount      Balance";
+      const lines = statement(single, first, second, third);
+      expect(await reasonOf(answerOf(...directions), lines)).toMatch(
+        /either order/,
+      );
+    },
+  );
+
+  it("refuses a column the claimed direction contradicts", async () => {
+    const lines = [
+      HEADS,
+      "Opening Balance 1,000.00",
+      day("100.00", "", "1,100.00"),
+      "Closing Balance 1,100.00",
+    ];
+    expect(await reasonOf([row(3, "02", "credit", "100.00")], lines)).toMatch(
+      MIXED,
+    );
+  });
+});
+
+describe("dates and rows as printed", () => {
+  const starting = (start: string) => [
+    HEADING,
+    OPENING,
+    STORE.replace(
+      "02/12/26    UPI-SAMPLE STORE",
+      `${start}UPI`.padEnd("02/12/26    UPI-SAMPLE STORE".length),
+    ),
+    EMPLOYER,
+    CLOSING,
+  ];
+  const rows = [store, { ...employer, line: 4 }];
+
+  it("takes the row's first date, not one in the wording", async () => {
+    const lines = starting("02/12/26  05/11/26  ");
+    const wrong = [{ ...store, date: "2026-11-05" }, rows[1]];
+    expect(await readWith({ ...answer, rows: wrong }, lines)).toMatchObject({
+      reason: expect.stringMatching(/date/),
+    });
+  });
+
+  it("reads a row with a value-date column", async () => {
+    const lines = starting("02/12/26  03/12/26  ");
+    const statement = await statementOf({ ...answer, rows }, lines);
+    expect(statement.lines).toHaveLength(2);
+  });
+
+  it.each(["Dec 02, 2026", "02/Dec/2026", "02-Dec-26", "02 Dec 2026"])(
+    "reads %s",
+    async (date) => {
+      const lines = starting(`${date}  `);
+      const statement = await statementOf({ ...answer, rows }, lines);
+      expect(statement.lines[0].day).toBe("2026-12-02");
+    },
+  );
+
+  const spent = (words: string) =>
+    columns("02/12/26", words, "250.00", "", "9,750.00");
+
+  it.each([
+    "SAMPLE TOTAL CREDIT SOCIETY",
+    "PAID TOTAL DUE",
+    "REFUND OF 250.00",
+  ])("keeps %s a transaction", async (words) => {
+    const lines = [HEADS, OPEN, spent(words), "Closing Balance 9,750.00"];
+    expect(await reasonOf([row(3, "02", "debit", "250.00")], lines)).toBeNull();
+  });
+
+  it("does not let a total-like row be left out", async () => {
+    const lines = [
+      "Date        Details                     Amount",
+      "Previous dues 2,000.00",
+      "02/12/26    SAMPLE STORE            1,500.00",
+      "03/12/26    PAID TOTAL DUE            500.00",
+      "Total amount due 3,500.00",
+    ];
+    expect(
+      await reasonOf([row(3, "02", "debit", "1,500.00")], lines, "card"),
+    ).toMatch(/left out/);
+  });
+
+  it.each([
+    "Dt          Narration   Withdrawal Amt.   Deposit Amt.   Balance",
+    "Dt.         Narration         Withdrawals       Deposits    Balance",
+    "Date        Narration             Charges       Payments    Balance",
+    "Date        Narration              Debits        Credits    Balance",
+  ])("knows the columns of %s", async (heads) => {
+    const found = /Withdrawal Amt\.|Withdrawals|Charges|Debits/.exec(heads);
+    const out = (found?.index ?? 0) + (found?.[0].length ?? 0);
+    const spentLine = `${"02/12/26    SAMPLE".padEnd(out - 6)}250.00`;
+    const lines = [
+      heads,
+      `${spentLine}${"9,750.00".padStart(heads.length - out)}`,
+    ];
+    expect(await reasonOf([row(2, "02", "debit", "250.00")], lines)).toBeNull();
+    expect(await reasonOf([row(2, "02", "credit", "250.00")], lines)).toMatch(
+      FIRST_LINE,
+    );
+  });
+});
+
+describe("a card in whole rupees", () => {
+  const spend = (date: string, words: string, figure: string, mark = "") =>
+    `${date.padEnd(12)}${words.padEnd(28)}${figure.padStart(14)}${mark}`;
+  const printed = [
+    `${"Date".padEnd(12)}${"Details".padEnd(28)}Amount (Rs.)`,
+    "Previous dues 2,000",
+    spend("02/12/26", "SAMPLE STORE", "1,500"),
+    spend("03/12/26", "SAMPLE CAFE", "500"),
+    spend("04/12/26", "SAMPLE REFUND", "500", " Cr"),
+    "Total amount due 3,500",
+  ];
+  const rows = [
+    row(3, "02", "debit", "1,500"),
+    row(4, "03", "debit", "500"),
+    row(5, "04", "credit", "500"),
+  ];
+
+  it("accepts the whole answer", async () => {
+    expect(await reasonOf(rows, printed, "card")).toBeNull();
+  });
+
+  it("refuses the answer that leaves short figures out", async () => {
+    expect(await reasonOf(rows.slice(0, 1), printed, "card")).toMatch(
+      /left out/,
+    );
+  });
+
+  it("refuses an uncited number that sits under no column", async () => {
+    const stray = [...printed, "05/12/26    SAMPLE  75"];
+    expect(await reasonOf(rows, stray, "card")).toMatch(/left out/);
+  });
+
+  it("does not count a serial number or a reference as money", async () => {
+    const extra = [...printed, "7  05/12/26   SAMPLE NOTE 612345678901"];
+    expect(await reasonOf(rows, extra, "card")).toBeNull();
+  });
+});
+
+describe("a short figure far right of its heading", () => {
+  const spend = (figure: string) =>
+    `${"02/12/26    SAMPLE STORE".padEnd(40)}${figure.padStart(20)}`;
+  const printed = [
+    `${"Date".padEnd(12)}${"Details".padEnd(28)}Amount (Rs.)`,
+    "Previous dues 2,000",
+    spend("1,15,000"),
+    spend("500"),
+    "Total amount due 1,17,500",
+  ];
+
+  it("is read where the column's widest figure reaches", async () => {
+    const rows = [
+      row(3, "02", "debit", "1,15,000"),
+      row(4, "02", "debit", "500"),
+    ];
+    expect(await reasonOf(rows, printed, "card")).toBeNull();
   });
 });

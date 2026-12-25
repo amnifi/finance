@@ -10,15 +10,26 @@ export type Kind = "bank" | "card";
 export type Direction = "debit" | "credit";
 
 const MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec";
+const MONTH = `(?:${MONTHS})[a-z]{0,6}`;
+const YEAR = String.raw`(?:\d{4}|\d{2})`;
+/** The forms banks print, as `statement-text.ts` accepts them. */
 const DATE_SOURCE = [
-  String.raw`\b\d{4}-\d{2}-\d{2}\b`,
-  String.raw`\b\d{1,2}([/.-])\d{1,2}\1(?:\d{4}|\d{2})\b`,
-  String.raw`\b\d{1,2}[ -](?:${MONTHS})[a-z]*(?:,? |-)(?:\d{4}|\d{2})\b`,
-].join("|");
+  String.raw`\d{1,2}[/.-]\d{1,2}[/.-]${YEAR}`,
+  String.raw`\d{1,2}[ /-]${MONTH}[ /,-]{1,2}${YEAR}`,
+  String.raw`${MONTH}[ -]\d{1,2}(?:, ?| )${YEAR}`,
+  String.raw`\d{4}-\d{2}-\d{2}`,
+]
+  .map((form) => String.raw`(?<![\w./-])(?:${form})(?!\w|[./-]\d)`)
+  .join("|");
 const DATES = new RegExp(DATE_SOURCE, "gi");
+const FIRST_DATE = new RegExp(DATE_SOURCE, "i");
 /** A row's first line: a date, perhaps after a serial number. */
 const DATED = new RegExp(
   String.raw`^\s*(?:\d{1,4}[.)]?\s+)?(?:${DATE_SOURCE})`,
+  "i",
+);
+const SERIAL = new RegExp(
+  String.raw`^\s*\d{1,4}[.)]?\s+(?=(?:${DATE_SOURCE}))`,
   "i",
 );
 
@@ -28,14 +39,17 @@ const FIGURE =
 /** Longer bare numbers are references, not rupees. */
 const WHOLE_DIGITS_MAX = 9;
 
-const HEADING_DATE = /\bdate\b/i;
+const HEADING_DATE = /\b(?:date|dt)\b/i;
 const HEADING_WORDS =
-  /\b(?:debits?|credits?|withdrawals?|deposits?|purchases?|payments?|amount|balance)\b/i;
+  /\b(?:debits?|credits?|withdrawals?|deposits?|purchases?|payments?|charges|amount|amt|balance)\b/i;
 /** Words that mark a line as stating a figure rather than a transaction. */
 const NAMES = /\b(?:opening|closing|previous|total|dues?|balance)\b/i;
-/** The stricter form for a dated line, where "total" may be a shop's name. */
-const DATED_SUMMARY =
-  /\b(?:(?:opening|closing|previous) (?:balance|bal|dues?)|balance (?:b\/f|c\/f|brought|carried)|(?:brought|carried) forward|b\/f|c\/f|total (?:amount )?dues?|total (?:debits?|credits?))(?!\w)/i;
+/**
+ * All that a dated balance line says beside its date and figures. Anything more
+ * is a narration, however much it sounds like a total.
+ */
+const BALANCE_LABELS =
+  /^(?:(?:(?:opening|closing|previous) (?:balance|bal|dues?)|balance (?:b\/f|c\/f|brought forward|carried forward)|balance|b\/f|c\/f|brought forward|carried forward|total (?:amount )?dues?|total (?:debits?|credits?))(?: as (?:on|at|of))? ?)+$/i;
 
 /**
  * What a balance line calls its figure, grouped as: minimum due (which is
@@ -48,13 +62,21 @@ export const oneLine = (text: string) => text.replace(/\s+/g, " ");
 export const isDated = (text: string) => DATED.test(text);
 export const isHeading = (text: string) =>
   !isDated(text) && HEADING_DATE.test(text) && HEADING_WORDS.test(text);
-export const isSummary = (text: string) => DATED_SUMMARY.test(oneLine(text));
 
+const spaces = (found: string) => " ".repeat(found.length);
 /** The line with dates and currency words blanked, every offset unchanged. */
 const blanked = (text: string) =>
-  text
-    .replace(DATES, (found) => " ".repeat(found.length))
-    .replace(/\b(?:rs\.?|inr)/gi, (found) => " ".repeat(found.length));
+  text.replace(DATES, spaces).replace(/\b(?:rs\.?|inr)/gi, spaces);
+
+/** Whether a dated line only states a balance. */
+export const isSummary = (text: string) =>
+  BALANCE_LABELS.test(
+    oneLine(
+      blanked(text.replace(SERIAL, spaces))
+        .replace(FIGURE, " ")
+        .replace(/[₹:=().-]/g, " "),
+    ).trim(),
+  );
 
 export type Figure = {
   /** Without its sign, in minor units. */
@@ -92,54 +114,67 @@ export const wholeRupees = (table: string[]) =>
   !table.some((line) => numbersIn(line).some((f) => f.paise));
 
 type Span = { start: number; end: number };
+/** A heading's cell, reaching as far right as the figures under it. */
+type Column = Span & { reach: number };
 export type Columns = {
   /** Separate money-out and money-in columns, when the heading has both. */
   pair: { debit: Span; credit: Span } | null;
-  amount: Span | null;
-  balance: Span | null;
+  money: Column[];
+  amount: boolean;
+  balance: boolean;
 };
 
-const PAIRS = [
-  [/\bdebits?\b/i, /\bcredits?\b(?! (?:limit|card))/i],
-  [/\bwithdrawals?\b/i, /\bdeposits?\b/i],
-  [/\bpurchases?\b/i, /\bpayments?\b(?! due)/i],
-] as const;
-
-function spanOf(line: string, word: RegExp): Span | null {
-  const found = word.exec(line);
-  return found
-    ? { start: found.index, end: found.index + found[0].length }
-    : null;
-}
+const OUT_COLUMN = /\b(?:debits?|withdrawals?|purchases?|charges)\b/i;
+const IN_COLUMN = /\b(?:credits?|deposits?|payments?)\b/i;
+/** Cells that use a column's word without being one. */
+const NOT_A_COLUMN = /\b(?:limit|card|due|date|details|mode)\b/i;
+const BALANCE_COLUMN = /\bbalance\b/i;
+const AMOUNT_COLUMN = /\b(?:amount|amt)\b/i;
 
 export function columnsOf(heading: string): Columns {
-  let pair: Columns["pair"] = null;
-  for (const [out, into] of PAIRS) {
-    const debit = spanOf(heading, out);
-    const credit = spanOf(heading, into);
-    // "Debit / Credit" names one column, so two need real space between.
-    if (
-      debit &&
-      credit &&
-      /\s{2}/.test(heading.slice(debit.end, credit.start))
-    ) {
-      pair = { debit, credit };
-      break;
-    }
-  }
+  // A cell is the words up to a gap of two or more spaces.
+  const cells = [...heading.matchAll(/\S+(?: \S+)*/g)].flatMap((m) => {
+    const text = m[0];
+    const column = !NOT_A_COLUMN.test(text);
+    const out = column && OUT_COLUMN.test(text);
+    const into = column && IN_COLUMN.test(text);
+    const balance = BALANCE_COLUMN.test(text);
+    const amount = AMOUNT_COLUMN.test(text);
+    if (!out && !into && !balance && !amount) return [];
+    const end = m.index + text.length;
+    return [{ start: m.index, end, reach: end, out, into, balance, amount }];
+  });
+  // "Debit / Credit" is one column, which says nothing of direction.
+  const debit = cells.findLast((c) => c.out && !c.into);
+  const credit = cells.findLast((c) => c.into && !c.out);
   return {
-    pair,
-    amount: spanOf(heading, /\bamount\b/i),
-    balance: spanOf(heading, /\bbalance\b/i),
+    pair: debit && credit ? { debit, credit } : null,
+    money: cells.map(({ start, end, reach }) => ({ start, end, reach })),
+    amount: cells.some((c) => c.amount || c.out || c.into),
+    balance: cells.some((c) => c.balance),
   };
 }
 
 /** How far a figure may sit from its heading and still be under it. */
 const COLUMN_SLACK = 3;
 
+const under = (figure: Figure, start: number, end: number) =>
+  figure.start < end + COLUMN_SLACK && figure.end > start - COLUMN_SLACK;
+
+/** Right-aligned figures may end well past a short heading. */
+function widen(columns: Columns, line: string): void {
+  for (const figure of numbersIn(line)) {
+    for (const column of columns.money) {
+      if (under(figure, column.start, column.end)) {
+        column.reach = Math.max(column.reach, figure.end);
+      }
+    }
+  }
+}
+
 /**
  * The money on a line. With paise printed, only figures with paise count.
- * Otherwise only those under an amount or balance column.
+ * Otherwise only those under a money column.
  */
 export function moneyOn(
   line: string,
@@ -147,20 +182,17 @@ export function moneyOn(
   columns: Columns | null,
 ): Figure[] {
   if (!whole) return numbersIn(line).filter((f) => f.paise);
-  const spans = columns
-    ? [
-        columns.pair?.debit,
-        columns.pair?.credit,
-        columns.amount,
-        columns.balance,
-      ].filter((s): s is Span => !!s)
-    : [];
   return numbersIn(line).filter((f) =>
-    spans.some(
-      (s) => f.start < s.end + COLUMN_SLACK && f.end > s.start - COLUMN_SLACK,
-    ),
+    columns?.money.some((c) => under(f, c.start, c.reach)),
   );
 }
+
+/**
+ * Whether a row's first line holds anything that could be money, wherever it
+ * sits. A serial number before the date is not.
+ */
+export const couldHoldMoney = (line: string) =>
+  numbersIn(line.replace(SERIAL, spaces)).some((f) => f.minor > 0);
 
 /** Which column a figure ending at `end` is in; null when it is not clear. */
 export function columnSide(
@@ -225,11 +257,20 @@ function calendarDay(year: number, month: number, day: number): string | null {
   return date.toISOString().slice(0, 10);
 }
 
+/** The day a line starts with; null when it is no real day. */
+export const firstDay = (text: string) =>
+  daysIn(text.match(FIRST_DATE)?.[0] ?? "")[0] ?? null;
+
 /** The real days printed in a line, read day first. */
 export function daysIn(text: string): string[] {
   return [...text.matchAll(DATES)].flatMap(([raw]) => {
     const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    const [d, m, y] = iso ? [iso[3], iso[2], iso[1]] : raw.split(/[^0-9a-z]+/i);
+    const parts = raw.split(/[^0-9a-z]+/i);
+    const [d, m, y] = iso
+      ? [iso[3], iso[2], iso[1]]
+      : /^[a-z]/i.test(raw)
+        ? [parts[1], parts[0], parts[2]]
+        : parts;
     const month = /^\d+$/.test(m)
       ? Number(m)
       : MONTHS.split("|").indexOf(m.slice(0, 3).toLowerCase()) + 1;
@@ -253,6 +294,7 @@ export function layoutOf(table: string[]): Layout {
   let latest: Columns | null = null;
   const columns = table.map((line) => {
     if (isHeading(line)) latest = columnsOf(line);
+    else if (latest) widen(latest, line);
     return latest;
   });
   return { table, whole: wholeRupees(table), columns };
