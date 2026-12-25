@@ -1,10 +1,25 @@
-import { and, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { AiUnavailableError } from "@/lib/ai/chat";
 import { recordAudit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import {
   type FinanceMailbox,
   financeEmailImports,
+  financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import {
@@ -16,6 +31,7 @@ import { newFinanceEmailImportId } from "@/lib/ids";
 import { AI_MAIL_BATCH, type AiMailInput, aiExtractTransactions } from "./ai";
 import { aiLimitReached } from "./ai-limit";
 import type { AlertClass } from "./card-payments";
+import { daysBetween } from "./cycle";
 import {
   type DraftRow,
   draftRow,
@@ -27,11 +43,13 @@ import { headerKey, importStatesFor } from "./mail-queries";
 import { mailboxAccessToken } from "./mailboxes";
 import { financeDayKey } from "./model";
 import {
+  lockAccounts,
   mergeAlertIntoTick,
   pairCardCredits,
   poolMembersOf,
 } from "./settlement-link";
-import { MATCH_WINDOW_MS, pairedNote } from "./settlement-match";
+import { MATCH_WINDOW_MS, PAIRED_PREFIX, pairedNote } from "./settlement-match";
+import { WINDOW_DAYS } from "./statement-match";
 
 /** Emails one run reads; a long backlog is worked through over several runs. */
 export const IMPORT_RUN_MAX = 30;
@@ -533,7 +551,9 @@ async function recordOnce(
 
     // Kept, but ignored: the match is by amount and day, so a purchase that
     // happens to equal a payment must stay one click from being counted.
-    const leg = await recordedLeg(tx, ownerId, imported);
+    const leg =
+      (await statementAdded(tx, ownerId, imported)) ??
+      (await recordedLeg(tx, ownerId, imported));
     const row = leg
       ? {
           ...imported,
@@ -592,6 +612,104 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** A payment's alerts arrive within hours; a day apart is another payment. */
 const LEG_WINDOW_MS = 24 * 60 * 60_000;
+
+/**
+ * The payment a checked statement already added that `row` is the alert of. A
+ * statement lists every payment of its period, so an alert inside it whose
+ * side and amount a statement's row has, days apart at most, is that row,
+ * unless another alert is paired with it. Locks the accounts, so a statement
+ * being written is seen whole and two alerts never take one row.
+ */
+async function statementAdded(
+  tx: Tx,
+  ownerId: string,
+  row: Extract<Outcome, { status: "imported" }>["row"],
+): Promise<{ id: string; description: string } | null> {
+  if (!row.accountId || (row.currency ?? "INR") !== "INR") return null;
+  // A card's statement may be any card's on the same bill.
+  const members = await poolMembersOf(tx, ownerId, row.accountId);
+  await lockAccounts(tx, ownerId, members);
+
+  const day = financeDayKey(row.occurredAt);
+  const s = financeStatements;
+  const [covered] = await tx
+    .select({ id: s.id })
+    .from(s)
+    .where(
+      and(
+        eq(s.userId, ownerId),
+        eq(s.status, "checked"),
+        inArray(s.accountId, members),
+        lte(s.periodStart, day),
+        gte(s.periodEnd, day),
+      ),
+    )
+    .limit(1);
+  if (!covered) return null;
+
+  const t = financeTransactions;
+  if (row.reference) {
+    // Recorded under this very reference: the insert skips it.
+    const [same] = await tx
+      .select({ id: t.id })
+      .from(t)
+      .where(
+        and(
+          eq(t.userId, ownerId),
+          eq(t.accountId, row.accountId),
+          eq(t.direction, row.direction),
+          eq(t.reference, row.reference),
+        ),
+      )
+      .limit(1);
+    if (same) return null;
+  }
+
+  const paired = alias(financeTransactions, "paired");
+  const slack = (WINDOW_DAYS + 1) * 24 * 60 * 60_000;
+  const found = await tx
+    .select({ id: t.id, description: t.description, occurredAt: t.occurredAt })
+    .from(t)
+    .where(
+      and(
+        eq(t.userId, ownerId),
+        inArray(t.accountId, members),
+        eq(t.direction, row.direction),
+        eq(t.amount, row.amount),
+        eq(t.currency, "INR"),
+        eq(t.source, "statement"),
+        isNull(t.mergedInto),
+        gte(t.occurredAt, new Date(row.occurredAt.getTime() - slack)),
+        lte(t.occurredAt, new Date(row.occurredAt.getTime() + slack)),
+        notExists(
+          tx
+            .select({ one: sql`1` })
+            .from(paired)
+            .where(
+              and(
+                eq(paired.userId, ownerId),
+                inArray(paired.accountId, members),
+                eq(paired.direction, row.direction),
+                eq(paired.status, "ignored"),
+                isNotNull(paired.emailImportId),
+                like(paired.notes, sql`${PAIRED_PREFIX} || ${t.id} || ':%'`),
+              ),
+            ),
+        ),
+      ),
+    );
+  const apart = (at: Date) => Math.abs(daysBetween(day, financeDayKey(at)));
+  const time = (at: Date) => Math.abs(at.getTime() - row.occurredAt.getTime());
+  const [nearest] = found
+    .filter((f) => apart(f.occurredAt) <= WINDOW_DAYS)
+    .sort(
+      (a, b) =>
+        apart(a.occurredAt) - apart(b.occurredAt) ||
+        time(a.occurredAt) - time(b.occurredAt) ||
+        a.id.localeCompare(b.id),
+    );
+  return nearest ?? null;
+}
 
 /**
  * The bill payment or transfer already recorded that `row` is one leg of:

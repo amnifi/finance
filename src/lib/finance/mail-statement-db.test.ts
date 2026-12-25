@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { asc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { user } from "@/lib/db/schema/auth";
 import {
-  type FinanceMailbox,
   financeAccounts,
   financeEmailImports,
   financeMailboxes,
@@ -117,13 +116,6 @@ const rowOf = async (id: string) =>
       .from(financeTransactions)
       .where(eq(financeTransactions.id, id))
   )[0];
-
-const booksOf = (s: Seeded) =>
-  db
-    .select()
-    .from(financeTransactions)
-    .where(eq(financeTransactions.userId, s.owner))
-    .orderBy(asc(financeTransactions.occurredAt), asc(financeTransactions.id));
 
 const balanceOf = async (id: string) =>
   (await db.select().from(financeAccounts).where(eq(financeAccounts.id, id)))[0]

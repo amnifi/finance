@@ -33,6 +33,7 @@ import {
   newFinanceTransactionId,
 } from "@/lib/ids";
 import { AI_LIMITS, aiLimitReached } from "./ai-limit";
+import { draftRow, loadDraftContext } from "./import-draft";
 import { mailboxesToSync, syncMailbox } from "./mail-automation";
 import { importMail } from "./mail-importer";
 import { MAIL_QUEUE, STATEMENT_QUEUE } from "./mail-queue";
@@ -2403,5 +2404,146 @@ describe("a transfer between pooled cards and an overlapping statement", () => {
       await recheckStatement(s.owner, id);
       await expectBoth();
     }
+  });
+});
+
+describe("a bank alert for a payment a statement lists", () => {
+  /** Imports one alert through the mail importer's own recording. */
+  async function alert(
+    s: Awaited<ReturnType<typeof setup>>,
+    extra: {
+      day?: string;
+      currency?: string;
+      reference?: string;
+      amount?: number;
+    } = {},
+  ) {
+    const { record } =
+      await vi.importActual<typeof import("./mail-importer")>(
+        "./mail-importer",
+      );
+    const day = extra.day ?? "2026-12-02";
+    const draft = draftRow({
+      ownerId: s.owner,
+      context: await loadDraftContext(s.owner),
+      source: "gmail",
+      match: { accountId: s.account, instrumentId: null },
+      figures: {
+        amount: extra.amount ?? 25_000,
+        currency: extra.currency ?? "INR",
+        direction: "debit",
+        occurredAt: new Date(`${day}T10:00:00Z`),
+        description: "SAMPLE GYM alert",
+        counterparty: null,
+        reference: extra.reference ?? null,
+        balanceAfter: null,
+      },
+      text: "SAMPLE GYM alert",
+    });
+    const { status } = await record(
+      s.owner,
+      s.mailbox,
+      mail(),
+      { status: "imported", parser: "ai", ...draft },
+      "new",
+    );
+    const [row] = await db
+      .select()
+      .from(financeTransactions)
+      .where(eq(financeTransactions.id, draft.row.id as string));
+    return { status, row };
+  }
+
+  /** A checked statement of December that added a payment on each day. */
+  async function listed(days: string[], reference: string | null = null) {
+    const s = await setup();
+    vi.mocked(extractStatement).mockResolvedValue({
+      ok: true,
+      statement: {
+        periodStart: "2026-12-01",
+        periodEnd: "2026-12-31",
+        opening: 1_000_000,
+        closing: 1_000_000 - days.length * 25_000,
+        lines: days.map((day, position) => ({
+          position,
+          day,
+          description: "SAMPLE GYM",
+          reference,
+          direction: "debit",
+          amount: 25_000,
+          balanceAfter: 975_000 - position * 25_000,
+        })),
+      },
+    });
+    const id = await readOne(s);
+    const lines = await linesOf(id);
+    expect(lines.map((l) => l.outcome)).toEqual(days.map(() => "added"));
+    return { s, rows: lines.map((l) => l.transactionId as string) };
+  }
+
+  const pairedWith = (id: string) =>
+    expect.stringContaining(`Paired with payment ${id}:`);
+
+  it("keeps the alert as ignored beside the statement's row", async () => {
+    const { s, rows } = await listed(["2026-12-02"]);
+
+    const found = await alert(s);
+
+    expect(found.status).toBe("skipped");
+    expect(found.row).toMatchObject({
+      status: "ignored",
+      notes: pairedWith(rows[0]),
+    });
+    expect(await booksOf(s.owner)).toHaveLength(2);
+  });
+
+  it("matches an alert imported before the statement instead", async () => {
+    const s = await setup();
+    const first = await alert(s);
+
+    const id = await readOne(s);
+
+    expect((await linesOf(id))[0]).toMatchObject({
+      outcome: "matched",
+      transactionId: first.row.id,
+    });
+  });
+
+  it("pairs two equal payments one to one, nearest day first", async () => {
+    const { s, rows } = await listed(["2026-12-02", "2026-12-04"]);
+
+    const later = await alert(s, { day: "2026-12-04" });
+    const earlier = await alert(s, { day: "2026-12-04" });
+    const third = await alert(s, { day: "2026-12-04" });
+
+    expect(later.row.notes).toEqual(pairedWith(rows[1]));
+    expect(earlier.row.notes).toEqual(pairedWith(rows[0]));
+    expect(third.row).toMatchObject({ status: "needs_review", notes: null });
+  });
+
+  it("leaves an alert dated after the period alone", async () => {
+    const { s } = await listed(["2026-12-31"]);
+
+    const found = await alert(s, { day: "2027-01-01" });
+
+    expect(found.row.status).toBe("needs_review");
+  });
+
+  it("leaves a foreign-currency alert alone", async () => {
+    const { s } = await listed(["2026-12-02"]);
+
+    const found = await alert(s, { currency: "USD" });
+
+    expect(found.row.status).toBe("needs_review");
+  });
+
+  it("skips an alert with the statement row's reference, as before", async () => {
+    const { s } = await listed(["2026-12-02"], "612345678901");
+
+    const found = await alert(s, { reference: "612345678901" });
+
+    expect(found.status).toBe("skipped");
+    expect(found.row).toBeUndefined();
+    expect(await booksOf(s.owner)).toHaveLength(1);
   });
 });
