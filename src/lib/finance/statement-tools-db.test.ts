@@ -76,6 +76,7 @@ const STATEMENT_TOOLS = [
   "skip_statement",
   "recheck_statement",
   "resolve_statement_line",
+  "fix_statement_entry",
 ];
 
 beforeEach(() => {

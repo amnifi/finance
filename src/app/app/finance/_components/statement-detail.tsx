@@ -1,27 +1,11 @@
 "use client";
 
-import { ChevronDown, RotateCw } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import Link from "next/link";
-import {
-  Children,
-  startTransition as startUpdate,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useTransition,
-} from "react";
+import { Children, useEffect, useId, useMemo, useRef, useState } from "react";
 import { StatusPill } from "@/components/brand/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import { InlineAlert } from "@/components/ui/inline-alert";
-import { toast } from "@/components/ui/toast";
-import type { ActionResult } from "@/lib/actions";
 import { formatDayWithYear, formatMoney } from "@/lib/finance/model";
 import type {
   StatementDetail,
@@ -40,11 +24,13 @@ import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
 import { SECRETS_HREF, STATEMENTS_HREF } from "./mail-tabs";
 import { type SecretOption, SecretPicker } from "./secret-form";
+import { BooksOnlyRow, KeptEntries } from "./statement-entry-fix";
 import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
 import { StatementPages } from "./statement-pages";
+import { Entry, Fold, Refusal, useAction } from "./statement-parts";
 import { StatementReadingView } from "./statement-reading";
 import {
-  attempt,
+  BOOKS_ONLY_ID,
   balanceLabels,
   fixFor,
   focusAfter,
@@ -60,34 +46,6 @@ import {
   sidedAmount,
   statementTitle,
 } from "./statement-view";
-
-/**
- * Runs one action: a pending flag, the refusal to show, a toast when done.
- * `onSettled` runs once the page shows the result, so focus can be placed.
- */
-function useAction() {
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
-  function run(
-    action: () => Promise<ActionResult>,
-    success: string,
-    onSettled?: (ok: boolean) => void,
-  ) {
-    setError(null);
-    startTransition(async () => {
-      const result = await attempt(action);
-      if (result.ok) toast.add({ type: "success", title: success });
-      else setError(result.error);
-      // With the refreshed page's update, so it lands in the same render.
-      if (onSettled) startUpdate(() => onSettled(result.ok));
-    });
-  }
-  return { pending, error, run };
-}
-
-function Refusal({ error }: { error: string | null }) {
-  return error ? <InlineAlert tone="error">{error}</InlineAlert> : null;
-}
 
 /** How long a read takes before another try is offered. */
 const SLOW_MS = 60_000;
@@ -200,8 +158,8 @@ export function StatementDetailView({
 
       {checked && statement.balanceCheckInPeriod ? (
         <InlineAlert tone="warning">
-          This period has a balance check. Confirming an added line may count
-          that money twice.
+          This period has a balance check. Confirming an added line, or
+          correcting an amount, may count that money twice.
         </InlineAlert>
       ) : null}
 
@@ -283,22 +241,23 @@ export function StatementDetailView({
       ) : null}
 
       {statement.booksOnly.length > 0 ? (
-        <Section title="In your books, not on the statement">
+        <Section
+          anchor={BOOKS_ONLY_ID}
+          title="In your books, not on the statement"
+          note="Match each to the bank’s lines, correct it, keep it or delete it. The bank’s lines never change."
+        >
           {statement.booksOnly.map((tx) => (
-            <li key={tx.id} className="px-4 py-3">
-              <Entry
-                text={tx.description}
-                day={tx.day}
-                amount={sidedAmount(tx.amount, tx.direction, tx.currency)}
-                detail={[
-                  tx.accountName,
-                  tx.mayBeNext && "May be on the next statement",
-                ]}
-              />
-            </li>
+            <BooksOnlyRow
+              key={tx.id}
+              entry={tx}
+              statementId={statement.id}
+              lines={statement.lines}
+              onSettled={() => setActed("retried")}
+            />
           ))}
         </Section>
       ) : null}
+      <KeptEntries statementId={statement.id} entries={statement.kept} />
 
       <Folded title="Matched" lines={groups.matched} />
       <Folded
@@ -531,8 +490,11 @@ function Section({
   note,
   action,
   headingRef,
+  anchor,
   children,
 }: {
+  /** What a link to this section names. */
+  anchor?: string;
   headingRef?: React.Ref<HTMLHeadingElement>;
   title: string;
   note?: string;
@@ -541,7 +503,11 @@ function Section({
 }) {
   const id = useId();
   return (
-    <section aria-labelledby={id} className="space-y-2">
+    <section
+      id={anchor}
+      aria-labelledby={id}
+      className="scroll-mt-20 space-y-2"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-48 flex-1">
           <h2
@@ -564,33 +530,6 @@ function Section({
         </ul>
       ) : null}
     </section>
-  );
-}
-
-/** One dated amount, from the statement or from the books. */
-function Entry({
-  text,
-  day,
-  amount,
-  detail = [],
-}: {
-  text: string;
-  day: string;
-  amount: string;
-  detail?: (string | false | null)[];
-}) {
-  return (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium wrap-anywhere">
-          {text || "No description"}
-        </p>
-        <p className="text-xs text-muted-foreground wrap-anywhere">
-          {[formatDayWithYear(day), ...detail].filter(Boolean).join(" · ")}
-        </p>
-      </div>
-      <p className="shrink-0 text-sm font-semibold tabular-nums">{amount}</p>
-    </div>
   );
 }
 
@@ -779,23 +718,9 @@ function Folded({
   lines: StatementLineView[];
   render?: (line: StatementLineView) => React.ReactNode;
 }) {
-  if (lines.length === 0) return null;
   return (
-    <Collapsible className="surface overflow-hidden rounded-2xl">
-      <CollapsibleTrigger className="group/fold flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm font-semibold hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none focus-visible:ring-inset">
-        <span>
-          {title} ({lines.length})
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]/fold:rotate-180"
-        />
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <ul className="divide-y divide-border/70 border-t border-border/70">
-          {lines.map(render)}
-        </ul>
-      </CollapsibleContent>
-    </Collapsible>
+    <Fold title={title} count={lines.length}>
+      {lines.map(render)}
+    </Fold>
   );
 }

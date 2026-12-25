@@ -36,6 +36,7 @@ import {
 } from "@/lib/ids";
 import {
   checkOlderStatements,
+  fixStatementEntry,
   recheckStatementAction,
   removeSecret,
   removeStatementSource,
@@ -222,6 +223,11 @@ describe("without the Finance app", () => {
       await retryStatement({ id: "x" }),
       await recheckStatementAction("x"),
       await resolveStatementLine({ lineId: "x", action: "dismiss" }),
+      await fixStatementEntry({
+        statementId: "x",
+        transactionId: "x",
+        action: "keep",
+      }),
     ]);
     for (const result of results) {
       expect(result).toEqual({ ok: false, error: DENIED });
@@ -1577,6 +1583,7 @@ describe("showing a statement", () => {
       amount,
       currency: "INR",
       direction: "debit",
+      type: "transaction",
       accountName: `Sample savings ${accountId}`,
       status: "confirmed",
     });
@@ -1611,8 +1618,12 @@ describe("showing a statement", () => {
       candidates: [],
     });
     expect(shown?.booksOnly).toEqual([
-      { ...short(early, 111, "2026-11-27"), mayBeNext: false },
-      { ...short(late, 222, "2026-11-28"), mayBeNext: true },
+      {
+        ...short(early, 111, "2026-11-27"),
+        mayBeNext: false,
+        suggestion: null,
+      },
+      { ...short(late, 222, "2026-11-28"), mayBeNext: true, suggestion: null },
     ]);
 
     const list = await listStatements(person.id, { limit: 10, offset: 0 });

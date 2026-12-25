@@ -28,6 +28,8 @@ import {
 } from "@/lib/finance/secrets";
 import { lockAccounts, poolMembersOf } from "@/lib/finance/settlement-link";
 import { bothSides, sidesOf } from "@/lib/finance/statement-claims";
+import type { FixAction } from "@/lib/finance/statement-fix";
+import { applyFix, setKept } from "@/lib/finance/statement-fix-store";
 import {
   addStatementLine,
   compareStatement,
@@ -880,6 +882,73 @@ export async function resolveStatementLine(
       transactionId,
       ...(released.length > 0 && { releasedLineIds: released }),
     },
+  );
+  return done();
+}
+
+const FIXES: readonly string[] = ["link", "split", "correct"];
+
+/**
+ * Puts right an entry the statement lacks: ties it to bank lines, splits it
+ * into them, corrects it to one, or keeps it as it is (`unkeep` takes that
+ * back). Deleting one is `deleteTransaction`.
+ */
+export async function fixStatementEntry(
+  input:
+    | {
+        statementId: string;
+        transactionId: string;
+        action: FixAction;
+        lineIds: string[];
+      }
+    | {
+        statementId: string;
+        transactionId: string;
+        action: "keep" | "unkeep";
+      },
+): Promise<ActionResult> {
+  const ctx = await authorize("finance.statement_entry.fix");
+  if (!ctx) return refuse(ACCESS_DENIED_ERROR);
+  if (!isObject(input)) return refuse(BAD_REQUEST);
+  const { statementId, transactionId, action } = input;
+  if (!isText(statementId)) return refuse(STATEMENT_GONE);
+  if (!isText(transactionId)) return refuse(BAD_REQUEST);
+  let details: Record<string, unknown> = {};
+  try {
+    if (action === "keep" || action === "unkeep") {
+      const problem = await setKept(
+        ctx.ownerId,
+        statementId,
+        transactionId,
+        action === "keep",
+      );
+      if (problem) return refuse(problem);
+    } else if (FIXES.includes(action)) {
+      const lineIds = "lineIds" in input ? input.lineIds : null;
+      if (!Array.isArray(lineIds) || !lineIds.every(isText)) {
+        return refuse(BAD_REQUEST);
+      }
+      const fixed = await applyFix(ctx.ownerId, {
+        statementId,
+        transactionId,
+        action: action as FixAction,
+        lineIds,
+      });
+      if (!fixed.ok) return refuse(fixed.error);
+      const { change, removed, confirmed } = fixed;
+      details = { lineIds, change, removed, confirmed };
+    } else return refuse("Choose what to do with this entry.");
+  } catch {
+    console.error("[finance] fixing a statement entry failed", statementId);
+    return refuse("Couldn't save that change. Try again.");
+  }
+  await audit(
+    ctx.user.id,
+    ctx.ownerId,
+    "finance.statement_entry.fixed",
+    "finance_transaction",
+    transactionId,
+    { choice: action, statementId, ...details },
   );
   return done();
 }

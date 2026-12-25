@@ -1230,6 +1230,7 @@ describe("comparing for the owner", () => {
     expect(found).toEqual({
       lines: [{ id: store.id, candidates: rows.toSorted() }],
       booksOnly: [extra],
+      kept: [],
       balanceCheckInPeriod: true,
     });
     expect([

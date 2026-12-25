@@ -2405,7 +2405,9 @@ export async function describeCall(
     ...(found?.name.includes("transaction") && typeof input.id === "string"
       ? [input.id]
       : []),
-    ...(name === "resolve_statement_line" ? [input.transactionId] : []),
+    ...(name === "resolve_statement_line" || name === "fix_statement_entry"
+      ? [input.transactionId]
+      : []),
   ].filter((v): v is string => typeof v === "string");
   if (transactionIds.length > 0) {
     const rows = await db

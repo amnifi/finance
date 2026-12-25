@@ -7,11 +7,18 @@ import type {
   FinanceAccountType,
   FinanceStatementStatus,
 } from "@/lib/db/schema/finance";
-import { formatDayWithYear, formatMoney } from "@/lib/finance/model";
+import {
+  amountInputValue,
+  formatDayWithYear,
+  formatMoney,
+} from "@/lib/finance/model";
+import { DEFAULT_SORT, sheetHref } from "@/lib/finance/sheet-query";
+import type { FixChange, FixEntry } from "@/lib/finance/statement-fix";
 import type {
   StatementLineView,
   StatementListItem,
   StatementProblem,
+  StatementTransaction,
 } from "@/lib/finance/statement-queries";
 import type {
   StatementReading,
@@ -208,6 +215,21 @@ export function reviewHref(accountId: string): Route {
   return `/app/finance/transactions?status=needs_review&account=${encodeURIComponent(accountId)}` as Route;
 }
 
+/** Where a statement's page lists the entries it lacks. */
+export const BOOKS_ONLY_ID = "books-only";
+
+/** The Transactions page narrowed to one entry: its day and its amount. */
+export function entryHref({
+  day,
+  amount,
+}: Pick<StatementTransaction, "day" | "amount">): Route {
+  return sheetHref(
+    "/app/finance/transactions",
+    { from: day, until: day, amount: amountInputValue(amount) },
+    DEFAULT_SORT,
+  ) as Route;
+}
+
 export const DISCONNECTED =
   "The Gmail account this came from was disconnected. Connect it again, then check this sender’s older statements.";
 const DISCONNECTED_OFF =
@@ -328,8 +350,9 @@ export async function attempt<T = undefined>(
 export function countAction(
   kind: ListCount["kind"],
   { accountId, counts }: Pick<StatementListItem, "accountId" | "counts">,
-): "review" | "choose" | null {
+): "review" | "choose" | "show" | null {
   if (kind === "unclear") return "choose";
+  if (kind === "books_only") return "show";
   return kind === "added" && accountId && counts.addedToReview > 0
     ? "review"
     : null;
@@ -341,6 +364,29 @@ export function sidedAmount(
   currency?: string,
 ): string {
   return `${formatMoney(amount, currency)} ${direction === "debit" ? "out" : "in"}`;
+}
+
+/** What correcting an entry changes, and what that does to the balance. */
+export function changeText(entry: FixEntry, change: FixChange): string {
+  const signed = (amount: number, direction: FixEntry["direction"]) =>
+    direction === "debit" ? -amount : amount;
+  const moved = Math.abs(
+    signed(change.amount ?? entry.amount, change.direction ?? entry.direction) -
+      signed(entry.amount, entry.direction),
+  );
+  const parts = [
+    change.amount !== undefined &&
+      `the amount from ${formatMoney(entry.amount)} to ${formatMoney(change.amount)}`,
+    change.direction &&
+      `it to money ${change.direction === "debit" ? "out" : "in"}, clearing its category`,
+    change.day &&
+      `the date from ${formatDayWithYear(entry.day)} to ${formatDayWithYear(change.day)}`,
+  ].filter(Boolean);
+  return `Changes ${parts.join(", and ")}. ${
+    moved > 0
+      ? `The account’s balance moves by ${formatMoney(moved)}.`
+      : "Your balance stays the same."
+  }`;
 }
 
 /** What a refused statement read, or only what is wrong with it. */

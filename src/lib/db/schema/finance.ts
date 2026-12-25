@@ -864,6 +864,11 @@ export const financeStatements = pgTable(
     /** Minor units (paise). May be negative or zero. */
     opening: bigint("opening", { mode: "number" }),
     closing: bigint("closing", { mode: "number" }),
+    /** Entries the owner keeps though this statement lacks them. */
+    keptTransactionIds: text("kept_transaction_ids")
+      .array()
+      .default([])
+      .notNull(),
     checkedAt: timestamp("checked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()

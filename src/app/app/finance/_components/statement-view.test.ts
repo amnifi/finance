@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   attempt,
   balanceLabels,
+  changeText,
   countAction,
   DISCONNECTED,
   emptySteps,
+  entryHref,
   fixFor,
   focusAfter,
   groupLines,
@@ -354,10 +356,38 @@ describe("countAction", () => {
     expect(countAction("added", { ...at, accountId: null })).toBeNull();
   });
 
-  it("offers Choose for unclear lines and nothing for the rest", () => {
+  it("offers Choose for unclear lines, and Show for entries it lacks", () => {
     expect(countAction("unclear", at)).toBe("choose");
     expect(countAction("matched", at)).toBeNull();
-    expect(countAction("books_only", at)).toBeNull();
+    expect(countAction("books_only", at)).toBe("show");
+  });
+});
+
+describe("an entry the statement lacks", () => {
+  it("is found in Transactions by its day and amount", () => {
+    expect(entryHref({ day: "2026-11-14", amount: 259_250 })).toBe(
+      "/app/finance/transactions?from=2026-11-14&until=2026-11-14&amount=2592.50",
+    );
+  });
+
+  it("says what a correction changes and by how much the balance moves", () => {
+    const entry = {
+      id: "e",
+      day: "2026-11-14",
+      direction: "debit",
+      amount: 259_200,
+      currency: "INR",
+      type: "transaction",
+    } as const;
+    expect(changeText(entry, { amount: 295_200 })).toMatch(
+      /2,592.* to .*2,952.*moves by ₹360/,
+    );
+    expect(changeText(entry, { direction: "credit" })).toMatch(
+      /money in, clearing its category\. .*moves by ₹5,184/,
+    );
+    expect(changeText(entry, { day: "2026-11-25" })).toMatch(
+      /25 Nov.*balance stays the same/,
+    );
   });
 });
 

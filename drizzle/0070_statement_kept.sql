@@ -1,0 +1,1 @@
+ALTER TABLE "finance_statements" ADD COLUMN "kept_transaction_ids" text[] DEFAULT '{}' NOT NULL;

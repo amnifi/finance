@@ -30,6 +30,7 @@ import {
 } from "@/lib/db/schema/finance";
 import { financeDayKey } from "./model";
 import { poolMembersOf } from "./settlement-link";
+import { asFixLine, type FixSuggestion, suggestFixes } from "./statement-fix";
 import { compareStatement } from "./statement-importer";
 import { mayBeNext } from "./statement-match";
 import type { StatementReading } from "./statement-types";
@@ -265,6 +266,7 @@ export type StatementTransaction = {
   currency: string;
   /** Money out of or into the statement's account. */
   direction: FinanceTransaction["direction"];
+  type: FinanceTransaction["type"];
   /** The account it was paid from or received into. */
   accountName: string | null;
   status: FinanceTransaction["status"];
@@ -285,13 +287,21 @@ export type StatementLineView = {
   candidates: StatementTransaction[];
 };
 
+/** An entry the statement lacks, with the fix that plainly explains it. */
+export type BooksOnlyEntry = StatementTransaction & {
+  mayBeNext: boolean;
+  suggestion: FixSuggestion | null;
+};
+
 export type StatementDetail = Omit<StatementListItem, "booksOnly"> & {
   opening: number | null;
   balanceCheckInPeriod: boolean;
   /** In printed order; empty unless the statement is checked. */
   lines: StatementLineView[];
   /** `mayBeNext`: in the period's last days, so it may be on the next one. */
-  booksOnly: (StatementTransaction & { mayBeNext: boolean })[];
+  booksOnly: BooksOnlyEntry[];
+  /** Entries the statement lacks that the owner chose to keep. */
+  kept: StatementTransaction[];
   /** What a refused statement read, unproven; null for any other. */
   reading: StatementReading | null;
 };
@@ -318,6 +328,7 @@ async function shortTransactions(
       amount: t.amount,
       currency: t.currency,
       direction: t.direction,
+      type: t.type,
       accountId: t.accountId,
       settledAccountId: t.settledAccountId,
       accountName: financeAccounts.name,
@@ -377,6 +388,7 @@ export async function getStatement(
       balanceCheckInPeriod: false,
       lines: [],
       booksOnly: [],
+      kept: [],
       reading: kept?.reading ?? null,
     };
   }
@@ -400,33 +412,40 @@ export async function getStatement(
       ...stored.flatMap((l) => l.transactionId ?? []),
       ...compared.lines.flatMap((l) => l.candidates),
       ...compared.booksOnly,
+      ...compared.kept,
     ]),
   ]);
   const these = (ids: string[], line?: FinanceStatementLine["direction"]) =>
     ids.flatMap((tx) => find(tx, line) ?? []);
 
+  const lines: StatementLineView[] = stored.map((line) => ({
+    id: line.id,
+    day: line.day,
+    description: line.description,
+    reference: line.reference,
+    direction: line.direction,
+    amount: line.amount,
+    balanceAfter: line.balanceAfter,
+    outcome: line.outcome,
+    transaction: line.transactionId
+      ? find(line.transactionId, line.direction)
+      : null,
+    candidates: these(candidates.get(line.id) ?? [], line.direction),
+  }));
+  const booksOnly = these(compared.booksOnly);
+  const suggestions = suggestFixes(booksOnly, lines.map(asFixLine));
+
   return {
     ...statement,
     balanceCheckInPeriod: compared.balanceCheckInPeriod,
-    lines: stored.map((line) => ({
-      id: line.id,
-      day: line.day,
-      description: line.description,
-      reference: line.reference,
-      direction: line.direction,
-      amount: line.amount,
-      balanceAfter: line.balanceAfter,
-      outcome: line.outcome,
-      transaction: line.transactionId
-        ? find(line.transactionId, line.direction)
-        : null,
-      candidates: these(candidates.get(line.id) ?? [], line.direction),
-    })),
-    booksOnly: these(compared.booksOnly).map((tx) => ({
+    lines,
+    booksOnly: booksOnly.map((tx) => ({
       ...tx,
       // A compared statement has a period.
       mayBeNext: mayBeNext(tx.day, row.periodEnd as string),
+      suggestion: suggestions.get(tx.id) ?? null,
     })),
+    kept: these(compared.kept),
     reading: null,
   };
 }

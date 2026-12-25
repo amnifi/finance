@@ -34,11 +34,27 @@ money covered by a balance check is counted twice.
   opening equals its closing, and it prints no other amount.
 - Names and numbers of the cover and the other parts stay hidden from the AI.
 
-## Part 2: add or correct (later)
+## Part 2: add or correct
 
-After date-and-amount matching, each difference gets a fix the owner approves:
-add a missing line; correct an entry's amount, date or direction; tie one entry
-to several lines, or split it; keep, correct or delete an entry the bank lacks.
+After date-and-amount matching, each difference gets a fix the owner approves.
+Missing lines are added for review, as before. An entry the bank lacks can be:
+
+- **Matched** to lines that add up to it exactly, same direction, within 3 days.
+  The entry stays; the waiting rows added for those lines go. Balance unchanged.
+- **Split** into one entry per line, with its category, payee, notes and scope.
+  Balance unchanged. Not for transfers, card bills or a settlement's payment.
+- **Corrected** to one line's amount, direction or day. The balance moves by the
+  difference, and the button says by how much.
+- **Kept** as it is, so this statement stops asking, or **deleted**.
+
+A line can be used while nothing confirmed stands for it. One set of rules
+(`statement-fix.ts`) serves the server, the screen and `fix_statement_entry`.
+A fix is suggested only when exactly one plainly fits: the only 2 to 6 lines that
+add up, or the one line a single mistake explains (date, direction or a digit).
+
+Known limits: an overlapping statement read later that prints the same combined
+lines adds them for review again. A correction in a period that a balance check
+already covers counts the money twice until part 3; the page warns.
 
 ## Part 3: the balance (later)
 

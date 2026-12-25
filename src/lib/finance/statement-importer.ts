@@ -1377,6 +1377,8 @@ export async function recheckStatement(
 export type StatementComparison = {
   lines: { id: string; candidates: string[] }[];
   booksOnly: string[];
+  /** Rows no line accounts for that the owner chose to keep. */
+  kept: string[];
   balanceCheckInPeriod: boolean;
 };
 
@@ -1397,6 +1399,10 @@ export async function compareStatement(
   const result = compare(target, open, rows, holds, held);
   const today = result.lines;
   const accounted = new Set(held.map((h) => h.transactionId));
+  const unmatched = result.booksOnly
+    .map((row) => row.id)
+    .filter((id) => !accounted.has(id));
+  const isKept = (id: string) => statement.keptTransactionIds.includes(id);
   return {
     lines: lines.flatMap((line) => {
       const match = today.get(line.position);
@@ -1407,9 +1413,8 @@ export async function compareStatement(
         : match.candidates;
       return candidates.length ? [{ id: line.id, candidates }] : [];
     }),
-    booksOnly: result.booksOnly
-      .map((row) => row.id)
-      .filter((id) => !accounted.has(id)),
+    booksOnly: unmatched.filter((id) => !isKept(id)),
+    kept: unmatched.filter(isKept),
     balanceCheckInPeriod: result.balanceCheckInPeriod,
   };
 }

@@ -25,6 +25,7 @@ import type { StatementListItem } from "@/lib/finance/statement-queries";
 import { cn } from "@/lib/utils";
 import { STATEMENTS_HREF, statementHref } from "./mail-tabs";
 import {
+  BOOKS_ONLY_ID,
   countAction,
   emptySteps,
   isReading,
@@ -300,6 +301,14 @@ function StatementRow({
                     className={small}
                   >
                     Choose
+                  </Link>
+                ) : action === "show" ? (
+                  <Link
+                    href={`${href}#${BOOKS_ONLY_ID}` as Route}
+                    aria-label={`Show entries not on the statement: ${named}`}
+                    className={small}
+                  >
+                    Show
                   </Link>
                 ) : null}
               </li>
