@@ -599,6 +599,7 @@ describe("extractStatement", () => {
       expect(await readWith(text)).toEqual({
         ok: false,
         reason: "The AI model's answer could not be read.",
+        kind: "unreadable",
       });
     },
   );
@@ -992,6 +993,7 @@ describe("smaller checks", () => {
     expect(await read(long)).toEqual({
       ok: false,
       reason: "This statement is too long to check.",
+      kind: "unreadable",
     });
     expect(chat).not.toHaveBeenCalled();
   });
@@ -1793,5 +1795,53 @@ describe("columns read from a rendered PDF", () => {
       row(i + 2, `0${i + 2}`, i ? "debit" : "credit", amount),
     );
     expect(await reasonOf(claim, table)).not.toBeNull();
+  });
+});
+
+describe("why a statement was not read", () => {
+  const failure = async (a: unknown, lines = table) => {
+    const result = await readWith(a, lines);
+    return result.ok ? null : result.kind;
+  };
+
+  it.each([
+    [
+      "a closing balance that doesn't follow",
+      { ...answer, closing: "15,000.00" },
+      [...table.slice(0, -1), CLOSING.replace("14,750.00", "15,000.00")],
+    ],
+    [
+      "a running balance that doesn't follow",
+      {
+        rows: [store, { ...employer, balance: "14,850.00" }],
+        opening: "10,000.00",
+      },
+      [HEADING, OPENING, STORE, WRAP, EMPLOYER.replace("14,750", "14,850")],
+    ],
+  ])("is not_balanced for %s", async (_name, a, lines) => {
+    expect(await failure(a, lines)).toBe("not_balanced");
+  });
+
+  it("is not_balanced for a card whose total doesn't follow", async () => {
+    const lines = [
+      "Date        Details                     Amount",
+      "Previous dues 2,000.00",
+      "02/12/26    SAMPLE STORE            1,500.00",
+      "Total amount due 3,600.00",
+    ];
+    reply({ rows: [row(3, "02", "debit", "1,500.00")] });
+    expect(await read(lines, "card")).toMatchObject({ kind: "not_balanced" });
+  });
+
+  it.each([
+    ["an answer that is not JSON", "no"],
+    ["a row left out", { ...answer, rows: [store] }],
+    [
+      "an amount not on its line",
+      { ...answer, rows: [{ ...store, debit: "999.00" }, employer] },
+    ],
+    ["a balance the statement doesn't print", { ...answer, closing: "1.00" }],
+  ])("is unreadable for %s", async (_name, a) => {
+    expect(await failure(a)).toBe("unreadable");
   });
 });

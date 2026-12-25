@@ -50,11 +50,27 @@ const FIRST_UNPROVEN =
 const NOT_FOUND = "The opening or closing balance was not found.";
 const WRONG_BALANCE =
   "A balance that was read is not the one printed on the statement.";
+const NOT_EXACT = "An amount on the statement could not be read exactly.";
+const NOT_RUNNING =
+  "The running balance does not follow from one line to the next.";
+
+/**
+ * Why a statement was refused. `not_balanced`: every row was read, but the
+ * printed totals or running balances don't follow from them.
+ */
+type Failure = "unreadable" | "not_balanced";
 
 /** A reason to give up on the statement. */
-class Refused extends Error {}
-const refuse = (reason: string): never => {
-  throw new Refused(reason);
+class Refused extends Error {
+  constructor(
+    reason: string,
+    readonly failure: Failure = "unreadable",
+  ) {
+    super(reason);
+  }
+}
+const refuse = (reason: string, failure?: Failure): never => {
+  throw new Refused(reason, failure);
 };
 
 type Range = { start: number; end: number; heading: number | null };
@@ -426,7 +442,7 @@ function ends(
           printed.closing.includes(endOf(order))),
     ) ?? orders[0];
   if (!tied) {
-    refuse("The running balance does not follow from one line to the next.");
+    refuse(NOT_RUNNING, "not_balanced");
   }
 
   let opening: number;
@@ -452,7 +468,10 @@ function ends(
     (v) => v !== opening && v !== closing && !balances.has(v),
   );
   if (strays.length > 0) {
-    refuse("A printed balance does not match the running balances.");
+    refuse(
+      "A printed balance does not match the running balances.",
+      "not_balanced",
+    );
   }
   return { opening, closing };
 }
@@ -513,7 +532,7 @@ export function verifyStatement(
     ...lines.flatMap((l) => [l.amount, l.balanceAfter ?? 0]),
   ];
   if (!figures.every(Number.isSafeInteger)) {
-    return "An amount on the statement could not be read exactly.";
+    return NOT_EXACT;
   }
   if (kind === "bank" && lines.some((l) => l.balanceAfter === null)) {
     return NO_BALANCE_COLUMN;
@@ -536,9 +555,7 @@ export function verifyStatement(
       rows[rows.length - 1].balanceAfter === closing
     );
   });
-  return follows
-    ? null
-    : "The running balance does not follow from one line to the next.";
+  return follows ? null : NOT_RUNNING;
 }
 
 async function ask(
@@ -652,14 +669,23 @@ export async function extractStatement(
   ownerId: string,
   table: string[],
   kind: Kind,
-): Promise<{ ok: true; statement: Statement } | { ok: false; reason: string }> {
+): Promise<
+  | { ok: true; statement: Statement }
+  | { ok: false; reason: string; kind: Failure }
+> {
   try {
     const statement = await extract(ownerId, table, kind);
     const reason = verifyStatement(statement, kind);
-    return reason ? { ok: false, reason } : { ok: true, statement };
+    if (!reason) return { ok: true, statement };
+    const unread = reason === NOT_EXACT || reason === NO_BALANCE_COLUMN;
+    return {
+      ok: false,
+      reason,
+      kind: unread ? "unreadable" : "not_balanced",
+    };
   } catch (error) {
     if (error instanceof Refused) {
-      return { ok: false, reason: error.message };
+      return { ok: false, reason: error.message, kind: error.failure };
     }
     throw error;
   }
