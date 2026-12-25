@@ -130,11 +130,24 @@ import {
 } from "@/lib/finance/queries";
 import { learnRules } from "@/lib/finance/rules";
 import { loadScopeContext } from "@/lib/finance/scope-store";
+import { listSecrets } from "@/lib/finance/secrets";
 import { loadSendCandidates, suggestFor } from "@/lib/finance/settlement-link";
 import { linkState } from "@/lib/finance/settlement-match";
 import { lineState } from "@/lib/finance/settlement-sheet";
 import { loadAccountGrants } from "@/lib/finance/sharing";
+import { listStatementSources } from "@/lib/finance/statement-queries";
 import type { PendingDetail } from "./assistant-pending";
+import {
+  id,
+  month,
+  result,
+  ToolError,
+  tool,
+  toRupees,
+} from "./assistant-tool-kit";
+import { STATEMENT_TOOLS } from "./statement-tools";
+
+export { id, month, result, ToolError, tool } from "./assistant-tool-kit";
 
 /**
  * What the finance assistant can do. Reads query the owner's records
@@ -166,7 +179,6 @@ export type FinanceTool = {
   run: (input: never, ctx: ToolContext) => Promise<unknown>;
 };
 
-export const id = z.string().min(1).max(64);
 const scopeInput = z
   .enum(["personal", "family"])
   .describe(
@@ -179,18 +191,10 @@ export const day = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((value) => parseDay(value) !== null, "Not a real calendar date.")
   .describe("YYYY-MM-DD");
-export const month = z
-  .string()
-  .regex(/^\d{4}-\d{2}$/)
-  .describe("YYYY-MM");
 const wallClock = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
   .describe(`YYYY-MM-DDTHH:mm, in ${FINANCE_TIME_ZONE}`);
-
-/** Minor units to the rupee figure the model reads. */
-const toRupees = (minor: number | null | undefined) =>
-  minor == null ? null : minor / 100;
 
 /** Rupees to the string a form field holds. */
 export const field = (value: number) =>
@@ -204,28 +208,6 @@ export function form(
     if (value != null) data.set(key, value);
   }
   return data;
-}
-
-/** An action's answer, as the model reads it. */
-export async function result<T>(action: Promise<ActionResult<T>>, ok: string) {
-  const answer = await action;
-  if (!answer.ok) throw new ToolError(answer.error);
-  return {
-    ok: true,
-    message: ok,
-    ...(answer.data ? { data: answer.data } : {}),
-  };
-}
-
-export class ToolError extends Error {}
-
-export function tool<S extends z.ZodObject>(
-  definition: Omit<FinanceTool, "input" | "run"> & {
-    input: S;
-    run: (input: z.infer<S>, ctx: ToolContext) => Promise<unknown>;
-  },
-): FinanceTool {
-  return definition as unknown as FinanceTool;
 }
 
 // ---------------------------------------------------------------------- reads
@@ -2298,6 +2280,7 @@ export const FINANCE_TOOLS: FinanceTool[] = [
   setMailAutomationTool,
   retryFailedMailTool,
   dismissFailedMailTool,
+  ...STATEMENT_TOOLS,
 ];
 
 const byName = new Map(FINANCE_TOOLS.map((t) => [t.name, t]));
@@ -2400,6 +2383,15 @@ export async function describeCall(
   if (name === "retry_failed_mail" || name === "dismiss_failed_mail") {
     for (const email of await listFailedMail(ownerId)) {
       names.set(email.id, email.subject || "Email with no subject");
+    }
+  }
+  if (name.includes("secret") || name.includes("statement")) {
+    // Statement ids: the approval card names the password and the sender.
+    for (const secret of await listSecrets(ownerId)) {
+      names.set(secret.id, secret.name);
+    }
+    for (const source of await listStatementSources(ownerId)) {
+      names.set(source.id, source.sender);
     }
   }
   if (name === "set_account_sharing") {
