@@ -13,6 +13,8 @@ import type { PdfLine } from "./statement-pdf";
 const MAX_WRAPPED = 4;
 /** Characters a column may wander and still be the same column. */
 const COLUMN_SLACK = 2;
+/** Rows this close together, laid out alike, look like a table of their own. */
+const STRETCH = MAX_WRAPPED + 1;
 
 const DATE = new RegExp(DATE_SOURCE, "i");
 const DATES = new RegExp(DATE_SOURCE, "gi");
@@ -75,14 +77,19 @@ const VALUE = new RegExp(
 const PIECE = /\S+(?: \S+)*/g;
 
 const COLUMN_WORDS = new Set(
-  "date dt value txn tran transaction posting post narration description particulars details remarks ref reference no number chq cheque instrument id mode type debit credit withdrawal withdrawals deposit deposits amount amt balance closing running serial sl sr s dr cr rs inr merchant category branch code reward points of in".split(
+  "date dt value txn tran transaction posting post narration description particulars details remarks ref reference no number chq cheque instrument id mode type debit credit withdrawal withdrawals deposit deposits amount amt balance closing running serial sl sr s dr cr rs inr merchant category branch code reward points of in debits credits purchase purchases payment payments charge charges init br sol".split(
     " ",
   ),
 );
-const MONEY_COLUMN =
-  /\b(?:debit|credit|withdrawals?|deposits?|amount|balance)\b/i;
+const MONEY_WORDS =
+  "debits?|credits?|withdrawals?|deposits?|amount|amt|balance|purchases?|payments?|charges?|dr|cr";
+const MONEY_COLUMN = new RegExp(`\\b(?:${MONEY_WORDS})\\b`, "i");
+const MONEY_COLUMNS = new RegExp(MONEY_COLUMN.source, "gi");
 const NARRATION_COLUMN =
-  /\b(?:narration|description|particulars|details|remarks|transactions?)\b/i;
+  /\b(?:narration|description|particulars|details|remarks|merchant|transactions?)\b/i;
+/** Words of a summary box, which names no table. */
+const SUMMARY_BOX =
+  /\b(?:due|limit|minimum|outstanding)\b|\bstatement +(?:date|period)\b|\b(?:account|card) +(?:details|summary)\b/i;
 
 /** A row's columns: where each starts, and where its amounts end. */
 type Row = {
@@ -124,6 +131,7 @@ const near = (a: number, b: number) => Math.abs(a - b) <= COLUMN_SLACK;
 const isTableHeading = (text: string) =>
   isHeading(text) &&
   NARRATION_COLUMN.test(text) &&
+  !SUMMARY_BOX.test(text) &&
   // Columns stand apart; a sentence with the same words does not.
   [...text.matchAll(PIECE)].length > 1;
 
@@ -138,6 +146,41 @@ const isColumnWord = (token: string) =>
     COLUMN_WORDS.has(w.toLowerCase()),
   );
 
+/** A line that holds column words and nothing else. */
+const isColumnLine = (text: string) =>
+  /\p{L}/u.test(text) &&
+  !/\d/.test(text) &&
+  text.trim().split(/\s+/).every(isColumnWord);
+
+type Headings = {
+  /** Lines that are column headings, or a part of one. */
+  lines: Set<number>;
+  /** The first and last line of the heading that opens the table. */
+  opening: [number, number] | undefined;
+};
+
+/**
+ * A page's headings. Adjacent lines of column words are read together, since
+ * banks print one heading over two or three lines.
+ */
+function headingsIn(page: string[]): Headings {
+  const lines = new Set<number>();
+  let opening: [number, number] | undefined;
+  for (let from = 0; from < page.length; ) {
+    let to = from;
+    while (to < page.length && isColumnLine(page[to])) to++;
+    const block = to > from;
+    if (!block) to = from + 1;
+    const joined = page.slice(from, to).join("  ");
+    if (block ? MONEY_COLUMN.test(joined) : isHeading(joined)) {
+      for (let i = from; i < to; i++) lines.add(i);
+    }
+    if (isTableHeading(joined)) opening ??= [from, to - 1];
+    from = to;
+  }
+  return { lines, opening };
+}
+
 /** Lays the kept parts of a line back at their own character positions. */
 function keepParts(parts: { at: number; text: string }[]): string {
   let out = "";
@@ -148,7 +191,7 @@ function keepParts(parts: { at: number; text: string }[]): string {
 /** A heading as its column words only: anything else beside it is blanked. */
 function columnWords(text: string): string {
   const parts = [...text.matchAll(/\S+/g)]
-    .filter((m) => /\p{L}/u.test(m[0]) && isColumnWord(m[0]))
+    .filter((m) => /[\p{L}₹]/u.test(m[0]) && isColumnWord(m[0]))
     .map((m) => ({ at: m.index, text: m[0] }));
   return keepParts(parts);
 }
@@ -228,56 +271,178 @@ function headingAbove(page: string[], first: number): number {
   return first;
 }
 
-type Page = { lines: string[]; start: number; rows: Map<number, Row> };
+type Page = {
+  lines: string[];
+  headings: Set<number>;
+  /** Where the header ends on the page that opens the table. */
+  start: number;
+  rows: Map<number, Row>;
+  /** Lines laid out as rows that are not taken for rows. */
+  others: Map<number, Row>;
+};
+
+type Layout = {
+  pages: Page[];
+  /** The page with the first table heading, or -1 when there is none. */
+  opening: number;
+  /** False when a row would be left out: the statement is then refused. */
+  whole: boolean;
+};
+
+/** The columns of the rows taken so far and of the headings over them. */
+function tableColumns() {
+  const dates: number[] = [];
+  const narrations: number[] = [];
+  const ends = new Set<number>();
+  /** From where to where each money word of a heading stands. */
+  const spans: [number, number][] = [];
+  /** One row of each layout, so that comparing stays quick. */
+  const shapes = new Map<string, Row>();
+  const known = (list: number[], value: number) => {
+    if (!list.includes(value)) list.push(value);
+  };
+  return {
+    heading(text: string) {
+      for (const m of text.matchAll(MONEY_COLUMNS)) {
+        spans.push([m.index, m.index + m[0].length]);
+      }
+    },
+    row({ date, narration, ends: found }: Row) {
+      known(dates, date);
+      if (narration !== undefined) known(narrations, narration);
+      for (const end of found) ends.add(end);
+    },
+    /** Keeps a row's own shape, to know it again on a page set differently. */
+    shape(row: Row) {
+      const { date, narration, ends: found } = row;
+      shapes.set(`${date} ${narration} ${found.join()}`, row);
+    },
+    /** A row taken before, moved sideways as a whole. */
+    moved: (row: Row) =>
+      !dates.some((date) => near(date, row.date)) &&
+      [...shapes.values()].some(
+        (other) =>
+          row.narration !== undefined &&
+          other.narration !== undefined &&
+          near(row.narration - row.date, other.narration - other.date) &&
+          row.ends.some((end) =>
+            other.ends.some((from) => near(end - row.date, from - other.date)),
+          ),
+      ),
+    /** Dated as the rows are, with an amount in one of their money columns. */
+    alike: (row: Row) =>
+      dates.some((date) => near(date, row.date)) &&
+      row.ends.some(
+        (end) =>
+          [...ends].some((other) => near(other, end)) ||
+          spans.some(
+            ([from, to]) =>
+              end >= from - COLUMN_SLACK && end <= to + COLUMN_SLACK,
+          ),
+      ),
+    narrated: ({ narration }: Row) =>
+      narration !== undefined &&
+      narrations.some((other) => near(other, narration)),
+  };
+}
+
+/** Whether two rows close together share their columns. */
+function hasStretch(rows: Map<number, Row>): boolean {
+  return [...rows].some(([i, row]) =>
+    Array.from({ length: STRETCH }, (_, step) => rows.get(i + step + 1)).some(
+      (next) =>
+        next &&
+        near(next.date, row.date) &&
+        next.ends.some((end) => row.ends.some((other) => near(other, end))),
+    ),
+  );
+}
+
+/** A line shortly under a heading that did not open the table. */
+const underHeading = (page: Page, i: number) =>
+  [i - 1, i - 2].some(
+    (above) => page.headings.has(above) && !SUMMARY_BOX.test(page.lines[above]),
+  );
 
 /**
  * Each page's rows and where its table starts. The first table heading in the
- * document settles what is above it, on earlier pages too: none of it is a row,
- * whatever it begins with. A later page without a heading takes only lines laid
- * out like the rows before it. A statement with no table heading at all takes
- * any row on page 1.
+ * document opens the table: nothing above it is a row. A later page without a
+ * heading, and lines above a later page's heading, are rows only when laid out
+ * like the rows before. Whatever else looks like a row of the same table means
+ * the statement was not understood, and `whole` is false.
  */
-function layoutOf(lines: PdfLine[]): Page[] {
-  const dates = new Set<number>();
-  const ends = new Set<number>();
-  const alike = (row: Row) =>
-    [...dates].some((date) => near(date, row.date)) &&
-    row.ends.some((end) => [...ends].some((known) => near(known, end)));
+function layoutOf(lines: PdfLine[]): Layout {
+  const texts = pagesOf(lines);
+  const headings = texts.map(headingsIn);
+  const opening = headings.findIndex((found) => found.opening);
+  const columns = tableColumns();
 
-  const pages = pagesOf(lines);
-  const headings = pages.map((page) => page.findIndex(isTableHeading));
-  const opening = headings.findIndex((heading) => heading >= 0);
-
-  return pages.map((page, number) => {
-    const heading = headings[number];
+  const pages = texts.map((page, number): Page => {
+    const { lines: heads, opening: own } = headings[number];
     const rows = new Map<number, Row>();
-    // A page before the first table heading is all above the table.
-    if (number >= opening) {
-      page.forEach((text, i) => {
-        const row = i > heading ? rowIn(text) : null;
-        const anyRow = heading >= 0 || (opening < 0 && number === 0);
-        if (row && (anyRow || alike(row))) rows.set(i, row);
-      });
-    }
-    for (const row of rows.values()) {
-      dates.add(row.date);
-      for (const end of row.ends) ends.add(end);
-    }
+    const others = new Map<number, Row>();
+    if (own) for (let i = own[0]; i <= own[1]; i++) columns.heading(page[i]);
+    page.forEach((text, i) => {
+      const row = rowIn(text);
+      if (!row) return;
+      // A dated line right under a summary box belongs to the box.
+      const boxed = heads.has(i - 1) && SUMMARY_BOX.test(page[i - 1]);
+      // With no heading anywhere, page 1's rows still mark where it starts.
+      const taken =
+        opening < 0
+          ? number === 0
+          : number < opening || (number === opening && i < (own?.[0] ?? 0))
+            ? false
+            : (own !== undefined && i > own[1]) || columns.alike(row);
+      if (!taken || boxed) {
+        others.set(i, row);
+        return;
+      }
+      rows.set(i, row);
+      columns.row(row);
+      columns.shape(row);
+    });
     const [first] = rows.keys();
     const start =
-      heading >= 0
-        ? heading
-        : first === undefined
-          ? page.length
-          : headingAbove(page, first);
-    return { lines: page, start, rows };
+      own?.[0] ??
+      (first === undefined ? page.length : headingAbove(page, first));
+    return { lines: page, headings: heads, start, rows, others };
   });
+
+  // Judged once every row is known, the later pages' too.
+  const above = pages
+    .slice(0, opening + 1)
+    .flatMap((page) => [...page.others].map(([i, row]) => ({ page, i, row })));
+  // A later page whose only rows are laid out differently has moved columns.
+  const moved = pages
+    .slice(opening + 1)
+    .some(
+      (page) =>
+        page.rows.size === 0 &&
+        [...page.others].some(
+          ([i, row]) => row.narration !== undefined && !factIn(page.lines[i]),
+        ),
+    );
+  const whole =
+    !moved &&
+    !pages
+      .slice(opening + 1)
+      .some((page) => [...page.others.values()].some(columns.moved)) &&
+    !pages.some((page) => hasStretch(page.others)) &&
+    above.filter(({ row }) => columns.alike(row)).length < 2 &&
+    !above.some(({ page, i }) => underHeading(page, i)) &&
+    // One line that reads as a row of this table, wherever it was left out.
+    !pages.some((page) =>
+      [...page.others.values()].some(
+        (row) => columns.alike(row) && columns.narrated(row),
+      ),
+    );
+  return { pages, opening, whole };
 }
 
 /** Everything above the first table: where the account and the owner are named. */
-function headerOf(pages: Page[]): string[] {
+function headerOf({ pages, opening }: Layout): string[] {
   // With no table heading anywhere, only page 1 is looked at.
-  const opening = pages.findIndex((page) => page.lines.some(isTableHeading));
   const last = Math.max(0, opening);
   return pages
     .slice(0, last + 1)
@@ -359,9 +524,13 @@ function wraps(
   );
 }
 
-/** One page's lines that may be sent, before masking. */
+/**
+ * One page's lines that may be sent, before masking. `inside` says whether a
+ * line is within the table, where headings are sent.
+ */
 function tableOf(
-  { lines, start, rows }: Page,
+  { lines, headings, rows }: Page,
+  inside: (i: number) => boolean,
   repeats: (text: string) => boolean,
 ): string[] {
   const kept: string[] = [];
@@ -376,15 +545,23 @@ function tableOf(
       room = MAX_WRAPPED;
       return;
     }
-    if (i >= start && isHeading(text)) {
-      kept.push(columnWords(text));
-      above = undefined;
-      return;
-    }
+    const heading = inside(i) && headings.has(i);
     const fact = factIn(text);
-    if (above && room > 0 && !fact?.figure && wraps(above, text, repeats)) {
+    // A wrapped line may be made of column words too, such as `payment`.
+    if (
+      above &&
+      room > 0 &&
+      !fact?.figure &&
+      !(heading && isHeading(text)) &&
+      wraps(above, text, repeats)
+    ) {
       kept.push(text);
       room--;
+      return;
+    }
+    if (heading) {
+      kept.push(columnWords(text));
+      above = undefined;
       return;
     }
     if (fact) kept.push(fact.text);
@@ -394,17 +571,28 @@ function tableOf(
 }
 
 /**
- * The statement's table, page by page, with the owner's details hidden. Empty
- * when no line begins with a date and holds an amount.
+ * The statement's table, page by page, with the owner's details hidden. Empty,
+ * so that nothing is sent, when there is no table heading or no row, or when
+ * any row would have to be left out.
  */
 export function statementTable(
   lines: PdfLine[],
   owner: { name: string; emails: string[] },
 ): string[] {
-  const pages = layoutOf(lines);
+  const layout = layoutOf(lines);
+  const { pages, opening, whole } = layout;
+  if (opening < 0 || !whole) return [];
   if (!pages.some((page) => page.rows.size > 0)) return [];
-  const header = headerOf(pages);
+  const header = headerOf(layout);
   const mask = masker(header, owner);
   const repeats = repeatOf(header);
-  return pages.flatMap((page) => tableOf(page, repeats)).map(mask);
+  return pages
+    .flatMap((page, number) =>
+      tableOf(
+        page,
+        (i) => number > opening || (number === opening && i >= page.start),
+        repeats,
+      ),
+    )
+    .map(mask);
 }

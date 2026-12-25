@@ -18,6 +18,11 @@ async function lines(name: string): Promise<PdfLine[]> {
 
 const row = (text: string, page = 1): PdfLine => ({ page, text });
 const owner = { name: "Asha Sample", emails: ["asha@example.com"] };
+/** A statement without a table heading is refused, so most layouts need one. */
+const HEAD = "Date   Particulars   Amount";
+/** The table of rows under a plain heading, without that heading. */
+const under = (lines: PdfLine[]) =>
+  statementTable([row(HEAD), ...lines], owner).slice(1);
 const find = (all: string[], needle: string) => {
   const line = all.find((l) => l.includes(needle));
   if (!line) throw new Error(`No line with ${needle}`);
@@ -112,37 +117,30 @@ describe("statementTable", () => {
   });
 
   it("masks the owner's name in any case and spacing", () => {
-    const table = statementTable(
-      [row("02/12/26 TO   asha \t SAMPLE   250.00")],
-      owner,
-    );
+    const table = under([row("02/12/26 TO   asha \t SAMPLE   250.00")]);
     expect(table.join("\n")).not.toMatch(/asha|sample/i);
     expect(table[0]).toContain("250.00");
   });
 
   it("keeps a name part that is inside another word", () => {
-    const table = statementTable([row("02/12/26 SAMPLES SHOP 250.00")], owner);
+    const table = under([row("02/12/26 SAMPLES SHOP 250.00")]);
     expect(table[0]).toContain("SAMPLES");
   });
 
   it("keeps a UPI ID and hides an email", () => {
-    const table = statementTable(
-      [
-        row("02/12/26 PAY store@okbank 250.00"),
-        row("03/12/26 PAY x@example.net 100.00"),
-      ],
-      owner,
-    );
+    const table = under([
+      row("02/12/26 PAY store@okbank 250.00"),
+      row("03/12/26 PAY x@example.net 100.00"),
+    ]);
     expect(table[0]).toContain("store@okbank");
     expect(table[1]).not.toContain("x@example.net");
     expect(table[1]).toContain("[hidden]");
   });
 
   it("keeps a 12-digit reference and an amount that a mobile number could match", () => {
-    const table = statementTable(
-      [row("02/12/26 TRF 612345678901 6123456789.00 250.00")],
-      owner,
-    );
+    const table = under([
+      row("02/12/26 TRF 612345678901 6123456789.00 250.00"),
+    ]);
     expect(table[0]).toContain("612345678901");
     expect(table[0]).toContain("6123456789.00");
   });
@@ -151,6 +149,7 @@ describe("statementTable", () => {
     const table = statementTable(
       [
         row("Account No: 50100012341234"),
+        row(HEAD),
         row("02/12/26 TRF from 5010-0012-3412-34 250.00"),
         row("03/12/26 AUTOPAY XXXXXX-XXXX1234 100.00"),
       ],
@@ -201,7 +200,7 @@ describe("statementTable", () => {
 
   it("stays fast on a long line of digits and spaces", () => {
     const started = Date.now();
-    statementTable([row(`02/12/26 ${"1 ".repeat(50_000)} 250.00`)], owner);
+    under([row(`02/12/26 ${"1 ".repeat(50_000)} 250.00`)]);
     expect(Date.now() - started).toBeLessThan(1000);
   });
 });
@@ -213,10 +212,7 @@ function at(...pieces: [number, string][]): string {
   return text;
 }
 const sentFrom = (...texts: string[]) =>
-  statementTable(
-    texts.map((t) => row(t)),
-    owner,
-  ).join("\n");
+  under(texts.map((t) => row(t))).join("\n");
 const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 const ROW = "02/12/26   SHOP   250.00";
@@ -228,9 +224,10 @@ describe("review findings", () => {
       row("12 Sample Street, Chennai 600001"),
       row("Joint Holder: RAVI KUMAR"),
       row("Account No: 50100012341234"),
+      row(HEAD),
       row(ROW),
     ];
-    expect(statementTable(text, owner)).toEqual([ROW]);
+    expect(statementTable(text, owner)).toEqual([HEAD, ROW]);
     expect(findStatementAccount(text, [{ id: "a", last4: "1234" }])).toBe("a");
   });
 
@@ -239,6 +236,7 @@ describe("review findings", () => {
       [
         row("12, Gandhi Road,  Bengaluru - 560038"),
         row("Joint holder : Ravi Kumar"),
+        row(HEAD),
         row(ROW),
         row("12, Gandhi Road, Bengaluru-560038", 2),
         row("Joint holder: Ravi Kumar", 2),
@@ -247,7 +245,7 @@ describe("review findings", () => {
       ],
       owner,
     );
-    expect(table).toEqual([ROW, "03/12/26   SHOP   100.00"]);
+    expect(table).toEqual([HEAD, ROW, "03/12/26   SHOP   100.00"]);
   });
 
   it("3: sends only the fact from a balance or heading line", () => {
@@ -372,15 +370,12 @@ describe("review findings", () => {
   });
 
   it("drops undated lines left of the date column and after four", () => {
-    const table = statementTable(
-      [
-        row(at([4, "02/12/26"], [16, "SHOP"], [40, "250.00"])),
-        row("12 Sample Street"),
-        row(at([4, "03/12/26"], [16, "SHOP"], [40, "100.00"])),
-        ...["one", "two", "three", "four", "five"].map((t) => row(at([16, t]))),
-      ],
-      owner,
-    );
+    const table = under([
+      row(at([4, "02/12/26"], [16, "SHOP"], [40, "250.00"])),
+      row("12 Sample Street"),
+      row(at([4, "03/12/26"], [16, "SHOP"], [40, "100.00"])),
+      ...["one", "two", "three", "four", "five"].map((t) => row(at([16, t]))),
+    ]);
     expect(table.map((l) => l.trim().split(/\s+/)[0])).toEqual([
       "02/12/26",
       "03/12/26",
@@ -547,6 +542,208 @@ describe("review round 2", () => {
       const sent = sentFrom(`02/12/26   CALL ${phone}   250.00`);
       expect(sent).toContain("[hidden]");
       expect(squash(sent)).not.toContain(squash(phone).slice(-7));
+    },
+  );
+});
+
+describe("review round 3", () => {
+  const debits = at(
+    [0, "Date"],
+    [12, "Particulars"],
+    [40, "Debits"],
+    [52, "Credits"],
+  );
+  const amounts = at([0, "Date"], [12, "Description"], [40, "Amount"]);
+  const paid = at([0, "02/12/26"], [12, "UPI-STORE"], [40, "250.00"]);
+  const came = at([0, "03/12/26"], [12, "NEFT-SALARY"], [52, "500.00"]);
+  const fee = at([0, "09/12/26"], [12, "EMI FEE"], [40, "99.00"]);
+  const send = (...pages: string[][]) =>
+    statementTable(
+      pages.flatMap((page, i) => page.map((text) => row(text, i + 1))),
+      owner,
+    );
+
+  it.each([
+    debits,
+    at([0, "Date"], [12, "Particulars"], [40, "Dr"], [52, "Cr"]),
+  ])("1: keeps page 1 under %s before a later plain heading", (heading) => {
+    expect(send([heading, paid, came], [amounts, fee])).toEqual([
+      heading,
+      paid,
+      came,
+      amounts,
+      fee,
+    ]);
+  });
+
+  const txn = at(
+    [0, "Txn"],
+    [12, "Description"],
+    [38, "Debit"],
+    [52, "Credit"],
+    [66, "Balance"],
+  );
+  it.each([
+    [txn, "Date"],
+    [
+      at([0, "Txn"], [6, "Value"], [16, "Description"], [66, "Balance"]),
+      at([0, "Date"], [6, "Date"], [38, "Debit"], [52, "Credit"]),
+    ],
+    [txn, at([0, "Date"], [6, "Date"])],
+    [
+      at(
+        [0, "Date"],
+        [12, "Narration"],
+        [38, "Withdrawal"],
+        [52, "Deposit"],
+        [66, "Closing"],
+      ),
+      at([38, "Amt."], [52, "Amt."], [66, "Balance"]),
+    ],
+    [
+      at([66, "Closing"]),
+      at([0, "Date"], [12, "Narration"], [66, "Balance"]),
+      at([38, "Amt."], [52, "Amt."]),
+    ],
+  ])("1, 4: reads %j as one heading", (...heading) => {
+    const one = at([0, "02/12/26"], [12, "SHOP"], [38, "250.00"]);
+    expect(send([...heading, one], [amounts, fee])).toEqual([
+      ...heading,
+      one,
+      amounts,
+      fee,
+    ]);
+  });
+
+  it("2: keeps rows above a later heading on the same page", () => {
+    expect(send([debits, paid], [came, debits, paid])).toEqual([
+      debits,
+      paid,
+      came,
+      debits,
+      paid,
+    ]);
+  });
+
+  it.each([
+    ["Date", "Particulars", "Debits", "Credits", "Balance"],
+    ["Date", "Particulars", "Purchases", "Payments"],
+    ["Date", "Particulars", "Charges", "Payments", "Amount (₹)"],
+    ["Date", "Merchant", "Category", "Amount"],
+    ["Date", "Narration", "Withdrawals", "Deposits"],
+    ["Date", "Narration", "Withdrawal Amt.", "Deposit Amt."],
+    ["Txn Date", "Value Date", "Particulars", "Debit", "Credit"],
+    ["Dt", "Particulars", "Dr", "Cr"],
+    ["Dt.", "Remarks", "Amt."],
+  ])("3: keeps the heading %s %s %s", (...words) => {
+    const heading = at(...words.map((w, i): [number, string] => [i * 16, w]));
+    const one = at([0, "02/12/26"], [32, "SHOP"], [64, "250.00"]);
+    expect(send([heading, one, one])).toEqual([heading, one, one]);
+  });
+
+  it.each([
+    at([40, "Debits"], [52, "Credits"]),
+    at([40, "Purchases"], [52, "Payments"]),
+    at([40, "Amt."]),
+    at([40, "Dr"], [52, "Cr"]),
+  ])("3: keeps the column line %j under a heading", (second) => {
+    expect(send([amounts, second, paid])).toEqual([amounts, second, paid]);
+  });
+
+  it("5: a summary box does not open a table", () => {
+    const box = at(
+      [0, "Account Details"],
+      [30, "Due Date"],
+      [50, "Amount Due"],
+    );
+    const lines = [
+      box,
+      at([0, "05/01/2027"], [50, "2,000.00"]),
+      at([12, "MEENA KUMARI"]),
+      at([12, "12 MG Road"]),
+    ];
+    const sent = send([...lines, amounts, paid]);
+    expect(sent.join("\n")).not.toMatch(/meena|mg road|05\/01/i);
+    expect(sent.slice(-2)).toEqual([amounts, paid]);
+    expect(send(lines)).toEqual([]);
+  });
+
+  it("refuses a statement without any table heading", () => {
+    expect(send([paid, came])).toEqual([]);
+  });
+
+  it.each([
+    ["two rows in the table's columns", [paid, "Ledger", "", "", "", "", paid]],
+    ["two rows laid out alike", [fee.replace("09", "1"), came, came]],
+    ["one row in the table's columns", [paid]],
+    [
+      "one row under a heading not understood",
+      [at([0, "Date"], [30, "Amount"]), at([4, "02/12/26"], [20, "9.00"])],
+    ],
+  ])("refuses rather than lose %s above the heading", (_, above) => {
+    expect(send(above, [amounts, paid])).toEqual([]);
+  });
+
+  it("takes a row in a money column no earlier row used", () => {
+    expect(send([debits, paid], [came])).toEqual([debits, paid, came]);
+  });
+
+  it("refuses a page whose rows sit in other columns", () => {
+    const moved = at([6, "04/12/26"], [18, "SHOP"], [46, "250.00"]);
+    expect(send([amounts, paid], [moved, moved])).toEqual([]);
+  });
+
+  it("refuses when a later page's only row sits in other columns", () => {
+    const moved = at([6, "04/12/26"], [18, "SHOP"], [46, "250.00"]);
+    expect(send([amounts, paid], [moved])).toEqual([]);
+  });
+
+  it("refuses rows in other columns with wrapped lines between them", () => {
+    const moved = at([6, "04/12/26"], [18, "SHOP"], [46, "250.00"]);
+    const more = ["a", "b", "c", "d"].map((t) => at([18, t]));
+    expect(send([amounts, paid], [paid, moved, ...more, moved])).toEqual([]);
+  });
+
+  it("refuses a moved row beside rows that were taken", () => {
+    const moved = at([6, "04/12/26"], [18, "SHOP"], [46, "250.00"]);
+    expect(send([amounts, paid], [paid, moved])).toEqual([]);
+  });
+
+  it.each([
+    at([0, "Account Details"], [20, "Date"], [40, "Balance"]),
+    at([0, "Account Summary"], [20, "Date"], [40, "Amount"]),
+  ])("5: %j does not open a table", (box) => {
+    const dated = at([0, "05/01/2027"], [12, "MEENA"], [70, "2,000.00"]);
+    const sent = send([box, dated, at([12, "12 MG Road"]), amounts, paid]);
+    expect(sent.join("\n")).not.toMatch(/meena|mg road/i);
+    expect(sent.slice(-2)).toEqual([amounts, paid]);
+  });
+
+  const below = (amountAt: number) =>
+    send([
+      amounts,
+      paid,
+      at([0, "Account Details"], [20, "Due Date"], [40, "Amount Due"]),
+      at([0, "05/01/2027"], [12, "MEENA KUMARI"], [amountAt, "2,000.00"]),
+      at([12, "12 MG Road"]),
+    ]);
+
+  it("5: a dated line under a summary box below the table is not a row", () => {
+    const sent = below(70);
+    expect(sent.join("\n")).not.toMatch(/meena|mg road|05\/01/i);
+    expect(sent.slice(0, 2)).toEqual([amounts, paid]);
+  });
+
+  it("5: refuses when that line could as well be a row", () => {
+    expect(below(40)).toEqual([]);
+  });
+
+  it.each(["080-1234 5678", "+91 (80) 1234 5678"])(
+    "6: hides the phone %s",
+    (phone) => {
+      const sent = sentFrom(`02/12/26   CALL ${phone}   250.00`);
+      expect(sent).toContain("[hidden]");
+      expect(sent).not.toMatch(/5678/);
     },
   );
 });
@@ -829,6 +1026,7 @@ describe("time limits", () => {
       ...Array.from({ length: 5000 }, (_, i) =>
         row(`Account No: ${50100000000000 + i}`),
       ),
+      row(HEAD),
       ...Array.from({ length: 200 }, () => row(ROW)),
     ];
     timed(() => statementTable(text, owner));
@@ -850,7 +1048,7 @@ describe("time limits", () => {
   ])("handles a 100,000-character line of %j", (unit) => {
     const long = unit.repeat(Math.ceil(100_000 / unit.length));
     for (const line of [long, `02/12/26 ${long} 250.00`, `Total ${long}`]) {
-      timed(() => statementTable([row(line), row(ROW), row(line)], owner));
+      timed(() => under([row(line), row(ROW), row(line)]));
       timed(() => findStatementAccount([row(line)], []));
     }
   });

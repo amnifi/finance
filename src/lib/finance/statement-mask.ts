@@ -139,8 +139,9 @@ const SHAPES = [
   /(?<!\d)(?:\+91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?!\d)/g,
   // Mobiles grouped 4, 3 and 3.
   /(?<!\d)[6-9]\d{3}[ -]\d{3}[ -]\d{3}(?!\d)/g,
-  // A landline after +91, or with its area code in brackets.
-  /\+91[ -]?\d{2,4}[ -]\d{3,4}[ -]?\d{4}(?!\d)/g,
+  // A landline after +91, or with its area code in brackets or in two halves.
+  /\+91[ -]?\(?\d{2,4}\)?[ -]?\d{3,4}[ -]?\d{4}(?!\d)/g,
+  /(?<!\d)0\d{2,4}[ -]\d{3,4}[ -]\d{4}(?!\d)/g,
   /\(0\d{2,4}\)[ -]?\d{3,4}[ -]?\d{3,4}(?!\d)/g,
   // Landlines with their area code, and toll-free numbers.
   /(?<!\d)0\d{2,4}[ -]\d{6,8}(?!\d)/g,
