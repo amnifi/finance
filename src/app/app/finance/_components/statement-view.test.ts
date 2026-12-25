@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
-  anyReading,
+  attempt,
+  balanceLabels,
+  emptySteps,
   fixFor,
   groupLines,
   listCounts,
   monthOptions,
+  nextToFocus,
   pageNumber,
   periodText,
+  problemText,
+  REMOVED_SENDER,
+  readingNotice,
+  retryBlocked,
   secretInput,
   sourceChanges,
 } from "./statement-view";
@@ -187,11 +194,107 @@ describe("pageNumber", () => {
   });
 });
 
-describe("anyReading", () => {
-  it("is true only while one is being read", () => {
-    expect(anyReading([{ status: "checked" }])).toBe(false);
-    expect(anyReading([{ status: "failed" }, { status: "reading" }])).toBe(
-      true,
+describe("problemText", () => {
+  const removed = { status: "needs_password" as const, sourceId: null };
+
+  it("says one thing: what went wrong, else what to do", () => {
+    const at = { status: "failed" as const, sourceId: "s" };
+    expect(problemText({ ...at, error: "Broke." }, "Read it again.")).toBe(
+      "Broke.",
     );
+    expect(problemText({ ...at, error: null }, "Read it again.")).toBe(
+      "Read it again.",
+    );
+    expect(problemText({ ...at, error: null })).toBe("No reason was recorded.");
+  });
+
+  it("doesn't ask for a password once the sender is gone", () => {
+    expect(problemText({ ...removed, error: "Choose a password." })).toBe(
+      REMOVED_SENDER,
+    );
+  });
+});
+
+describe("retryBlocked", () => {
+  const blank = { secretId: "", accountId: "", senderSecretId: null };
+
+  it("waits for a secret when the sender has none", () => {
+    expect(retryBlocked("password", blank)).toBe(true);
+    expect(retryBlocked("password", { ...blank, secretId: "s" })).toBe(false);
+    expect(retryBlocked("password", { ...blank, senderSecretId: "s" })).toBe(
+      false,
+    );
+  });
+
+  it("waits while a new secret is unsaved", () => {
+    expect(
+      retryBlocked("password", {
+        ...blank,
+        secretId: "new",
+        senderSecretId: "s",
+      }),
+    ).toBe(true);
+  });
+
+  it("waits for an account, and never holds a plain retry", () => {
+    expect(retryBlocked("account", blank)).toBe(true);
+    expect(retryBlocked("account", { ...blank, accountId: "a" })).toBe(false);
+    expect(retryBlocked("retry", blank)).toBe(false);
+  });
+});
+
+describe("nextToFocus", () => {
+  const before = ["a", "b", "c"];
+
+  it("takes the next one left, else the first left", () => {
+    expect(nextToFocus(before, "b", ["a", "c"])).toBe("c");
+    expect(nextToFocus(before, "c", ["a", "b"])).toBe("a");
+  });
+
+  it("is null when none is left", () => {
+    expect(nextToFocus(before, "a", [])).toBeNull();
+  });
+});
+
+describe("readingNotice", () => {
+  it("speaks only when fewer are being read than before", () => {
+    expect(readingNotice(2, 1)).toBe("Finished reading a statement.");
+    expect(readingNotice(1, 0)).toBe("Finished reading a statement.");
+    expect(readingNotice(0, 1)).toBe("");
+    expect(readingNotice(1, 1)).toBeNull();
+  });
+});
+
+describe("emptySteps", () => {
+  it("starts with Gmail when none is connected", () => {
+    expect(emptySteps(false)[0]).toBe("Connect Gmail.");
+    expect(emptySteps(false)).toHaveLength(4);
+    expect(emptySteps(true)).toHaveLength(3);
+  });
+});
+
+describe("balanceLabels", () => {
+  it("names a card's balances as dues", () => {
+    expect(balanceLabels("credit_card")).toEqual(["Previous due", "Total due"]);
+    expect(balanceLabels("savings")).toEqual([
+      "Opening balance",
+      "Closing balance",
+    ]);
+  });
+});
+
+describe("attempt", () => {
+  it("passes the result on", async () => {
+    expect(await attempt(async () => ({ ok: true }))).toEqual({ ok: true });
+  });
+
+  it("turns a thrown error into a plain refusal", async () => {
+    const result = await attempt(async () => {
+      throw new TypeError("fetch failed");
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: "Couldn’t reach the server. Check your connection and try again.",
+    });
   });
 });

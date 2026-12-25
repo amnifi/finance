@@ -8,7 +8,6 @@ import {
 } from "@/lib/finance/statement-queries";
 import { MailTabs } from "../../../_components/mail-tabs";
 import { StatementDetailView } from "../../../_components/statement-detail";
-import { RefreshWhileReading } from "../../../_components/statement-list";
 import { statementTitle } from "../../../_components/statement-view";
 import {
   loadSecrets,
@@ -44,7 +43,6 @@ export default async function FinanceMailStatementPage({
         accounts={accounts}
         secrets={secrets.map(({ id, name }) => ({ id, name }))}
       />
-      <RefreshWhileReading active={statement.status === "reading"} />
     </div>
   );
 }

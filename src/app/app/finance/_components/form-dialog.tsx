@@ -59,7 +59,7 @@ export function FormDialog({
   size?: "default" | "wide";
   icon: LucideIcon;
   tone?: Tone;
-  title: string;
+  title: React.ReactNode;
   description?: string;
   submitLabel: string;
   successMessage: string;

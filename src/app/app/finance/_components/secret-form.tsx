@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { saveSecret } from "../mail/statement-actions";
 import { FormDialog, SelectField, TextField } from "./form-dialog";
-import { secretInput } from "./statement-view";
+import { attempt, secretInput } from "./statement-view";
 
 export type SecretOption = { id: string; name: string };
 
@@ -77,18 +77,23 @@ export function SecretDialog({
       trigger={trigger}
       icon={KeyRound}
       tone="indigo"
-      title={secret ? `Edit ${secret.name}` : "Add a secret"}
+      title={
+        secret ? (
+          <span className="wrap-anywhere">Edit {secret.name}</span>
+        ) : (
+          "Add a secret"
+        )
+      }
       description="A password that opens statement PDFs. Once saved, it can’t be viewed again."
       submitLabel={secret ? "Save" : "Add secret"}
       successMessage={secret ? "Secret saved" : "Secret added"}
       action={async (formData) => {
-        const result = await saveSecret(
-          secretInput(
-            secret?.id ?? null,
-            String(formData.get("name") ?? ""),
-            String(formData.get("value") ?? ""),
-          ),
+        const input = secretInput(
+          secret?.id ?? null,
+          String(formData.get("name") ?? ""),
+          String(formData.get("value") ?? ""),
         );
+        const result = await attempt(() => saveSecret(input));
         return result.ok ? { ok: true } : result;
       }}
     >
@@ -151,7 +156,7 @@ export function SecretPicker({
     const password = valueRef.current?.value ?? "";
     setError(null);
     startSave(async () => {
-      const result = await saveSecret({ name, value: password });
+      const result = await attempt(() => saveSecret({ name, value: password }));
       if (!result.ok) {
         setError(result.error);
         return;
@@ -208,9 +213,7 @@ export function SecretPicker({
             hint="Once saved, it can’t be viewed again."
             onKeyDown={onKeyDown}
           />
-          <div role="alert">
-            {error ? <InlineAlert tone="error">{error}</InlineAlert> : null}
-          </div>
+          {error ? <InlineAlert tone="error">{error}</InlineAlert> : null}
           <Button
             type="button"
             variant="outline"

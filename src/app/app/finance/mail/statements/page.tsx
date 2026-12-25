@@ -1,19 +1,23 @@
+import { MailWarning } from "lucide-react";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { PageHeader } from "@/components/brand/primitives";
+import { Callout, PageHeader } from "@/components/brand/primitives";
 import { financeDayKey } from "@/lib/finance/model";
 import {
   listStatementSources,
   listStatements,
 } from "@/lib/finance/statement-queries";
+import { ConnectGmailButton } from "../../_components/mail-accounts";
 import { MailTabs } from "../../_components/mail-tabs";
-import {
-  RefreshWhileReading,
-  StatementList,
-} from "../../_components/statement-list";
+import { StatementList } from "../../_components/statement-list";
 import { StatementSources } from "../../_components/statement-sources";
-import { anyReading, pageNumber } from "../../_components/statement-view";
-import { loadSecrets, loadStatementAccounts, requireMailOwner } from "../data";
+import { pageNumber } from "../../_components/statement-view";
+import {
+  loadMailboxes,
+  loadSecrets,
+  loadStatementAccounts,
+  requireMailOwner,
+} from "../data";
 
 export const metadata: Metadata = { title: "Statements" };
 
@@ -26,8 +30,8 @@ export default async function FinanceMailStatementsPage({
 }: PageProps<"/app/finance/mail/statements">) {
   const ownerId = await requireMailOwner();
   const page = pageNumber((await searchParams).page);
-  const [sources, { statements, total }, secrets, accounts] = await Promise.all(
-    [
+  const [sources, { statements, total }, secrets, accounts, { mailboxes }] =
+    await Promise.all([
       listStatementSources(ownerId),
       listStatements(ownerId, {
         limit: PAGE_SIZE,
@@ -35,8 +39,9 @@ export default async function FinanceMailStatementsPage({
       }),
       loadSecrets(ownerId),
       loadStatementAccounts(ownerId),
-    ],
-  );
+      loadMailboxes(ownerId),
+    ]);
+  const hasGmail = mailboxes.some((m) => m.status === "active");
   const last = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (page > last) redirect(`/app/finance/mail/statements?page=${last}`);
 
@@ -44,19 +49,36 @@ export default async function FinanceMailStatementsPage({
     <div className="space-y-6">
       <PageHeader title="Statements" />
       <MailTabs />
+      {hasGmail ? null : (
+        <Callout
+          icon={MailWarning}
+          tone="warning"
+          title={
+            mailboxes.length > 0 ? "Gmail is disconnected" : "No Gmail account"
+          }
+          description="Statements are read from your mail, so connect Gmail first."
+          actions={
+            <ConnectGmailButton
+              label={mailboxes.length > 0 ? "Reconnect Gmail" : "Connect Gmail"}
+              variant="outline"
+            />
+          }
+        />
+      )}
       <StatementSources
         sources={sources}
         accounts={accounts}
         secrets={secrets.map(({ id, name }) => ({ id, name }))}
         today={financeDayKey(new Date())}
+        reading={statements.filter((st) => st.status === "reading").length}
       />
       <StatementList
         statements={statements}
         total={total}
         page={page}
         pageSize={PAGE_SIZE}
+        hasGmail={hasGmail}
       />
-      <RefreshWhileReading active={anyReading(statements)} />
     </div>
   );
 }

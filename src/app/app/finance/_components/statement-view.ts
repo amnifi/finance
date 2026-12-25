@@ -1,7 +1,12 @@
 /** What the Statements and Secrets screens decide before they draw. */
 
 import type { Route } from "next";
-import type { FinanceStatementStatus } from "@/lib/db/schema/finance";
+import { unstable_rethrow } from "next/navigation";
+import type { ActionResult } from "@/lib/actions";
+import type {
+  FinanceAccountType,
+  FinanceStatementStatus,
+} from "@/lib/db/schema/finance";
 import { formatDayWithYear } from "@/lib/finance/model";
 import type {
   StatementLineView,
@@ -169,12 +174,6 @@ export function pageNumber(param: string | string[] | undefined): number {
   return Number.isSafeInteger(page) && page > 0 ? page : 1;
 }
 
-export function anyReading(
-  statements: { status: FinanceStatementStatus }[],
-): boolean {
-  return statements.some((s) => s.status === "reading");
-}
-
 /** The account a statement is for, or its file while that isn't known. */
 export function statementTitle(
   statement: Pick<
@@ -189,4 +188,87 @@ export function statementTitle(
 
 export function reviewHref(accountId: string): Route {
   return `/app/finance/transactions?status=needs_review&account=${encodeURIComponent(accountId)}` as Route;
+}
+
+export const REMOVED_SENDER =
+  "The sender was removed, so this can’t be read again.";
+const UNREACHABLE =
+  "Couldn’t reach the server. Check your connection and try again.";
+
+/** The one sentence a statement that wasn't checked shows. */
+export function problemText(
+  statement: Pick<StatementListItem, "status" | "error" | "sourceId">,
+  fix?: string,
+): string {
+  if (!statement.sourceId) return REMOVED_SENDER;
+  return statement.error ?? fix ?? "No reason was recorded.";
+}
+
+/** Whether "Read again" still waits for a choice. */
+export function retryBlocked(
+  fix: "password" | "account" | "retry",
+  chosen: {
+    secretId: string;
+    accountId: string;
+    senderSecretId: string | null;
+  },
+): boolean {
+  if (fix === "account") return !chosen.accountId;
+  if (fix === "retry") return false;
+  // "new" is a secret still being typed.
+  return (
+    chosen.secretId === "new" || !(chosen.secretId || chosen.senderSecretId)
+  );
+}
+
+/**
+ * Where focus goes once `gone` has left a list: the next of `before` still
+ * there, else the first. Null when none is left.
+ */
+export function nextToFocus(
+  before: string[],
+  gone: string,
+  now: string[],
+): string | null {
+  const after = before.slice(before.indexOf(gone) + 1);
+  return after.find((id) => now.includes(id)) ?? now[0] ?? null;
+}
+
+/**
+ * What a screen reader hears as the number being read changes: null keeps
+ * what was said, "" clears it for the next time.
+ */
+export function readingNotice(before: number, now: number): string | null {
+  if (now < before) return "Finished reading a statement.";
+  return now > before ? "" : null;
+}
+
+export function emptySteps(hasGmail: boolean): string[] {
+  return [
+    ...(hasGmail ? [] : ["Connect Gmail."]),
+    "Save the statement’s password under Secrets.",
+    "Add the sender above.",
+    "Choose “Check older statements” on that sender.",
+  ];
+}
+
+export function balanceLabels(
+  type: FinanceAccountType | undefined,
+): [string, string] {
+  return type === "credit_card"
+    ? ["Previous due", "Total due"]
+    : ["Opening balance", "Closing balance"];
+}
+
+/** Runs a server action from a click; a thrown one reads like a refusal. */
+export async function attempt<T = undefined>(
+  action: () => Promise<ActionResult<T>>,
+): Promise<ActionResult<T>> {
+  try {
+    return await action();
+  } catch (error) {
+    // A redirect (signed out) is Next's to carry out.
+    unstable_rethrow(error);
+    return { ok: false, error: UNREACHABLE };
+  }
 }

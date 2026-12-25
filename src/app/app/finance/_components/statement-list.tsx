@@ -15,7 +15,7 @@ import {
 import type { Route } from "next";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EmptyState, StatusPill } from "@/components/brand/primitives";
 import { buttonVariants } from "@/components/ui/button";
 import type { FinanceStatementStatus } from "@/lib/db/schema/finance";
@@ -24,9 +24,12 @@ import type { StatementListItem } from "@/lib/finance/statement-queries";
 import { cn } from "@/lib/utils";
 import { STATEMENTS_HREF, statementHref } from "./mail-tabs";
 import {
+  emptySteps,
   type ListCount,
   listCounts,
   periodText,
+  problemText,
+  readingNotice,
   reviewHref,
   STATUS,
   statementTitle,
@@ -34,9 +37,20 @@ import {
 
 const REFRESH_MS = 5000;
 
-/** Reloads the page while something is being read and the tab is in view. */
-export function RefreshWhileReading({ active }: { active: boolean }) {
+/**
+ * Reloads the page while something is being read, or a check was just
+ * started, and the tab is in view. Says when reading ends.
+ */
+export function RefreshWhileReading({
+  reading,
+  watching = false,
+}: {
+  /** How many are being read. */
+  reading: number;
+  watching?: boolean;
+}) {
   const router = useRouter();
+  const active = reading > 0 || watching;
   useEffect(() => {
     if (!active) return;
     let timer: number | undefined;
@@ -53,7 +67,19 @@ export function RefreshWhileReading({ active }: { active: boolean }) {
       document.removeEventListener("visibilitychange", sync);
     };
   }, [active, router]);
-  return null;
+
+  const before = useRef(reading);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const next = readingNotice(before.current, reading);
+    before.current = reading;
+    if (next !== null) setNotice(next);
+  }, [reading]);
+  return (
+    <p role="status" className="sr-only">
+      {notice}
+    </p>
+  );
 }
 
 const STATUS_ICON: Record<FinanceStatementStatus, typeof Clock> = {
@@ -69,9 +95,19 @@ const STATUS_ICON: Record<FinanceStatementStatus, typeof Clock> = {
 
 export function StatementStatusPill({
   status,
+  sourceId,
 }: {
   status: FinanceStatementStatus;
+  sourceId: string | null;
 }) {
+  // Nothing can be done about it, so it doesn't ask.
+  if (!sourceId && status !== "checked" && status !== "reading") {
+    return (
+      <StatusPill tone="slate" icon={CircleAlert}>
+        Sender removed
+      </StatusPill>
+    );
+  }
   return (
     <StatusPill tone={STATUS[status].tone} icon={STATUS_ICON[status]}>
       {STATUS[status].label}
@@ -93,7 +129,9 @@ export function StatementList({
   total,
   page,
   pageSize,
+  hasGmail,
 }: {
+  hasGmail: boolean;
   statements: StatementListItem[];
   total: number;
   page: number;
@@ -109,12 +147,12 @@ export function StatementList({
         <EmptyState
           icon={FileText}
           title="No statements yet"
-          description="Check your books against your bank in three steps."
+          description="Check your books against your bank."
           action={
             <ol className="list-decimal space-y-1 pl-5 text-left text-sm text-muted-foreground">
-              <li>Save the statement’s password under Secrets.</li>
-              <li>Add the sender above.</li>
-              <li>Choose “Check older statements” on that sender.</li>
+              {emptySteps(hasGmail).map((step) => (
+                <li key={step}>{step}</li>
+              ))}
             </ol>
           }
         />
@@ -174,6 +212,9 @@ function PageLink({
 function StatementRow({ statement }: { statement: StatementListItem }) {
   const href = statementHref(statement.id);
   const checked = statement.status === "checked";
+  const period = periodText(statement.periodStart, statement.periodEnd);
+  // What tells one row's "Review" from another's to a screen reader.
+  const named = `${statementTitle(statement)}, ${period ?? formatDayWithYear(statement.receivedDay)}`;
   return (
     <li className="space-y-1 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -189,11 +230,13 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
             className="size-4 shrink-0 text-muted-foreground"
           />
         </Link>
-        <StatementStatusPill status={statement.status} />
+        <StatementStatusPill
+          status={statement.status}
+          sourceId={statement.sourceId}
+        />
       </div>
       <p className="text-xs text-muted-foreground wrap-anywhere">
-        {periodText(statement.periodStart, statement.periodEnd) ??
-          `Received ${formatDayWithYear(statement.receivedDay)}`}
+        {period ?? `Received ${formatDayWithYear(statement.receivedDay)}`}
         {statement.sender ? ` · ${statement.sender}` : ""}
       </p>
       {checked ? (
@@ -220,7 +263,11 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
                     Review
                   </Link>
                 ) : count.kind === "unclear" ? (
-                  <Link href={href} className={small}>
+                  <Link
+                    href={href}
+                    aria-label={`Choose: ${named}`}
+                    className={small}
+                  >
                     Choose
                   </Link>
                 ) : null}
@@ -232,10 +279,11 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
         <p className="text-sm text-pretty wrap-anywhere">
           {statement.status === "reading"
             ? "Reading it now. This page updates by itself."
-            : (statement.error ?? "No reason was recorded.")}{" "}
+            : problemText(statement)}{" "}
           {statement.status !== "reading" && statement.sourceId ? (
             <Link
               href={href}
+              aria-label={`Fix this: ${named}`}
               className="inline-flex items-center font-medium text-accent-foreground underline pointer-coarse:min-h-11"
             >
               Fix this

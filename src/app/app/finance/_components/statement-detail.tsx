@@ -2,7 +2,14 @@
 
 import { ChevronDown, RotateCw } from "lucide-react";
 import Link from "next/link";
-import { useId, useRef, useState, useTransition } from "react";
+import {
+  startTransition as startUpdate,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { StatusPill } from "@/components/brand/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -28,47 +35,54 @@ import {
 } from "../mail/statement-actions";
 import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
-import { STATEMENTS_HREF } from "./mail-tabs";
-import { NEW_SECRET, type SecretOption, SecretPicker } from "./secret-form";
-import { StatementStatusPill } from "./statement-list";
+import { SECRETS_HREF, STATEMENTS_HREF } from "./mail-tabs";
+import { type SecretOption, SecretPicker } from "./secret-form";
+import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
 import {
+  attempt,
+  balanceLabels,
   fixFor,
   groupLines,
+  nextToFocus,
   periodText,
+  problemText,
+  retryBlocked,
   reviewHref,
   statementTitle,
 } from "./statement-view";
 
-/** Runs one action: a pending flag, the refusal to show, a toast when done. */
+/**
+ * Runs one action: a pending flag, the refusal to show, a toast when done.
+ * `onSettled` runs once the page shows the result, so focus can be placed.
+ */
 function useAction() {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   function run(
     action: () => Promise<ActionResult>,
     success: string,
-    onDone?: () => void,
+    onSettled?: () => void,
   ) {
     setError(null);
     startTransition(async () => {
-      const result = await action();
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      toast.add({ type: "success", title: success });
-      onDone?.();
+      const result = await attempt(action);
+      if (result.ok) toast.add({ type: "success", title: success });
+      else setError(result.error);
+      // With the refreshed page's update, so it lands in the same render.
+      if (onSettled) startUpdate(onSettled);
     });
   }
   return { pending, error, run };
 }
 
+/** Where focus was when an action began, to put it back somewhere near. */
+type Acted = { line: string; order: string[] };
+
 function Refusal({ error }: { error: string | null }) {
-  return (
-    <div role="alert">
-      {error ? <InlineAlert tone="error">{error}</InlineAlert> : null}
-    </div>
-  );
+  return error ? <InlineAlert tone="error">{error}</InlineAlert> : null;
 }
+
+const lineDomId = (id: string) => `statement-line-${id}`;
 
 export function StatementDetailView({
   statement,
@@ -88,8 +102,37 @@ export function StatementDetailView({
   const toReview = groups.added.some(
     (l) => l.transaction?.status === "needs_review",
   );
-  // A decided line leaves its section, so focus goes back to the top.
-  const decided = () => top.current?.focus();
+  const choices = useRef<HTMLHeadingElement>(null);
+  // Kept once the last line is decided, so focus has somewhere to stay.
+  const [allDone, setAllDone] = useState(false);
+  const [acted, setActed] = useState<Acted | "retried" | null>(null);
+  const chooseIds = groups.choose.map((l) => l.id);
+  const dismissedIds = groups.dismissed.map((l) => l.id);
+
+  // When a button took itself or its line away, focus moves to a neighbour.
+  useEffect(() => {
+    if (!acted) return;
+    const lost =
+      !document.activeElement || document.activeElement === document.body;
+    if (acted === "retried") {
+      if (lost) top.current?.focus();
+      setActed(null);
+      return;
+    }
+    const { line, order } = acted;
+    if (chooseIds.includes(line) || dismissedIds.includes(line)) {
+      if (lost) document.getElementById(lineDomId(line))?.focus();
+      setActed(null);
+      return;
+    }
+    const next = nextToFocus(order, line, chooseIds);
+    if (next) document.getElementById(lineDomId(next))?.focus();
+    else if (choices.current) choices.current.focus();
+    // The section has to be drawn first.
+    else return setAllDone(true);
+    setActed(null);
+  });
+  const settled = (line: string) => () => setActed({ line, order: chooseIds });
 
   return (
     <div className="space-y-6">
@@ -102,7 +145,10 @@ export function StatementDetailView({
           >
             {statementTitle(statement)}
           </h2>
-          <StatementStatusPill status={statement.status} />
+          <StatementStatusPill
+            status={statement.status}
+            sourceId={statement.sourceId}
+          />
         </div>
         <p className="text-xs text-muted-foreground wrap-anywhere">
           {[
@@ -114,6 +160,10 @@ export function StatementDetailView({
             .filter(Boolean)
             .join(" · ")}
         </p>
+        <Balances
+          statement={statement}
+          type={accounts.find((a) => a.id === statement.accountId)?.type}
+        />
         {checked ? <CheckAgain id={statement.id} /> : null}
       </section>
 
@@ -134,20 +184,28 @@ export function StatementDetailView({
           source={source}
           accounts={accounts}
           secrets={secrets}
+          onRetried={() => setActed("retried")}
         />
       )}
 
-      {groups.choose.length > 0 ? (
+      <RefreshWhileReading reading={statement.status === "reading" ? 1 : 0} />
+
+      {groups.choose.length > 0 || allDone ? (
         <Section
           title="Choose what these are"
-          note="These lines aren’t tied to a transaction yet."
+          headingRef={choices}
+          note={
+            groups.choose.length > 0
+              ? "These lines aren’t tied to a transaction yet."
+              : "Nothing left to choose."
+          }
         >
           {groups.choose.map((line) => (
             <ChoiceLine
               key={line.id}
               line={line}
               statementId={statement.id}
-              onDone={decided}
+              onSettled={settled(line.id)}
             />
           ))}
         </Section>
@@ -208,7 +266,11 @@ export function StatementDetailView({
           title="Dismissed"
           lines={groups.dismissed}
           render={(line) => (
-            <AddDismissed key={line.id} line={line} onDone={decided} />
+            <AddDismissed
+              key={line.id}
+              line={line}
+              onSettled={settled(line.id)}
+            />
           )}
         />
       ) : null}
@@ -220,6 +282,33 @@ export function StatementDetailView({
         All statements
       </Link>
     </div>
+  );
+}
+
+/** What the statement itself says the balances were. */
+function Balances({
+  statement: { opening, closing },
+  type,
+}: {
+  statement: StatementDetail;
+  type: AccountChoice["type"] | undefined;
+}) {
+  const amounts = [opening, closing];
+  if (opening === null && closing === null) return null;
+  return (
+    <dl className="flex flex-wrap gap-x-6 gap-y-1">
+      {balanceLabels(type).map((label, i) => {
+        const amount = amounts[i];
+        return amount === null ? null : (
+          <div key={label}>
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="text-sm font-semibold tabular-nums">
+              {formatMoney(amount)}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
   );
 }
 
@@ -252,26 +341,38 @@ function Problem({
   source,
   accounts,
   secrets,
+  onRetried,
 }: {
   statement: StatementDetail;
   source: StatementSourceView | null;
   accounts: AccountChoice[];
   secrets: SecretOption[];
+  onRetried: () => void;
 }) {
   const id = useId();
   const { pending, error, run } = useAction();
   const [secretId, setSecretId] = useState(source?.secretId ?? "");
   const [accountId, setAccountId] = useState("");
   const fix = fixFor(statement.status, source);
-  const waiting =
-    (fix === "account" && !accountId) ||
-    (fix === "password" && secretId === NEW_SECRET);
-
   return (
     <section className="surface space-y-3 rounded-2xl p-4 sm:p-5">
       <p className="text-sm text-pretty wrap-anywhere">
-        {statement.error ?? "No reason was recorded."}
+        {problemText({
+          ...statement,
+          sourceId: source ? statement.sourceId : null,
+        })}
       </p>
+      {fix === "password" && source?.secretId ? (
+        <p className="text-sm text-muted-foreground text-pretty">
+          Wrong password?{" "}
+          <Link
+            href={SECRETS_HREF}
+            className="inline-flex items-center font-medium text-accent-foreground underline pointer-coarse:min-h-11"
+          >
+            Replace it under Secrets
+          </Link>
+        </p>
+      ) : null}
       {fix === "password" ? (
         <SecretPicker
           secrets={secrets}
@@ -294,7 +395,14 @@ function Problem({
       {fix ? (
         <Button
           loading={pending}
-          disabled={pending || waiting}
+          disabled={
+            pending ||
+            retryBlocked(fix, {
+              secretId,
+              accountId,
+              senderSecretId: source?.secretId ?? null,
+            })
+          }
           onClick={() =>
             run(
               () =>
@@ -305,16 +413,13 @@ function Problem({
                     fix === "password" ? secretId || undefined : undefined,
                 }),
               "Reading it again",
+              onRetried,
             )
           }
         >
           {fix === "retry" ? "Try again" : "Read again"}
         </Button>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          Its sender was removed, so it can’t be read again.
-        </p>
-      )}
+      ) : null}
       <Refusal error={error} />
     </section>
   );
@@ -324,8 +429,10 @@ function Section({
   title,
   note,
   action,
+  headingRef,
   children,
 }: {
+  headingRef?: React.Ref<HTMLHeadingElement>;
   title: string;
   note?: string;
   action?: React.ReactNode;
@@ -336,7 +443,12 @@ function Section({
     <section aria-labelledby={id} className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-48 flex-1">
-          <h2 id={id} className="text-base font-semibold">
+          <h2
+            ref={headingRef}
+            id={id}
+            tabIndex={headingRef ? -1 : undefined}
+            className="text-base font-semibold outline-none"
+          >
             {title}
           </h2>
           {note ? (
@@ -384,13 +496,19 @@ const amountOf = (line: StatementLineView) =>
 
 function Line({
   line,
+  focusable = false,
   children,
 }: {
+  focusable?: boolean;
   line: StatementLineView;
   children?: React.ReactNode;
 }) {
   return (
-    <li className="space-y-2 px-4 py-3">
+    <li
+      id={focusable ? lineDomId(line.id) : undefined}
+      tabIndex={focusable ? -1 : undefined}
+      className="space-y-2 px-4 py-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:ring-inset"
+    >
       <Entry
         text={line.description}
         day={line.day}
@@ -405,11 +523,11 @@ function Line({
 function ChoiceLine({
   line,
   statementId,
-  onDone,
+  onSettled,
 }: {
   line: StatementLineView;
   statementId: string;
-  onDone: () => void;
+  onSettled: () => void;
 }) {
   const { pending, error, run } = useAction();
   const lost = line.outcome !== "unclear";
@@ -421,11 +539,11 @@ function ChoiceLine({
     run(
       () => resolveStatementLine({ lineId: line.id, ...choice }),
       success,
-      onDone,
+      onSettled,
     );
 
   return (
-    <Line line={line}>
+    <Line line={line} focusable>
       {line.candidates.length > 0 ? (
         <ul aria-label="Could be" className="space-y-2">
           {line.candidates.map((tx) => (
@@ -472,6 +590,7 @@ function ChoiceLine({
               run(
                 () => recheckStatementAction(statementId),
                 "Compared with your books again",
+                onSettled,
               )
             }
           >
@@ -520,14 +639,14 @@ function Candidate({
 /** A dismissal can be taken back by adding the line after all. */
 function AddDismissed({
   line,
-  onDone,
+  onSettled,
 }: {
   line: StatementLineView;
-  onDone: () => void;
+  onSettled: () => void;
 }) {
   const { pending, error, run } = useAction();
   return (
-    <Line line={line}>
+    <Line line={line} focusable>
       <Button
         variant="outline"
         size="sm"
@@ -537,7 +656,7 @@ function AddDismissed({
           run(
             () => resolveStatementLine({ lineId: line.id, action: "add" }),
             "Added for your review",
-            onDone,
+            onSettled,
           )
         }
       >

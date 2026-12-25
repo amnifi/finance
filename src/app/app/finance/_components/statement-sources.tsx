@@ -1,7 +1,7 @@
 "use client";
 
 import { CalendarSearch, Mail, Pencil, Plus, Trash2 } from "lucide-react";
-import { useId, useState, useTransition } from "react";
+import { useEffect, useId, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Switch } from "@/components/ui/switch";
@@ -20,7 +20,12 @@ import {
   TextField,
 } from "./form-dialog";
 import { NEW_SECRET, type SecretOption, SecretPicker } from "./secret-form";
-import { monthOptions, sourceChanges } from "./statement-view";
+import { RefreshWhileReading } from "./statement-list";
+import { attempt, monthOptions, sourceChanges } from "./statement-view";
+import { useNeighbourFocus } from "./use-neighbour-focus";
+
+/** How long to look for a started check's first statement. */
+const WATCH_MS = 60_000;
 
 type Choices = { accounts: AccountChoice[]; secrets: SecretOption[] };
 
@@ -30,13 +35,36 @@ export function StatementSources({
   accounts,
   secrets,
   today,
+  reading,
 }: Choices & {
   sources: StatementSourceView[];
+  /** How many of the listed statements are being read. */
+  reading: number;
   /** Today in India, `YYYY-MM-DD`. */
   today: string;
 }) {
+  const { root, removing } = useNeighbourFocus(sources.map((s) => s.id));
+  // A check just started has no row yet, so look for one for a while.
+  const [checks, setChecks] = useState(0);
+  const [watching, setWatching] = useState(false);
+  useEffect(() => {
+    if (checks === 0) return;
+    setWatching(true);
+    const timer = window.setTimeout(() => setWatching(false), WATCH_MS);
+    return () => window.clearTimeout(timer);
+  }, [checks]);
+  // Once a row is being read, the usual refresh takes over.
+  useEffect(() => {
+    if (reading > 0) setWatching(false);
+  }, [reading]);
+
   return (
-    <section aria-labelledby="statement-senders" className="space-y-2">
+    <section
+      ref={root}
+      aria-labelledby="statement-senders"
+      className="space-y-2"
+    >
+      <RefreshWhileReading reading={reading} watching={watching} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="statement-senders" className="text-base font-semibold">
           Senders
@@ -45,7 +73,7 @@ export function StatementSources({
           accounts={accounts}
           secrets={secrets}
           trigger={
-            <Button variant="outline" className="gap-1.5">
+            <Button data-fallback="" variant="outline" className="gap-1.5">
               <Plus />
               Add sender
             </Button>
@@ -65,6 +93,8 @@ export function StatementSources({
               accounts={accounts}
               secrets={secrets}
               today={today}
+              onChecked={() => setChecks((n) => n + 1)}
+              onRemove={() => removing(source.id)}
             />
           ))}
         </ul>
@@ -78,13 +108,22 @@ function SourceRow({
   accounts,
   secrets,
   today,
-}: Choices & { source: StatementSourceView; today: string }) {
+  onChecked,
+  onRemove,
+}: Choices & {
+  source: StatementSourceView;
+  today: string;
+  onChecked: () => void;
+  onRemove: () => void;
+}) {
   const [pending, startTransition] = useTransition();
   const { sender } = source;
 
   function toggle(enabled: boolean) {
     startTransition(async () => {
-      const result = await saveStatementSource({ id: source.id, enabled });
+      const result = await attempt(() =>
+        saveStatementSource({ id: source.id, enabled }),
+      );
       toast.add(
         result.ok
           ? {
@@ -97,7 +136,7 @@ function SourceRow({
   }
 
   return (
-    <li className="space-y-2 px-4 py-3">
+    <li data-row={source.id} className="space-y-2 px-4 py-3">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="text-sm font-semibold wrap-anywhere">{sender}</p>
@@ -133,7 +172,11 @@ function SourceRow({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {source.enabled ? (
-          <CheckOlderDialog source={source} today={today} />
+          <CheckOlderDialog
+            source={source}
+            today={today}
+            onChecked={onChecked}
+          />
         ) : null}
         <SourceDialog
           source={source}
@@ -168,7 +211,10 @@ function SourceRow({
           description="Finance stops reading its statements. The statements already read stay."
           confirmLabel="Delete"
           successMessage="Sender deleted"
-          action={() => removeStatementSource(source.id)}
+          action={() => {
+            onRemove();
+            return attempt(() => removeStatementSource(source.id));
+          }}
         />
       </div>
     </li>
@@ -208,7 +254,7 @@ function SourceDialog({
           secretId: field("secretId"),
         });
         if (!changes) return { ok: true };
-        const result = await saveStatementSource(changes);
+        const result = await attempt(() => saveStatementSource(changes));
         return result.ok ? { ok: true } : result;
       }}
     >
@@ -268,9 +314,11 @@ function SourceFields({
 function CheckOlderDialog({
   source,
   today,
+  onChecked,
 }: {
   source: StatementSourceView;
   today: string;
+  onChecked: () => void;
 }) {
   const id = useId();
   const months = monthOptions(today);
@@ -293,12 +341,16 @@ function CheckOlderDialog({
       description="It runs in the background and reads 24 statements at a time, so you may need to run it again."
       submitLabel="Start check"
       successMessage="Checking older statements in the background"
-      action={(formData) =>
-        checkOlderStatements({
-          sourceId: source.id,
-          sinceMonth: String(formData.get("sinceMonth") ?? ""),
-        })
-      }
+      action={async (formData) => {
+        const result = await attempt(() =>
+          checkOlderStatements({
+            sourceId: source.id,
+            sinceMonth: String(formData.get("sinceMonth") ?? ""),
+          }),
+        );
+        if (result.ok) onChecked();
+        return result;
+      }}
     >
       <SelectField
         id={`${id}-month`}
