@@ -29,6 +29,13 @@ const nextConfig: NextConfig = {
   /* config options here */
   reactCompiler: true,
   poweredByHeader: false,
+  // Statement pages are drawn with a native module, and unpdf finds the fonts
+  // a PDF doesn't carry beside the installed pdfjs-dist: neither survives
+  // being bundled.
+  serverExternalPackages: ["@napi-rs/canvas", "pdfjs-dist", "unpdf"],
+  // `next dev` prints every Server Action's arguments by default, which would
+  // put a saved statement password in the terminal.
+  logging: { serverFunctions: false },
   // `next dev` blocks dev assets and HMR for origins other than localhost.
   // The Cloudflare dev tunnel (docker-compose.dev.yml) serves it on another
   // hostname, so allow that one when set.

@@ -1,13 +1,25 @@
-import { and, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { AiUnavailableError } from "@/lib/ai/chat";
 import { recordAudit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import {
   type FinanceMailbox,
-  financeAccounts,
   financeEmailImports,
-  financeInstitutions,
-  financeInstruments,
+  financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import {
@@ -15,22 +27,29 @@ import {
   getGmailMessage,
   listGmailMessageIds,
 } from "@/lib/google/gmail";
-import { newFinanceEmailImportId, newFinanceTransactionId } from "@/lib/ids";
+import { newFinanceEmailImportId } from "@/lib/ids";
 import { AI_MAIL_BATCH, type AiMailInput, aiExtractTransactions } from "./ai";
 import { aiLimitReached } from "./ai-limit";
-import { loadCardDues } from "./analytics";
-import { type AlertClass, classifyAlert } from "./card-payments";
+import type { AlertClass } from "./card-payments";
+import { daysBetween } from "./cycle";
+import {
+  type DraftRow,
+  draftRow,
+  fileByMerchant,
+  loadDraftContext,
+} from "./import-draft";
 import { emailText, matchAccount, readExtraction } from "./mail-import";
 import { headerKey, importStatesFor } from "./mail-queries";
 import { mailboxAccessToken } from "./mailboxes";
 import { financeDayKey } from "./model";
-import { suggestMany } from "./rules";
 import {
+  lockAccounts,
   mergeAlertIntoTick,
   pairCardCredits,
   poolMembersOf,
 } from "./settlement-link";
-import { MATCH_WINDOW_MS, pairedNote } from "./settlement-match";
+import { MATCH_WINDOW_MS, PAIRED_PREFIX, pairedNote } from "./settlement-match";
+import { WINDOW_DAYS } from "./statement-match";
 
 /** Emails one run reads; a long backlog is worked through over several runs. */
 export const IMPORT_RUN_MAX = 30;
@@ -60,7 +79,7 @@ export type Outcome =
   | {
       status: "imported";
       parser: string;
-      row: Omit<typeof financeTransactions.$inferInsert, "emailImportId">;
+      row: DraftRow;
       /** What the wording says it is: a card bill payment, or its receipt. */
       card: AlertClass;
     };
@@ -195,48 +214,8 @@ async function processMessages(
   result: MailImportResult,
 ): Promise<void> {
   if (messages.length === 0) return;
-  const [accounts, instruments] = await Promise.all([
-    db
-      .select({
-        id: financeAccounts.id,
-        name: financeAccounts.name,
-        type: financeAccounts.type,
-        last4: financeAccounts.last4,
-        balance: financeAccounts.balance,
-        dueDay: financeAccounts.dueDay,
-        statementDay: financeAccounts.statementDay,
-        billMarkedPaid: financeAccounts.billMarkedPaid,
-        limitGroupId: financeAccounts.limitGroupId,
-        institutionName: financeInstitutions.name,
-      })
-      .from(financeAccounts)
-      .leftJoin(
-        financeInstitutions,
-        eq(financeInstitutions.id, financeAccounts.institutionId),
-      )
-      .where(eq(financeAccounts.userId, ownerId)),
-    db
-      .select({
-        id: financeInstruments.id,
-        accountId: financeInstruments.accountId,
-        identifier: financeInstruments.identifier,
-      })
-      .from(financeInstruments)
-      .where(eq(financeInstruments.userId, ownerId)),
-  ]);
-  const typeOf = new Map(accounts.map((a) => [a.id, a.type]));
-  // What each card bill still asks, to tell which card a bank debit to CRED
-  // or the issuer paid.
-  const cardAccounts = accounts.filter((a) => a.type === "credit_card");
-  const dues =
-    cardAccounts.length > 0
-      ? await loadCardDues(ownerId, accounts, financeDayKey(new Date()))
-      : new Map();
-  const dueFacts = [...dues].map(([cardId, due]) => ({
-    cardId,
-    remaining: due.remaining,
-    billed: due.billed,
-  }));
+  const context = await loadDraftContext(ownerId);
+  const { accounts, instruments } = context;
 
   for (let start = 0; start < messages.length; start += AI_MAIL_BATCH) {
     const batch = messages.slice(start, start + AI_MAIL_BATCH);
@@ -294,68 +273,26 @@ async function processMessages(
       if (!match.ok) {
         return { status: "failed", reason: match.reason, parser: "ai" };
       }
-      const card = classifyAlert({
-        direction: value.direction,
-        accountType: typeOf.get(match.accountId) ?? null,
-        amount: value.amount,
-        words: `${value.counterparty ?? ""} ${value.description}`,
-        text: texts.get(message.id) ?? "",
-        cards: cardAccounts,
-        dues: dueFacts,
-      });
-      const cardBill = card.kind === "card-bill" ? card : null;
       return {
         status: "imported",
         parser: "ai",
-        card,
-        row: {
-          id: newFinanceTransactionId(),
-          userId: ownerId,
-          accountId: match.accountId,
-          instrumentId: match.instrumentId,
-          // A payment to a card is a bill payment, not spending. When the
-          // card can't be told it stays unfiled for the owner to choose.
-          type: cardBill?.cardId ? "bill_settlement" : "transaction",
-          settledAccountId: cardBill?.cardId ?? null,
-          notes: cardBill
-            ? cardBill.cardId
-              ? `Card bill payment (${cardBill.payee}).`
-              : `Looks like a card bill payment (${cardBill.payee}). Choose the card it paid to record it as a bill payment.`
-            : card.kind === "card-credit"
-              ? "Looks like a bill payment arriving on this card. It pairs with the bank payment when that is recorded; do not count it as a refund."
-              : null,
-          direction: value.direction,
-          amount: value.amount,
-          occurredAt: value.occurredAt,
-          description: value.description,
-          counterparty: value.counterparty,
-          reference: value.reference,
-          balanceAfter: value.balanceAfter,
-          status: "needs_review",
+        ...draftRow({
+          ownerId,
+          context,
           source: "gmail",
-          // Left in the email's currency: the review converts it to rupees
-          // before it can be confirmed.
-          currency: value.currency,
-        },
+          match,
+          figures: value,
+          text: texts.get(message.id) ?? "",
+        }),
       };
     });
 
     // File each new row the way its merchant was filed before.
-    const unfiled = outcomes.flatMap((o) =>
-      o.status === "imported" && o.card.kind === "ordinary" ? [o] : [],
-    );
-    const categories = await suggestMany(
+    await fileByMerchant(
       ownerId,
-      unfiled.map((o) => ({
-        counterparty: o.row.counterparty ?? null,
-        description: o.row.description,
-        direction: o.row.direction,
-        accountType: typeOf.get(o.row.accountId ?? "") ?? null,
-      })),
+      outcomes.flatMap((o) => (o.status === "imported" ? [o] : [])),
+      context,
     );
-    unfiled.forEach((o, index) => {
-      o.row.categoryId = categories.get(index) ?? null;
-    });
 
     for (const [index, message] of batch.entries()) {
       const status = await record(
@@ -614,7 +551,9 @@ async function recordOnce(
 
     // Kept, but ignored: the match is by amount and day, so a purchase that
     // happens to equal a payment must stay one click from being counted.
-    const leg = await recordedLeg(tx, ownerId, imported);
+    const leg =
+      (await statementAdded(tx, ownerId, imported)) ??
+      (await recordedLeg(tx, ownerId, imported));
     const row = leg
       ? {
           ...imported,
@@ -673,6 +612,106 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** A payment's alerts arrive within hours; a day apart is another payment. */
 const LEG_WINDOW_MS = 24 * 60 * 60_000;
+
+/**
+ * The payment a checked statement already added that `row` is the alert of. A
+ * statement lists every payment of its period, so an alert inside it whose
+ * side and amount a statement's row has, days apart at most, is that row,
+ * unless another alert is paired with it. Locks the accounts, so a statement
+ * being written is seen whole and two alerts never take one row.
+ */
+async function statementAdded(
+  tx: Tx,
+  ownerId: string,
+  row: Extract<Outcome, { status: "imported" }>["row"],
+): Promise<{ id: string; description: string } | null> {
+  if (!row.accountId || (row.currency ?? "INR") !== "INR") return null;
+  // A card's statement may be any card's on the same bill.
+  const members = await poolMembersOf(tx, ownerId, row.accountId);
+  await lockAccounts(tx, ownerId, members);
+
+  const day = financeDayKey(row.occurredAt);
+  const s = financeStatements;
+  const [covered] = await tx
+    .select({ id: s.id })
+    .from(s)
+    .where(
+      and(
+        eq(s.userId, ownerId),
+        eq(s.status, "checked"),
+        inArray(s.accountId, members),
+        lte(s.periodStart, day),
+        gte(s.periodEnd, day),
+      ),
+    )
+    .limit(1);
+  if (!covered) return null;
+
+  const t = financeTransactions;
+  if (row.reference) {
+    // Recorded under this very reference: the insert skips it.
+    const [same] = await tx
+      .select({ id: t.id })
+      .from(t)
+      .where(
+        and(
+          eq(t.userId, ownerId),
+          eq(t.accountId, row.accountId),
+          eq(t.direction, row.direction),
+          eq(t.reference, row.reference),
+        ),
+      )
+      .limit(1);
+    if (same) return null;
+  }
+
+  const paired = alias(financeTransactions, "paired");
+  const slack = (WINDOW_DAYS + 1) * 24 * 60 * 60_000;
+  const found = await tx
+    .select({ id: t.id, description: t.description, occurredAt: t.occurredAt })
+    .from(t)
+    .where(
+      and(
+        eq(t.userId, ownerId),
+        inArray(t.accountId, members),
+        eq(t.direction, row.direction),
+        eq(t.amount, row.amount),
+        eq(t.currency, "INR"),
+        eq(t.source, "statement"),
+        // One the owner ignored is not a payment in the books.
+        inArray(t.status, ["needs_review", "confirmed"]),
+        isNull(t.mergedInto),
+        gte(t.occurredAt, new Date(row.occurredAt.getTime() - slack)),
+        lte(t.occurredAt, new Date(row.occurredAt.getTime() + slack)),
+        notExists(
+          tx
+            .select({ one: sql`1` })
+            .from(paired)
+            .where(
+              and(
+                eq(paired.userId, ownerId),
+                inArray(paired.accountId, members),
+                eq(paired.direction, row.direction),
+                eq(paired.status, "ignored"),
+                isNotNull(paired.emailImportId),
+                like(paired.notes, sql`${PAIRED_PREFIX} || ${t.id} || ':%'`),
+              ),
+            ),
+        ),
+      ),
+    );
+  const apart = (at: Date) => Math.abs(daysBetween(day, financeDayKey(at)));
+  const time = (at: Date) => Math.abs(at.getTime() - row.occurredAt.getTime());
+  const [nearest] = found
+    .filter((f) => apart(f.occurredAt) <= WINDOW_DAYS)
+    .sort(
+      (a, b) =>
+        apart(a.occurredAt) - apart(b.occurredAt) ||
+        time(a.occurredAt) - time(b.occurredAt) ||
+        a.id.localeCompare(b.id),
+    );
+  return nearest ?? null;
+}
 
 /**
  * The bill payment or transfer already recorded that `row` is one leg of:

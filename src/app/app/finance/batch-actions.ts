@@ -13,6 +13,7 @@ import {
 } from "@/lib/db/schema/finance";
 import { audit, authorize, done } from "@/lib/finance/action-context";
 import { deleteBills } from "@/lib/finance/attachments";
+import { settleChecks } from "@/lib/finance/balance-check";
 import { type BatchRow, sameCharge } from "@/lib/finance/batch";
 import { BASE_CURRENCY } from "@/lib/finance/currencies";
 import { type LedgerAmount, ledgerConverter } from "@/lib/finance/fx";
@@ -394,7 +395,10 @@ export async function saveTransactionSheet(
             .where(and(inArray(t.id, deleting), eq(t.userId, ctx.ownerId)))
             .returning()
         : [];
-    for (const row of removed) await postToBalance(tx, ctx.ownerId, row, -1);
+    for (const row of removed) {
+      await postToBalance(tx, ctx.ownerId, row, -1);
+      await settleChecks(tx, ctx.ownerId, row, null);
+    }
 
     for (const { key, id, row } of updated) {
       const [existing] = await tx
@@ -435,7 +439,9 @@ export async function saveTransactionSheet(
         })
         .where(and(eq(t.id, id), eq(t.userId, ctx.ownerId)));
       // Its review status is left alone: confirming stays a separate step.
-      await postToBalance(tx, ctx.ownerId, { ...existing, ...values }, 1);
+      const saved = { ...existing, ...values, ...ledger.get(key) };
+      await postToBalance(tx, ctx.ownerId, saved, 1);
+      await settleChecks(tx, ctx.ownerId, existing, saved);
     }
 
     // Bound here, in the transaction that writes the rows, to the family the

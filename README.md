@@ -4,8 +4,10 @@ Self-hosted personal finance for one owner and their family: bank accounts,
 cards, deposits, loans, transactions, categories, budgets, monthly settlements
 and recurring bills, in rupees and the Asia/Kolkata time zone. Bank and card
 alert emails are read from Gmail and turned into transactions, so the records
-stay current without hand entry. Everything a person can do in the app, the
-in-app assistant and MCP clients can do too.
+stay current without hand entry. Password-protected bank and card statement PDFs
+from mail are read with saved passwords and compared with the records line by line.
+Everything a person can do in the app, the in-app assistant and MCP clients can
+do too.
 
 ## Architecture
 
@@ -62,8 +64,10 @@ Secrets are generated the same way in both (`openssl rand`); the comments in
 [.env.production.example](.env.production.example) say which command each one
 wants and what breaks when it changes. `BACKUP_ENCRYPTION_KEY` (the name is
 historical) encrypts saved S3 connector credentials, and
-`GOOGLE_TOKEN_ENCRYPTION_KEY` the Google refresh tokens: changing either means
-reconnecting what it protected.
+`GOOGLE_TOKEN_ENCRYPTION_KEY` the Google refresh tokens and the saved
+passwords for bank and card statement PDFs: changing either means reconnecting
+what it protected, and losing the second also means entering those passwords
+again.
 
 Email is required: verification, email changes and alerts send mail through
 SMTP.

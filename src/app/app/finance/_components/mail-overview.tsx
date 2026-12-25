@@ -4,6 +4,7 @@ import {
   CircleCheck,
   CirclePause,
   ClipboardCheck,
+  FileWarning,
   Inbox,
   MailWarning,
   Plus,
@@ -13,6 +14,7 @@ import Link from "next/link";
 import { EmptyState, IconTile } from "@/components/brand/primitives";
 import { buttonVariants } from "@/components/ui/button";
 import { mailHealth } from "@/lib/finance/mail-rule-mode";
+import type { StatementProblem } from "@/lib/finance/statement-queries";
 import { cn } from "@/lib/utils";
 import type { MailActivityRun } from "../mail/actions";
 import {
@@ -24,7 +26,13 @@ import { firstLine } from "./mail-activity";
 import { type FailedMailItem, FailedMailRows } from "./mail-failed";
 import { NeedRow } from "./mail-need-row";
 import { REVIEW_HREF } from "./mail-results";
-import { NEW_RULE_HREF, PROBLEMS_HREF, RULES_HREF } from "./mail-tabs";
+import {
+  NEW_RULE_HREF,
+  PROBLEMS_HREF,
+  RULES_HREF,
+  statementHref,
+} from "./mail-tabs";
+import { overviewDetail } from "./statement-view";
 
 const HEADLINE = {
   working: { title: "Working", icon: CircleCheck, tone: "emerald" },
@@ -46,6 +54,7 @@ export function MailOverview({
   rulesTotal,
   imported,
   failedMail,
+  statements,
   lastChecked,
   latest,
   reviewCount,
@@ -57,6 +66,8 @@ export function MailOverview({
   imported: number;
   /** Emails still without a transaction and not dismissed. */
   failedMail: FailedMailItem[];
+  /** Statements that wait on the owner. */
+  statements: StatementProblem[];
   /** Formatted on the server, in the finance zone. */
   lastChecked: string | null;
   latest: MailActivityRun | null;
@@ -84,6 +95,7 @@ export function MailOverview({
     health.stopped ||
     broken.length > 0 ||
     failedMail.length > 0 ||
+    statements.length > 0 ||
     reviewCount > 0 ||
     rulesOn === 0;
 
@@ -145,6 +157,28 @@ export function MailOverview({
               />
             ) : null}
             <FailedMailRows emails={failedMail} />
+            {statements.map((s) => (
+              <NeedRow
+                key={s.id}
+                tone={
+                  s.status === "needs_password" || s.status === "needs_account"
+                    ? "amber"
+                    : "rose"
+                }
+                icon={FileWarning}
+                text={`Couldn’t check “${s.accountHint ?? s.fileName}”`}
+                detail={overviewDetail(s)}
+                action={
+                  <NeedLink href={statementHref(s.id)}>
+                    {s.status === "needs_password"
+                      ? "Choose password"
+                      : s.status === "needs_account"
+                        ? "Choose account"
+                        : "Open"}
+                  </NeedLink>
+                }
+              />
+            ))}
             {rulesOn === 0 ? (
               rulesTotal === 0 ? (
                 <NeedRow

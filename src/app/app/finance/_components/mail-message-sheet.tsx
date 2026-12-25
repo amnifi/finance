@@ -23,9 +23,9 @@ import { toast } from "@/components/ui/toast";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { MailImportState } from "@/lib/finance/mail-queries";
 import { financeDayKey, formatDayWithYear } from "@/lib/finance/model";
-import type { GmailMessageDetail } from "@/lib/google/gmail";
 import { cn } from "@/lib/utils";
 import {
+  type MailMessage,
   type MailSearchMessage,
   processSelectedMail,
   readMail,
@@ -139,7 +139,7 @@ function MessageBody({
     });
   }
 
-  const [message, setMessage] = useState<GmailMessageDetail | null>(null);
+  const [message, setMessage] = useState<MailMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [remoteImages, setRemoteImages] = useState(false);
 

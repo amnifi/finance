@@ -70,6 +70,7 @@ import {
   financeCategories,
   financeSettlementItemSends,
   financeSettlementItems,
+  financeTransactionSourceEnum,
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import { getFamilyFor } from "@/lib/family/access";
@@ -135,6 +136,18 @@ import { linkState } from "@/lib/finance/settlement-match";
 import { lineState } from "@/lib/finance/settlement-sheet";
 import { loadAccountGrants } from "@/lib/finance/sharing";
 import type { PendingDetail } from "./assistant-pending";
+import {
+  id,
+  month,
+  RESULT_MAX,
+  result,
+  ToolError,
+  tool,
+  toRupees,
+} from "./assistant-tool-kit";
+import { STATEMENT_TOOLS, statementCardNames } from "./statement-tools";
+
+export { id, month, result, ToolError, tool } from "./assistant-tool-kit";
 
 /**
  * What the finance assistant can do. Reads query the owner's records
@@ -166,7 +179,6 @@ export type FinanceTool = {
   run: (input: never, ctx: ToolContext) => Promise<unknown>;
 };
 
-export const id = z.string().min(1).max(64);
 const scopeInput = z
   .enum(["personal", "family"])
   .describe(
@@ -179,18 +191,10 @@ export const day = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((value) => parseDay(value) !== null, "Not a real calendar date.")
   .describe("YYYY-MM-DD");
-export const month = z
-  .string()
-  .regex(/^\d{4}-\d{2}$/)
-  .describe("YYYY-MM");
 const wallClock = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
   .describe(`YYYY-MM-DDTHH:mm, in ${FINANCE_TIME_ZONE}`);
-
-/** Minor units to the rupee figure the model reads. */
-const toRupees = (minor: number | null | undefined) =>
-  minor == null ? null : minor / 100;
 
 /** Rupees to the string a form field holds. */
 export const field = (value: number) =>
@@ -204,28 +208,6 @@ export function form(
     if (value != null) data.set(key, value);
   }
   return data;
-}
-
-/** An action's answer, as the model reads it. */
-export async function result<T>(action: Promise<ActionResult<T>>, ok: string) {
-  const answer = await action;
-  if (!answer.ok) throw new ToolError(answer.error);
-  return {
-    ok: true,
-    message: ok,
-    ...(answer.data ? { data: answer.data } : {}),
-  };
-}
-
-export class ToolError extends Error {}
-
-export function tool<S extends z.ZodObject>(
-  definition: Omit<FinanceTool, "input" | "run"> & {
-    input: S;
-    run: (input: z.infer<S>, ctx: ToolContext) => Promise<unknown>;
-  },
-): FinanceTool {
-  return definition as unknown as FinanceTool;
 }
 
 // ---------------------------------------------------------------------- reads
@@ -481,6 +463,12 @@ const searchInput = z.object({
     .enum(["confirmed", "needs_review", "ignored"])
     .optional()
     .describe("Unset shows everything except ignored."),
+  source: z
+    .enum(financeTransactionSourceEnum.enumValues)
+    .optional()
+    .describe(
+      "How it was recorded: gmail = read from a bank email (source.kind mail in the results), statement = added from a bank statement, manual = added by hand. A bank email's transaction that a statement line matched stays gmail.",
+    ),
   payee: z.string().max(80).optional(),
   minAmount: rupees.optional(),
   maxAmount: rupees.optional(),
@@ -513,6 +501,7 @@ async function filtersFor(
     direction: input.direction,
     type: input.type,
     status: input.status,
+    source: input.source,
     payee: input.payee,
     amountMin:
       input.minAmount != null ? Math.round(input.minAmount * 100) : undefined,
@@ -2298,6 +2287,7 @@ export const FINANCE_TOOLS: FinanceTool[] = [
   setMailAutomationTool,
   retryFailedMailTool,
   dismissFailedMailTool,
+  ...STATEMENT_TOOLS,
 ];
 
 const byName = new Map(FINANCE_TOOLS.map((t) => [t.name, t]));
@@ -2310,9 +2300,6 @@ export function findTool(name: string): FinanceTool | undefined {
 export function toolSpecs(): AgentToolSpec[] {
   return FINANCE_TOOLS.map(specOf);
 }
-
-/** Results are cut to this many characters before the model reads them. */
-const RESULT_MAX = 16_000;
 
 /** Runs one call; failures come back as text the model can act on. */
 export async function runTool(
@@ -2402,6 +2389,12 @@ export async function describeCall(
       names.set(email.id, email.subject || "Email with no subject");
     }
   }
+  if (name.includes("secret") || name.includes("statement")) {
+    // The approval card names passwords, senders, statements and lines.
+    for (const [key, value] of await statementCardNames(ownerId, input)) {
+      names.set(key, value);
+    }
+  }
   if (name === "set_account_sharing") {
     for (const m of (await getFamilyFor(ownerId))?.members ?? []) {
       names.set(m.userId, m.name);
@@ -2411,6 +2404,9 @@ export async function describeCall(
     ...(Array.isArray(input.ids) ? input.ids : []),
     ...(found?.name.includes("transaction") && typeof input.id === "string"
       ? [input.id]
+      : []),
+    ...(name === "resolve_statement_line" || name === "fix_statement_entry"
+      ? [input.transactionId]
       : []),
   ].filter((v): v is string => typeof v === "string");
   if (transactionIds.length > 0) {
@@ -2440,7 +2436,10 @@ export async function describeCall(
     if (value === null) return "none";
     if (Array.isArray(value)) return value.map((v) => show(key, v)).join("\n");
     if (typeof value === "string" && (key === "id" || /Id$|^ids$/.test(key))) {
-      return named(value);
+      // A statement tool's card never shows a bare id.
+      return STATEMENT_TOOLS.some((t) => t.name === name)
+        ? (names.get(value) ?? "not found")
+        : named(value);
     }
     if (
       typeof value === "number" &&

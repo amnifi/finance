@@ -220,6 +220,16 @@ export function cardSideOf(
 /** Marks a row as the card half of a payment, so undoing it can reopen the row. */
 export const PAIRED_PREFIX = "Paired with payment ";
 
+/** Opens the note on a payment whose card credit is posted already. */
+export const CARD_SIDE_CONFIRMED =
+  "The card's side of this payment is already confirmed";
+
+export function cardSideNote(status: string): string {
+  return status === "confirmed"
+    ? `${CARD_SIDE_CONFIRMED}. Check whether both sides count the same payment, and ignore the card's credit only if they do.`
+    : `${CARD_SIDE_CONFIRMED}, so confirming this row too would count the payment twice.`;
+}
+
 export function pairedNote(paymentId: string, description: string): string {
   return `${PAIRED_PREFIX}${paymentId}: "${description}" is the same payment as one already recorded, counted once. Restore it if it is a separate one.`;
 }

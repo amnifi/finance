@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   eq,
   gte,
   inArray,
@@ -20,6 +21,7 @@ import {
   financeSettlementItems,
   financeTransactions,
 } from "@/lib/db/schema/finance";
+import { settleChecks } from "./balance-check";
 import { isCardPaymentCredit } from "./card-payments";
 import { billMembers } from "./cards";
 import { changeStatus, postToBalance } from "./ledger";
@@ -27,7 +29,9 @@ import { billCards } from "./model";
 import { PERSONAL, type Sharing } from "./scope";
 import {
   AUTO_TOLERANCE,
+  CARD_SIDE_CONFIRMED,
   type CardCredit,
+  cardSideNote,
   cardSideOf,
   DAY_MS,
   findSuggestions,
@@ -60,6 +64,30 @@ export async function lockPayments(
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(${`payments:${ownerId}:${accountId}`}, 0))`,
   );
+}
+
+/**
+ * Locks accounts so that whatever adds or claims their payments takes turns.
+ * In id order, so two callers never wait on each other. Taken after a
+ * statement's row lock, where there is one.
+ */
+export async function lockAccounts(
+  tx: Tx,
+  ownerId: string,
+  accountIds: string[],
+): Promise<void> {
+  await tx
+    .select({ id: financeAccounts.id })
+    .from(financeAccounts)
+    .where(
+      and(
+        eq(financeAccounts.userId, ownerId),
+        inArray(financeAccounts.id, accountIds),
+      ),
+    )
+    .orderBy(asc(financeAccounts.id))
+    // Not `update`: that would also stall an alert importing its row.
+    .for("no key update");
 }
 
 function asPaymentRow(row: FinanceTransaction): PaymentRow {
@@ -222,20 +250,27 @@ export async function convertToPlan(
     .where(and(eq(t.id, row.id), eq(t.userId, ownerId)))
     .returning();
   await postToBalance(tx, ownerId, updated, 1);
+  await settleChecks(tx, ownerId, row, updated);
   return updated;
 }
 
 /**
  * The card's side of a bill payment: a "payment received" credit imported
- * from mail on the card that was paid. It would reduce what the card owes a
- * second time, so it is ignored (and noted, so undoing the payment reopens
- * it). Returns how many it paired.
+ * from mail or a statement on the card that was paid. It would reduce what the
+ * card owes a second time, so it is ignored (and noted, so undoing the payment
+ * reopens it). Returns how many it paired.
+ *
+ * A confirmed credit read from a statement is never changed: the owner agreed
+ * to it. Nor is any confirmed credit with `reviewOnly`, so that no balance
+ * moves. "confirmed" says the only credit found was left alone for that; the
+ * payment's note then says so.
  */
 export async function pairCardCredits(
   tx: Tx,
   ownerId: string,
   payment: { id: string; cardId: string; amount: number; at: Date },
-): Promise<number> {
+  options: { reviewOnly?: boolean } = {},
+): Promise<number | "confirmed"> {
   // The credit lands on whichever card on the bill's statement was paid.
   const cardIds = await poolMembersOf(tx, ownerId, payment.cardId);
   const rows = await tx
@@ -249,7 +284,7 @@ export async function pairCardCredits(
         eq(t.type, "transaction"),
         eq(t.amount, payment.amount),
         eq(t.currency, "INR"),
-        isNotNull(t.emailImportId),
+        or(isNotNull(t.emailImportId), eq(t.source, "statement")),
         inArray(t.status, ["needs_review", "confirmed"]),
         gte(t.occurredAt, new Date(payment.at.getTime() - MATCH_WINDOW_MS)),
         lte(t.occurredAt, new Date(payment.at.getTime() + MATCH_WINDOW_MS)),
@@ -271,23 +306,56 @@ export async function pairCardCredits(
     currency: row.currency,
     occurredAt: row.occurredAt,
     status: row.status,
-    fromMail: row.emailImportId !== null,
+    // Read from a bank's own paper, mail or statement: not typed by hand.
+    fromMail: row.emailImportId !== null || row.source === "statement",
     linked: false,
     words: `${row.description} ${row.counterparty ?? ""}`,
   }));
-  const side = cardSideOf(
-    { cardIds, amount: payment.amount, at: payment.at },
-    credits,
-    isCardPaymentCredit,
+  const sideAmong = (among: CardCredit[]) =>
+    cardSideOf(
+      { cardIds, amount: payment.amount, at: payment.at },
+      among,
+      isCardPaymentCredit,
+    );
+  const kept = new Set(
+    rows
+      .filter(
+        (row) =>
+          row.status === "confirmed" &&
+          (options.reviewOnly || row.source === "statement"),
+      )
+      .map((row) => row.id),
   );
+  const side = sideAmong(credits.filter((c) => !kept.has(c.id)));
   const credit = side ? rows.find((row) => row.id === side.id) : undefined;
-  if (!credit) return 0;
+  if (!credit) {
+    if (!sideAmong(credits.filter((c) => kept.has(c.id)))) return 0;
+    await noteCardSide(tx, ownerId, payment.id);
+    return "confirmed";
+  }
   await changeStatus(tx, ownerId, credit, "ignored", PERSONAL);
   await tx
     .update(t)
     .set({ notes: pairedNote(payment.id, credit.description) })
     .where(eq(t.id, credit.id));
   return 1;
+}
+
+/** Says on a payment, once, that its card credit is posted already. */
+async function noteCardSide(tx: Tx, ownerId: string, paymentId: string) {
+  const [payment] = await tx
+    .select({ status: t.status, notes: t.notes })
+    .from(t)
+    .where(and(eq(t.userId, ownerId), eq(t.id, paymentId)));
+  if (!payment || payment.notes?.includes(CARD_SIDE_CONFIRMED)) return;
+  await tx
+    .update(t)
+    .set({
+      notes: [payment.notes, cardSideNote(payment.status)]
+        .filter(Boolean)
+        .join(" "),
+    })
+    .where(and(eq(t.userId, ownerId), eq(t.id, paymentId)));
 }
 
 /** Reopens the card-side credits a payment had ignored, as it is undone. */
@@ -414,6 +482,7 @@ export async function mergeAlertIntoTick(
     .where(eq(t.id, tick.transactionId))
     .returning();
   await postToBalance(tx, ownerId, merged, 1);
+  await settleChecks(tx, ownerId, found.row, merged);
   await tx
     .update(items)
     .set({

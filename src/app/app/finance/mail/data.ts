@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { hasApp } from "@/lib/app-access";
 import { auth } from "@/lib/auth";
+import { accountChoices } from "@/lib/finance/batch";
 import { listFailedMail } from "@/lib/finance/mail-queries";
 import {
   listMailSyncRuns,
@@ -10,8 +11,14 @@ import {
 } from "@/lib/finance/mail-sync-log";
 import { listMailboxes } from "@/lib/finance/mailboxes";
 import { FINANCE_TIME_ZONE, financeDayKey } from "@/lib/finance/model";
+import { loadFinance } from "@/lib/finance/queries";
+import { listSecrets } from "@/lib/finance/secrets";
+import { listStatementSources } from "@/lib/finance/statement-queries";
+import type { AccountChoice } from "../_components/account-select";
 import type { MailboxOption } from "../_components/mail-accounts";
 import type { FailedMailItem } from "../_components/mail-failed";
+import type { SecretRow } from "../_components/secrets-list";
+import type { StatementSourceRow } from "../_components/statement-sources";
 import type { MailActivityRun } from "./actions";
 
 /** What the Mail pages share: who is asking, their accounts and the log. */
@@ -111,4 +118,40 @@ export async function loadMailRuns(
     startedAt: r.startedAt.toISOString(),
     finishedAt: r.finishedAt.toISOString(),
   }));
+}
+
+/** Saved secrets, by name and use. Never a value. */
+export async function loadSecrets(ownerId: string): Promise<SecretRow[]> {
+  const now = new Date();
+  return (await listSecrets(ownerId)).map((secret) => ({
+    id: secret.id,
+    name: secret.name,
+    lastUsed: secret.lastUsedAt ? when(secret.lastUsedAt, now) : null,
+    usedBy: [...new Set(secret.usedBy.map((source) => source.sender))],
+  }));
+}
+
+/** The accounts a statement can be for: bank accounts and cards in rupees. */
+export async function loadStatementAccounts(
+  ownerId: string,
+): Promise<AccountChoice[]> {
+  const { accounts, institutions } = await loadFinance(ownerId);
+  return accountChoices(accounts, institutions).filter(
+    (a) =>
+      ["savings", "current", "credit_card"].includes(a.type) &&
+      a.currency === "INR",
+  );
+}
+
+/** Statement senders, with when each was last checked. */
+export async function loadStatementSources(
+  ownerId: string,
+): Promise<StatementSourceRow[]> {
+  const now = new Date();
+  return (await listStatementSources(ownerId)).map(
+    ({ lastCheckedAt, ...source }) => ({
+      ...source,
+      lastChecked: lastCheckedAt ? when(lastCheckedAt, now) : null,
+    }),
+  );
 }

@@ -106,6 +106,10 @@ export type GmailAttachmentInfo = {
   filename: string;
   mimeType: string;
   size: number;
+  /** Where the file sits in the message; the same on every fetch. */
+  partId: string;
+  /** For `getGmailAttachment`. Gmail changes it between fetches, so don't store it. */
+  attachmentId: string;
 };
 
 export type GmailMessageDetail = GmailMessageSummary & {
@@ -257,6 +261,8 @@ export async function getGmailMessage(
         filename: part.filename,
         mimeType: part.mimeType ?? "application/octet-stream",
         size: part.body.size ?? 0,
+        partId: part.partId ?? "",
+        attachmentId: part.body.attachmentId,
       });
       return;
     }
@@ -275,6 +281,23 @@ export async function getGmailMessage(
     html,
     attachments,
   };
+}
+
+/** The bytes of one attachment, held in memory. */
+export async function getGmailAttachment(
+  accessToken: string,
+  messageId: string,
+  attachmentId: string,
+): Promise<Uint8Array> {
+  const { data } = await gmailGet<{ data?: string }>(
+    accessToken,
+    `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    new URLSearchParams(),
+  );
+  if (!data) {
+    throw new GmailApiError("Gmail sent no data for that attachment.", 502);
+  }
+  return new Uint8Array(Buffer.from(data, "base64url"));
 }
 
 /**

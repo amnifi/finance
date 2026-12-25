@@ -64,3 +64,8 @@ export const newFinanceCategoryRuleId = () => prefixedId("fcr");
 export const newFinanceSubscriptionId = () => prefixedId("fsb");
 export const newFinanceEmbeddingId = () => prefixedId("fev");
 export const newFinanceAssistantChatId = () => prefixedId("fch");
+export const newFinanceSecretId = () => prefixedId("fsc");
+export const newFinanceStatementSourceId = () => prefixedId("fss");
+export const newFinanceStatementId = () => prefixedId("fsm");
+export const newFinanceStatementLineId = () => prefixedId("fsn");
+export const newFinanceCheckAdjustmentId = () => prefixedId("fca");

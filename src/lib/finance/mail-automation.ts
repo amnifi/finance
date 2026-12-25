@@ -6,6 +6,7 @@ import {
   type FinanceTransaction,
   financeMailboxes,
   financeMailQueries,
+  financeStatementSources,
   financeTransactions,
   type MailSyncQueryLog,
 } from "@/lib/db/schema/finance";
@@ -20,6 +21,7 @@ import { changeStatus } from "./ledger";
 import { importMail } from "./mail-importer";
 import { mailPushConfig } from "./mail-push";
 import { parseMailGroup, ruleSenders, senderNamed } from "./mail-query";
+import { enqueueStatementCheck } from "./mail-queue";
 import { ACCESS_LOST_ERROR } from "./mail-rule-mode";
 import {
   type MailSyncOutcome,
@@ -28,6 +30,7 @@ import {
 } from "./mail-sync-log";
 import { MailboxNeedsReauthError, mailboxAccessToken } from "./mailboxes";
 import { loadScopeContext, sharingFor } from "./scope-store";
+import { CARD_SIDE_CONFIRMED } from "./settlement-match";
 
 /**
  * Imports new mail without anyone on the Mail page.
@@ -101,6 +104,40 @@ async function automatedOwners(): Promise<Set<string>> {
     .from(financeMailQueries)
     .where(eq(financeMailQueries.autoImport, true));
   return new Set(rows.map((r) => r.userId));
+}
+
+/** Owners with a statement sender that is on. */
+async function statementOwners(): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ userId: financeStatementSources.userId })
+    .from(financeStatementSources)
+    .where(eq(financeStatementSources.enabled, true));
+  return rows.map((r) => r.userId);
+}
+
+/**
+ * Asks for a check of each of the owner's statement senders. Never fails the
+ * sync: alerts matter more, and the next one asks again.
+ */
+async function queueStatementChecks(mailbox: FinanceMailbox): Promise<void> {
+  try {
+    const sources = await db
+      .select({ id: financeStatementSources.id })
+      .from(financeStatementSources)
+      .where(
+        and(
+          eq(financeStatementSources.userId, mailbox.userId),
+          eq(financeStatementSources.enabled, true),
+        ),
+      );
+    for (const source of sources) {
+      await enqueueStatementCheck(source.id, null);
+    }
+  } catch {
+    console.error(
+      `[mail] queueing the statement check for ${mailbox.id} failed`,
+    );
+  }
 }
 
 /**
@@ -203,6 +240,8 @@ async function confirmImported(
     for (const row of rows) {
       const sharing = sharingFor(scopeContext, row);
       if (holdReason(row, nearby, !sharing.ok) || !sharing.ok) continue;
+      // Its card was paid down already: confirming would do it again.
+      if (row.notes?.includes(CARD_SIDE_CONFIRMED)) continue;
       await changeStatus(tx, ownerId, row, "confirmed", sharing.sharing);
       done.push(row.id);
     }
@@ -275,6 +314,7 @@ export async function syncMailbox(
     .where(eq(financeMailboxes.id, mailboxId))
     .limit(1);
   if (mailbox?.status !== "active") return stats;
+  await queueStatementChecks(mailbox);
   const queries = await autoQueries(mailbox.userId);
   if (queries.length === 0) return stats;
 
@@ -457,7 +497,10 @@ export async function runQueries(
 
 /** Active mailboxes with something to sync, for the worker's poll. */
 export async function mailboxesToSync(): Promise<string[]> {
-  const owners = await automatedOwners();
+  const owners = new Set([
+    ...(await automatedOwners()),
+    ...(await statementOwners()),
+  ]);
   if (owners.size === 0) return [];
   const rows = await db
     .select({ id: financeMailboxes.id })

@@ -23,6 +23,7 @@ import { SearchSelect } from "@/components/ui/search-select";
 import type {
   FinanceCategory,
   FinanceTransactionDirection,
+  FinanceTransactionSource,
   FinanceTransactionType,
 } from "@/lib/db/schema/finance";
 import {
@@ -113,6 +114,7 @@ export type SheetFilterValues = {
   type?: FinanceTransactionType;
   direction?: FinanceTransactionDirection;
   status?: string;
+  source?: FinanceTransactionSource;
   month?: string;
   /** A pay cycle, by the month it is named for. */
   cycle?: string;
@@ -135,6 +137,7 @@ type Order = { sort: SheetSort; dir: SortDirection };
 
 /** Filters a row of the sheet can set, apart from the status above it. */
 const COLUMN_FILTERS = [
+  "source",
   "account",
   "category",
   "type",
@@ -151,6 +154,17 @@ const COLUMN_FILTERS = [
   "currency",
   "q",
 ] as const;
+
+/** Worded as the Source column stamps its rows. */
+const SOURCE_CHOICES: {
+  value: FinanceTransactionSource | "";
+  label: string;
+}[] = [
+  { value: "", label: "All" },
+  { value: "gmail", label: "Bank email" },
+  { value: "statement", label: "Statement" },
+  { value: "manual", label: "Manual" },
+];
 
 const STATUS_TABS = [
   { value: "", label: "All" },
@@ -634,10 +648,36 @@ export function SheetHeader({
             >
               Filter
             </span>
-            <span
-              aria-hidden="true"
-              className={cn("hidden lg:block", GRID_CELL)}
-            />
+            <div
+              className={cn(
+                "col-span-2 min-w-0 space-y-1 sm:col-span-1 lg:space-y-0 lg:p-1",
+                GRID_CELL,
+              )}
+            >
+              <label
+                htmlFor={`${id}-source`}
+                className="block text-xs font-semibold text-muted-foreground lg:sr-only"
+              >
+                Filter source
+              </label>
+              <SearchSelect
+                unstyled
+                id={`${id}-source`}
+                value={current.filters.source ?? ""}
+                onValueChange={(value) =>
+                  apply({
+                    source: (value || undefined) as
+                      | FinanceTransactionSource
+                      | undefined,
+                  })
+                }
+                className={cn(
+                  CONTROL_CLASS,
+                  current.filters.source && ACTIVE_CLASS,
+                )}
+                options={SOURCE_CHOICES}
+              />
+            </div>
             {BATCH_COLUMNS.map((column) => (
               <div
                 key={column}

@@ -11,11 +11,12 @@ import {
 import { newFinanceAccountId, newFinanceTransactionId } from "@/lib/ids";
 import { emptySyncStats, runQueries } from "./mail-automation";
 import { importMail } from "./mail-importer";
+import { cardSideNote } from "./settlement-match";
 
 vi.mock("./mail-importer", () => ({ importMail: vi.fn() }));
 
 /** One imported credit waiting for review, on an account of its own. */
-async function seedImported() {
+async function seedImported(notes: string | null = null) {
   const owner = randomUUID();
   await db
     .insert(user)
@@ -38,13 +39,18 @@ async function seedImported() {
     description: "Refund",
     status: "needs_review",
     source: "gmail",
+    notes,
   });
   return { owner, id };
 }
 
 /** The transaction's status after an auto-confirming rule imported it. */
-async function statusAfter(sender: string | null, senders: string[]) {
-  const { owner, id } = await seedImported();
+async function statusAfter(
+  sender: string | null,
+  senders: string[],
+  notes?: string,
+) {
+  const { owner, id } = await seedImported(notes);
   vi.mocked(importMail).mockResolvedValue({
     scanned: 1,
     imported: 1,
@@ -89,5 +95,15 @@ describe("confirming without review", () => {
 
   it("holds everything when the rule names no sender", async () => {
     expect(await statusAfter("alerts@bank.example", [])).toBe("needs_review");
+  });
+
+  it("holds a payment whose card side is already confirmed", async () => {
+    expect(
+      await statusAfter(
+        "alerts@bank.example",
+        ["bank.example"],
+        cardSideNote("needs_review"),
+      ),
+    ).toBe("needs_review");
   });
 });

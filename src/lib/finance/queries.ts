@@ -22,6 +22,7 @@ import {
   type FinanceSettlementItem,
   type FinanceTransaction,
   type FinanceTransactionDirection,
+  type FinanceTransactionSource,
   type FinanceTransactionStatus,
   type FinanceTransactionType,
   financeAccounts,
@@ -194,6 +195,8 @@ export type TransactionFilters = {
   status?: FinanceTransactionStatus;
   type?: FinanceTransactionType;
   direction?: FinanceTransactionDirection;
+  /** How the row got here: typed in, read from bank mail, or a statement. */
+  source?: FinanceTransactionSource;
   /** `YYYY-MM`, read in the finance zone. */
   month?: string;
   /** A window, `to` exclusive: a pay cycle. */
@@ -254,6 +257,7 @@ function transactionWhere(ownerId: string, filters: TransactionFilters): SQL {
     conditions.push(inArray(t.categoryId, filters.categoryIds));
   }
   if (filters.direction) conditions.push(eq(t.direction, filters.direction));
+  if (filters.source) conditions.push(eq(t.source, filters.source));
   if (filters.month) {
     conditions.push(
       gte(t.occurredAt, monthStart(filters.month)),

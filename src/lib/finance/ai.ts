@@ -1,4 +1,5 @@
 import { AiUnavailableError, chat, parseJsonAnswer } from "@/lib/ai/chat";
+import type { FinanceTransactionSource } from "@/lib/db/schema/finance";
 import { type CategoryLike, categoryPath } from "./categories";
 import {
   MAIL_FIELDS,
@@ -347,7 +348,7 @@ export type AiReviewItem = {
   amount: number;
   /** A stand-in such as "A1", never the account's name or number. */
   account: string | null;
-  source: "manual" | "gmail";
+  source: FinanceTransactionSource;
 };
 
 export type AiReviewInput = {
@@ -376,7 +377,12 @@ const item = (row: AiReviewItem) => ({
   direction: row.direction === "debit" ? "money out" : "money in",
   amount: formatMoney(row.amount),
   account: row.account,
-  source: row.source === "gmail" ? "bank email" : "typed by owner",
+  source:
+    row.source === "gmail"
+      ? "bank email"
+      : row.source === "statement"
+        ? "bank statement"
+        : "typed by owner",
 });
 
 /**

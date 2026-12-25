@@ -22,6 +22,7 @@ import {
 import type { AgentMessage } from "@/lib/ai/agent";
 import type { AssistantPendingCall } from "@/lib/finance/assistant-pending";
 import type { AiMailCondition } from "@/lib/finance/mail-query";
+import type { StatementReading } from "@/lib/finance/statement-types";
 import { organization, user } from "./auth";
 import { connectors } from "./connectors";
 import { googleConnections } from "./google";
@@ -140,7 +141,7 @@ export const financeAccountShareLevelEnum = pgEnum(
 
 export const financeTransactionSourceEnum = pgEnum(
   "finance_transaction_source",
-  ["manual", "gmail"],
+  ["manual", "gmail", "statement"],
 );
 
 /**
@@ -735,6 +736,241 @@ export const financeTransactions = pgTable(
     uniqueIndex("finance_transactions_account_reference_idx")
       .on(table.accountId, table.direction, table.reference)
       .where(sql`${table.reference} is not null`),
+  ],
+);
+
+/**
+ * A reusable password for password-protected statements, sealed under
+ * GOOGLE_TOKEN_ENCRYPTION_KEY. Owner-scoped and named, so several sources
+ * (or several statements of one bank) can share it. Never sent to the browser.
+ */
+export const financeSecrets = pgTable(
+  "finance_secrets",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** AES-256-GCM envelope (see `lib/finance/secrets.ts`). Never sent to the browser. */
+    valueEncrypted: text("value_encrypted").notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    unique("finance_secrets_user_name_key").on(table.userId, table.name),
+  ],
+);
+
+/**
+ * A bank's statement mail: which sender, and which account its statements
+ * belong to. `accountId` null means the account is found from the statement
+ * itself. Deleting a secret that a source uses is refused by the app, so the
+ * foreign key is `no action`: a user's delete then cascades to both tables in
+ * one statement, which `restrict` would block.
+ */
+export const financeStatementSources = pgTable(
+  "finance_statement_sources",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    sender: text("sender").notNull(),
+    /** Words the subject must contain, when one sender sends other mail too. */
+    subjectWords: text("subject_words"),
+    accountId: text("account_id").references(() => financeAccounts.id, {
+      onDelete: "cascade",
+    }),
+    secretId: text("secret_id").references(() => financeSecrets.id, {
+      onDelete: "no action",
+    }),
+    enabled: boolean("enabled").default(true).notNull(),
+    /** When a check of this sender's mail last finished. */
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    /** What that check couldn't do, in words for the owner. */
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("finance_statement_sources_user_idx").on(table.userId),
+    index("finance_statement_sources_secret_idx").on(table.secretId),
+  ],
+);
+
+export const financeStatementStatusEnum = pgEnum("finance_statement_status", [
+  "reading",
+  "needs_password",
+  "needs_account",
+  "unreadable",
+  "not_balanced",
+  "duplicate",
+  "failed",
+  "checked",
+  /** An account the owner doesn't want read. */
+  "skipped",
+]);
+
+/**
+ * One account's statement in a PDF read from a mailbox. A `duplicate` row keeps `fileHash`
+ * null, so the hash's unique key only ever covers the statement that was
+ * kept, and it is hidden from lists. Money here may be negative or zero: an
+ * overdrawn account's opening balance is a real figure.
+ */
+export const financeStatements = pgTable(
+  "finance_statements",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    sourceId: text("source_id").references(() => financeStatementSources.id, {
+      onDelete: "set null",
+    }),
+    mailboxId: text("mailbox_id").references(() => financeMailboxes.id, {
+      onDelete: "set null",
+    }),
+    gmailMessageId: text("gmail_message_id").notNull(),
+    partId: text("part_id").notNull(),
+    /** Which of the PDF's accounts, from 0 in printed order. */
+    section: integer("section").default(0).notNull(),
+    /** How a PDF of several accounts names this one: `Current account ··1234`. */
+    accountHint: text("account_hint"),
+    fileName: text("file_name").notNull(),
+    /** SHA-256 of the PDF bytes; the same statement reaching two mailboxes is kept once. */
+    fileHash: text("file_hash"),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    accountId: text("account_id").references(() => financeAccounts.id, {
+      onDelete: "cascade",
+    }),
+    status: financeStatementStatusEnum("status").notNull(),
+    error: text("error"),
+    /** What a refused read found; null once checked, or when no table was read. */
+    reading: jsonb("reading").$type<StatementReading>(),
+    periodStart: date("period_start", { mode: "string" }),
+    periodEnd: date("period_end", { mode: "string" }),
+    /** Minor units (paise). May be negative or zero. */
+    opening: bigint("opening", { mode: "number" }),
+    closing: bigint("closing", { mode: "number" }),
+    /** Entries the owner keeps though this statement lacks them. */
+    keptTransactionIds: text("kept_transaction_ids")
+      .array()
+      .default([])
+      .notNull(),
+    checkedAt: timestamp("checked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("finance_statements_user_message_part_key").on(
+      table.userId,
+      table.gmailMessageId,
+      table.partId,
+      table.section,
+    ),
+    uniqueIndex("finance_statements_user_hash_key")
+      .on(table.userId, table.fileHash, table.section)
+      .where(sql`${table.fileHash} is not null`),
+    index("finance_statements_user_received_idx").on(
+      table.userId,
+      table.receivedAt,
+    ),
+  ],
+);
+
+export const financeStatementLineOutcomeEnum = pgEnum(
+  "finance_statement_line_outcome",
+  ["matched", "added", "unclear", "before_tracking", "dismissed"],
+);
+
+/**
+ * One line of a statement, in the order the bank printed it. `amount` is
+ * always positive; `direction` says which way it went. `transactionId` is the
+ * recorded transaction the line was matched or added as, if any.
+ */
+export const financeStatementLines = pgTable(
+  "finance_statement_lines",
+  {
+    id: text("id").primaryKey(),
+    statementId: text("statement_id")
+      .notNull()
+      .references(() => financeStatements.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    day: date("day", { mode: "string" }).notNull(),
+    description: text("description").notNull(),
+    reference: text("reference"),
+    direction: financeTransactionDirectionEnum("direction").notNull(),
+    /** Minor units (paise), always positive. */
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    balanceAfter: bigint("balance_after", { mode: "number" }),
+    outcome: financeStatementLineOutcomeEnum("outcome").notNull(),
+    transactionId: text("transaction_id").references(
+      () => financeTransactions.id,
+      { onDelete: "set null" },
+    ),
+  },
+  (table) => [
+    unique("finance_statement_lines_statement_position_key").on(
+      table.statementId,
+      table.position,
+    ),
+    check("finance_statement_lines_amount_positive", sql`${table.amount} > 0`),
+    index("finance_statement_lines_transaction_idx").on(table.transactionId),
+  ],
+);
+
+/**
+ * What fixing an entry took out of a balance check, so changing the entry back
+ * puts it back. One with no check says only that an entry read from a statement
+ * was confirmed then: a check made since has counted it.
+ */
+export const financeCheckAdjustments = pgTable(
+  "finance_check_adjustments",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => financeAccounts.id, { onDelete: "cascade" }),
+    // Neither is a foreign key: undoing has to work after either row is gone.
+    transactionId: text("transaction_id").notNull(),
+    checkId: text("check_id"),
+    /** Minor units taken out of the check; money in is positive. */
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    /** The check's row, when nothing was left of it and it was removed. */
+    removedCheck: jsonb("removed_check").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    undoneAt: timestamp("undone_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("finance_check_adjustments_transaction_idx").on(
+      table.userId,
+      table.transactionId,
+    ),
+    index("finance_check_adjustments_check_idx").on(
+      table.userId,
+      table.checkId,
+    ),
   ],
 );
 
@@ -1642,3 +1878,10 @@ export type FinanceEmbedding = typeof financeEmbeddings.$inferSelect;
 export type FinanceEmbeddingSource =
   (typeof financeEmbeddingSourceEnum.enumValues)[number];
 export type FinanceAssistantChat = typeof financeAssistantChats.$inferSelect;
+export type FinanceSecret = typeof financeSecrets.$inferSelect;
+export type FinanceStatementSource =
+  typeof financeStatementSources.$inferSelect;
+export type FinanceStatement = typeof financeStatements.$inferSelect;
+export type FinanceStatementStatus =
+  (typeof financeStatementStatusEnum.enumValues)[number];
+export type FinanceStatementLine = typeof financeStatementLines.$inferSelect;

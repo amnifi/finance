@@ -463,6 +463,48 @@
       "when": 1798135789730,
       "tag": "0065_mail_import_dismissed",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1798197500373,
+      "tag": "0066_finance_statements",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798203822738,
+      "tag": "0067_salty_sir_ram",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798214430422,
+      "tag": "0068_statement_reading",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1798219384678,
+      "tag": "0069_statement_sections",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1798220506224,
+      "tag": "0070_statement_kept",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1798222246432,
+      "tag": "0071_check_adjustments",
+      "breakpoints": true
     }
   ]
 }

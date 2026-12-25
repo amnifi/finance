@@ -16,6 +16,11 @@ import {
   enqueueMailSync,
   MAIL_QUEUE,
   type MailSyncJob,
+  STATEMENT_QUEUE,
+  type StatementCheckJob,
+  type StatementJob,
+  type StatementJobName,
+  type StatementReadJob,
 } from "@/lib/finance/mail-queue";
 import { pruneMailSyncRuns } from "@/lib/finance/mail-sync-log";
 import { rematchTickedLines } from "@/lib/finance/settlement-rematch";
@@ -45,6 +50,7 @@ import {
   registerSchedulers,
   SETTLEMENT_REMATCH_INTERVAL_MS,
 } from "./queue";
+import { runStatementJob } from "./statement";
 
 /**
  * Background worker.
@@ -223,6 +229,24 @@ mailWorker.on("error", (error) => {
   console.error("[mail] queue error", error);
 });
 
+/** Statement checks and reads, one at a time, apart from the mail syncs. */
+const statementWorker = new Worker<StatementJob, void, StatementJobName>(
+  STATEMENT_QUEUE,
+  runStatementJob,
+  { connection: createRedis("bullmq"), concurrency: 1 },
+);
+
+statementWorker.on("failed", (job) => {
+  // A statement job's error could quote the statement, so only ids are said.
+  const data = job?.data as Partial<StatementCheckJob & StatementReadJob>;
+  console.error(
+    `[statements] ${job?.name ?? "job"} ${data?.statementId ?? data?.sourceId ?? "unknown"} failed`,
+  );
+});
+statementWorker.on("error", (error) => {
+  console.error("[statements] queue error", error);
+});
+
 /** Deletes a person's analytics after their account. */
 const analyticsWorker = new Worker<ForgetJob>(
   ANALYTICS_QUEUE,
@@ -249,6 +273,7 @@ async function shutdown(signal: string) {
   console.log(`[worker] ${signal} received, shutting down`);
   await worker.close();
   await mailWorker.close();
+  await statementWorker.close();
   await analyticsWorker.close();
   await queue.close();
   await closeMailQueue();
@@ -283,6 +308,7 @@ main().catch(async (error) => {
   console.error("[worker] fatal", error);
   await worker.close(true).catch(() => {});
   await mailWorker.close(true).catch(() => {});
+  await statementWorker.close(true).catch(() => {});
   await analyticsWorker.close(true).catch(() => {});
   await queue.close().catch(() => {});
   await closeMailQueue().catch(() => {});

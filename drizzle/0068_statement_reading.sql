@@ -1,0 +1,1 @@
+ALTER TABLE "finance_statements" ADD COLUMN "reading" jsonb;
