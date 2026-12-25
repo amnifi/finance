@@ -274,12 +274,32 @@ describe("day passes", () => {
     expect(out.lines).toEqual([unclear(0, "a", "b"), unclear(1, "a", "b")]);
   });
 
-  it("does not offer an unclear line's rows to a later group", () => {
-    const out = run(
-      [line({ position: 0 }), line({ position: 1, day: "2026-11-12" })],
-      [row({ id: "a" }), row({ id: "b" })],
-    );
-    expect(out.lines).toEqual([unclear(0, "a", "b"), missing(1)]);
+  describe("a line that could be a held payment", () => {
+    const held = [row({ id: "a" }), row({ id: "b" })];
+    const on = (day: string, reference: string | null = null) =>
+      line({ position: 1, day, reference });
+
+    it("is unclear with the rows an unclear line holds", () => {
+      const out = run([line(), on("2026-11-12")], held);
+      expect(out.lines).toEqual([unclear(0, "a", "b"), unclear(1, "a", "b")]);
+      expect(out.booksOnly).toEqual([]);
+    });
+
+    it("is missing when those rows are 4 days away", () => {
+      const out = run([line(), on("2026-11-14")], held);
+      expect(out.lines).toEqual([unclear(0, "a", "b"), missing(1)]);
+    });
+
+    it("is missing when the references differ", () => {
+      const rows = held.map((r) => ({ ...r, reference: "333333444444" }));
+      const out = run([line(), on("2026-11-12", "111111222222")], rows);
+      expect(out.lines).toEqual([unclear(0, "a", "b"), missing(1)]);
+    });
+
+    it("is never offered a row a line has matched", () => {
+      const out = run([line(), on("2026-11-12")], [row()]);
+      expect(out.lines).toEqual([matched(0, "r1"), missing(1)]);
+    });
   });
 });
 
@@ -508,6 +528,13 @@ describe("whole statements", () => {
       lines.push(line({ position: 100 + i, amount, day, direction: "credit" }));
     }
   }
+  // Two rows held by an unclear line, and a second line that could be either.
+  const amount = 900_000;
+  lines.push(
+    line({ position: 200, amount }),
+    line({ position: 201, amount, day: "2026-11-12" }),
+  );
+  rows.push(row({ id: "held-a", amount }), row({ id: "held-b", amount }));
   const mixed = (l: StatementLine[], r: BookRow[]) =>
     run(l, r, { accountIds: ["bank", "two"], trackedSince: "2026-11-10" });
 
@@ -527,6 +554,10 @@ describe("whole statements", () => {
     const expected = mixed(lines, rows);
     expect(lines.length).toBeGreaterThanOrEqual(30);
     expect(new Set(expected.lines.map((l) => l.outcome)).size).toBe(4);
+    expect(expected.lines.slice(-2)).toEqual([
+      unclear(200, "held-a", "held-b"),
+      unclear(201, "held-a", "held-b"),
+    ]);
     for (const seed of [1, 7, 2026]) {
       expect(mixed(shuffle(lines, seed), shuffle(rows, seed))).toEqual(
         expected,

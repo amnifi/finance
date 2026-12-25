@@ -57,6 +57,8 @@ type Leg = {
   reference: string | null;
   /** Matched, or named by an unclear line: not offered again. */
   taken: boolean;
+  /** Named by an unclear line, so which line it is stays open. */
+  held: boolean;
 };
 
 type Entry = { line: StatementLine; reference: string | null };
@@ -107,7 +109,13 @@ const byLine = (a: Entry, b: Entry) =>
 function legsOf(row: BookRow, accounts: ReadonlySet<string>): Leg[] {
   if (row.balanceCheck || row.mergedInto !== null) return [];
   const reference = usableReference(row.reference);
-  const leg = (side: Side): Leg => ({ row, side, reference, taken: false });
+  const leg = (side: Side): Leg => ({
+    row,
+    side,
+    reference,
+    taken: false,
+    held: false,
+  });
   const paid = row.accountId !== null && accounts.has(row.accountId);
   if (row.settledAccountId !== null && accounts.has(row.settledAccountId)) {
     return paid ? [leg("debit"), leg("credit")] : [leg("credit")];
@@ -151,7 +159,10 @@ export function matchStatement(input: {
     settle(entry, "matched", leg.row.id);
   };
   const unclear = (group: Entry[], choices: Leg[]) => {
-    for (const leg of choices) leg.taken = true;
+    for (const leg of choices) {
+      leg.taken = true;
+      leg.held = true;
+    }
     const named = choices.map((leg) => leg.row).sort(byRow);
     const candidates = [...new Set(named.map((row) => row.id))];
     for (const entry of group) {
@@ -159,12 +170,13 @@ export function matchStatement(input: {
     }
   };
 
-  /** The free legs each waiting line could be, by `fits`. */
-  const reach = (tier: Leg[], fits: (entry: Entry, leg: Leg) => boolean) => {
-    const free = tier.filter((leg) => !leg.taken);
+  const free = (tier: Leg[]) => tier.filter((leg) => !leg.taken);
+
+  /** The legs of `open` each waiting line could be, by `fits`. */
+  const reach = (open: Leg[], fits: (entry: Entry, leg: Leg) => boolean) => {
     const found = new Map<Entry, Leg[]>();
     for (const entry of waiting()) {
-      const mine = free.filter(
+      const mine = open.filter(
         (leg) => leg.side === entry.line.direction && fits(entry, leg),
       );
       if (mine.length > 0) found.set(entry, mine);
@@ -175,7 +187,7 @@ export function matchStatement(input: {
   /** Pass 1: a reference that fits one line and one row, on any day. */
   const byReference = (tier: Leg[]) => {
     const found = reach(
-      tier,
+      free(tier),
       (entry, leg) =>
         sameReference(entry.reference, leg.reference) &&
         sameAmount(entry.line, leg.row),
@@ -197,7 +209,7 @@ export function matchStatement(input: {
    */
   const byDay = (tier: Leg[], window: number) => {
     const found = reach(
-      tier,
+      free(tier),
       (entry, leg) =>
         sameAmount(entry.line, leg.row) &&
         daysApart(entry, leg) <= window &&
@@ -253,11 +265,22 @@ export function matchStatement(input: {
     byDay(tier, WINDOW_DAYS);
   }
 
+  // A group with more rows than lines leaves a payment over, and it may be a
+  // line outside the group.
+  const spare = reach(
+    legs.filter((leg) => leg.held && leg.row.status !== "ignored"),
+    (entry, leg) =>
+      sameAmount(entry.line, leg.row) &&
+      daysApart(entry, leg) <= WINDOW_DAYS &&
+      !differentPayments(entry.reference, leg.reference),
+  );
+  for (const [entry, choices] of spare) unclear([entry], choices);
+
   // What is left may still be recorded: a foreign charge at another rate, or a
   // reference on several rows that are all too far off to pair by day. Lines
   // are looked at together, so two can name the same row.
   const doubtful = reach(
-    legs,
+    free(legs),
     (entry, leg) =>
       couldBeForeign(entry, leg) ||
       (sameReference(entry.reference, leg.reference) &&
