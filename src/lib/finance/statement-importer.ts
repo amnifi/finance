@@ -69,7 +69,7 @@ import {
   holdOn,
   openSides,
 } from "./statement-claims";
-import { extractStatement, verifyStatement } from "./statement-extract";
+import { extractStatement } from "./statement-extract";
 import type { BookRow, LineMatch } from "./statement-match";
 import { type PdfRead, readPdf } from "./statement-pdf";
 import { findStatementAccount, statementTable } from "./statement-text";
@@ -625,11 +625,7 @@ async function read(statement: FinanceStatement): Promise<void> {
   const kind = account.type === "credit_card" ? "card" : "bank";
   const extracted = await extractStatement(ownerId, table, kind);
   if (!extracted.ok) {
-    return settle(statement, "unreadable", extracted.reason, account.id);
-  }
-  const unbalanced = verifyStatement(extracted.statement, kind);
-  if (unbalanced) {
-    return settle(statement, "not_balanced", unbalanced, account.id);
+    return settle(statement, extracted.kind, extracted.reason, account.id);
   }
   await write(statement, account.id, extracted.statement);
 }

@@ -580,38 +580,30 @@ describe("reading a statement", () => {
     ).toEqual([]);
   });
 
-  it("writes nothing when the statement does not add up", async () => {
-    const s = await setup();
-    vi.mocked(extractStatement).mockResolvedValue({
-      ok: true,
-      statement: { ...BANK, closing: 1_475_100 },
-    });
+  it.each([
+    ["not_balanced", "The lines don't add up to the closing balance."],
+    ["unreadable", "No transactions were found."],
+  ] as const)(
+    "writes nothing for a statement that is %s, and says why",
+    async (kind, reason) => {
+      const s = await setup();
+      vi.mocked(extractStatement).mockResolvedValue({
+        ok: false,
+        reason,
+        kind,
+      });
 
-    const id = await readOne(s);
+      const id = await readOne(s);
 
-    expect(await statement(id)).toMatchObject({
-      status: "not_balanced",
-      error: expect.stringContaining("₹1.00"),
-    });
-    expect(await linesOf(id)).toEqual([]);
-    expect(await booksOf(s.owner)).toEqual([]);
-  });
-
-  it("says why a statement the model could not be checked on is unreadable", async () => {
-    const s = await setup();
-    vi.mocked(extractStatement).mockResolvedValue({
-      ok: false,
-      reason: "No transactions were found.",
-    });
-
-    const id = await readOne(s);
-
-    expect(await statement(id)).toMatchObject({
-      status: "unreadable",
-      error: "No transactions were found.",
-    });
-    expect(await booksOf(s.owner)).toEqual([]);
-  });
+      expect(await statement(id)).toMatchObject({
+        status: kind,
+        error: reason,
+        accountId: s.account,
+      });
+      expect(await linesOf(id)).toEqual([]);
+      expect(await booksOf(s.owner)).toEqual([]);
+    },
+  );
 
   it("calls a scanned PDF unreadable, and a huge one without fetching it", async () => {
     const s = await setup();
