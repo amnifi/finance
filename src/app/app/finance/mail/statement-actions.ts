@@ -1,6 +1,6 @@
 "use server";
 
-import { and, asc, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
@@ -26,7 +26,8 @@ import {
   deleteSecret,
   updateSecret,
 } from "@/lib/finance/secrets";
-import { poolMembersOf } from "@/lib/finance/settlement-link";
+import { lockAccounts, poolMembersOf } from "@/lib/finance/settlement-link";
+import { bothSides, sidesOf } from "@/lib/finance/statement-claims";
 import {
   addStatementLine,
   compareStatement,
@@ -35,6 +36,7 @@ import {
   loadHolds,
   recheckStatement,
   releaseLines,
+  STATEMENT_ACCOUNTS,
 } from "@/lib/finance/statement-importer";
 import { WINDOW_DAYS } from "@/lib/finance/statement-match";
 import { newFinanceStatementSourceId } from "@/lib/ids";
@@ -164,7 +166,7 @@ async function accountProblem(
       and(eq(financeAccounts.userId, ownerId), eq(financeAccounts.id, id)),
     );
   if (!account) return "That account is gone.";
-  const reads = ["savings", "current", "credit_card"].includes(account.type);
+  const reads = STATEMENT_ACCOUNTS.includes(account.type);
   return reads && account.currency === "INR"
     ? null
     : "Choose a savings account, current account or credit card in rupees.";
@@ -712,17 +714,7 @@ async function matchLine(
     const accounts = await poolMembersOf(tx, ownerId, statement.accountId);
     // Another statement of the account locks the same rows, in the importer's
     // order, so one transaction can't be given to two lines.
-    await tx
-      .select({ id: financeAccounts.id })
-      .from(financeAccounts)
-      .where(
-        and(
-          eq(financeAccounts.userId, ownerId),
-          inArray(financeAccounts.id, accounts),
-        ),
-      )
-      .orderBy(asc(financeAccounts.id))
-      .for("no key update");
+    await lockAccounts(tx, ownerId, accounts);
 
     const [row] = await tx
       .select()
@@ -735,21 +727,11 @@ async function matchLine(
       );
     if (!row || row.balanceCheck || row.mergedInto)
       return { problem: NOT_THIS_LINE };
-    const paid = row.accountId !== null && accounts.includes(row.accountId);
-    const received =
-      row.settledAccountId !== null && accounts.includes(row.settledAccountId);
     // A transfer between two pooled cards is a line on each side.
-    const bothSides = paid && received;
+    const two = bothSides(accounts, row);
     if (!candidates) {
-      const sides = bothSides
-        ? ["debit", "credit"]
-        : received
-          ? ["credit"]
-          : paid
-            ? [row.direction]
-            : [];
       const fits =
-        sides.includes(current.direction) &&
+        sidesOf(accounts, row).includes(current.direction) &&
         row.currency === "INR" &&
         row.amount === current.amount &&
         Math.abs(daysBetween(current.day, financeDayKey(row.occurredAt))) <=
@@ -767,7 +749,7 @@ async function matchLine(
           eq(financeStatementLines.statementId, current.statementId),
           eq(financeStatementLines.transactionId, row.id),
           ne(financeStatementLines.id, current.id),
-          bothSides
+          two
             ? eq(financeStatementLines.direction, current.direction)
             : undefined,
         ),

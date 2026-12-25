@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   eq,
   gte,
   inArray,
@@ -62,6 +63,30 @@ export async function lockPayments(
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(${`payments:${ownerId}:${accountId}`}, 0))`,
   );
+}
+
+/**
+ * Locks accounts so that whatever adds or claims their payments takes turns.
+ * In id order, so two callers never wait on each other. Taken after a
+ * statement's row lock, where there is one.
+ */
+export async function lockAccounts(
+  tx: Tx,
+  ownerId: string,
+  accountIds: string[],
+): Promise<void> {
+  await tx
+    .select({ id: financeAccounts.id })
+    .from(financeAccounts)
+    .where(
+      and(
+        eq(financeAccounts.userId, ownerId),
+        inArray(financeAccounts.id, accountIds),
+      ),
+    )
+    .orderBy(asc(financeAccounts.id))
+    // Not `update`: that would also stall an alert importing its row.
+    .for("no key update");
 }
 
 function asPaymentRow(row: FinanceTransaction): PaymentRow {

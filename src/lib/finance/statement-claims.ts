@@ -33,7 +33,7 @@ export type Holder = Claim & {
 type Legs = { accountId: string | null; settledAccountId: string | null };
 
 /** The sides of a row that these accounts' statement would print. */
-function sidesOf(
+export function sidesOf(
   accountIds: string[],
   row: Legs & { direction: Direction },
 ): Direction[] {
@@ -45,7 +45,7 @@ function sidesOf(
 }
 
 /** Whether a row is a line on each side for these accounts. */
-function bothSides(accountIds: string[], row: Legs): boolean {
+export function bothSides(accountIds: string[], row: Legs): boolean {
   return (
     row.accountId !== null &&
     accountIds.includes(row.accountId) &&

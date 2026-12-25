@@ -61,7 +61,11 @@ import { enqueueStatementRead } from "./mail-queue";
 import { MailboxNeedsReauthError, mailboxAccessToken } from "./mailboxes";
 import { financeDayKey } from "./model";
 import { openSecret } from "./secrets";
-import { pairCardCredits, poolMembersOf } from "./settlement-link";
+import {
+  lockAccounts,
+  pairCardCredits,
+  poolMembersOf,
+} from "./settlement-link";
 import {
   type Claim,
   compare,
@@ -85,7 +89,8 @@ const SCAN_MAX = 1000;
 const PDF_MAX_BYTES = 10 * 1024 * 1024;
 /** How far either side of the period a transaction can be a line of it. */
 const BOOK_DAYS = 10;
-const STATEMENT_ACCOUNTS: FinanceAccountType[] = [
+/** The kinds of account a statement can be for. */
+export const STATEMENT_ACCOUNTS: FinanceAccountType[] = [
   "savings",
   "current",
   "credit_card",
@@ -792,7 +797,6 @@ async function loadBooks(reader: Reader, target: Target): Promise<BookRow[]> {
   }));
 }
 
-/** The side of a row that a line of some statement holds. */
 /**
  * What statements of these accounts other than `statementId` already hold.
  * `accountIds` is the statement's account, or every card sharing its bill.
@@ -1081,18 +1085,7 @@ async function lock(
       ),
     )
     .for("update");
-  await tx
-    .select({ id: financeAccounts.id })
-    .from(financeAccounts)
-    .where(
-      and(
-        eq(financeAccounts.userId, statement.userId),
-        inArray(financeAccounts.id, accountIds),
-      ),
-    )
-    .orderBy(asc(financeAccounts.id))
-    // Not `update`: that would also stall an alert importing its row.
-    .for("no key update");
+  await lockAccounts(tx, statement.userId, accountIds);
   return row?.status ?? null;
 }
 
