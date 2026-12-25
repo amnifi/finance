@@ -6,8 +6,8 @@
 
 import { getDocumentProxy } from "unpdf";
 
-const MAX_BYTES = 10 * 1024 * 1024;
-const MAX_PAGES = 100;
+export const MAX_BYTES = 10 * 1024 * 1024;
+export const MAX_PAGES = 100;
 /** Caps on what one file may make us hold: far beyond any real statement. */
 const MAX_ITEMS = 200_000;
 const MAX_CHARS = 5_000_000;
@@ -190,7 +190,8 @@ function toRows(items: Item[]): Item[][] {
 
 const finite = (value: number) => (Number.isFinite(value) ? value : 0);
 
-function failure(error: unknown): PdfRead {
+/** What pdf.js refused a file for. */
+export function pdfFailure(error: unknown): Extract<PdfRead, { ok: false }> {
   if (error instanceof Error && error.name === "PasswordException") {
     // pdf.js: code 1 asks for a password, 2 refuses the one given.
     const wrong = "code" in error && error.code === 2;
@@ -268,7 +269,7 @@ export async function readPdf(
       ? { ok: true, lines }
       : { ok: false, reason: "no_text" };
   } catch (error) {
-    return failure(error);
+    return pdfFailure(error);
   } finally {
     await pdf?.loadingTask.destroy();
   }

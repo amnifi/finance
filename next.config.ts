@@ -29,6 +29,10 @@ const nextConfig: NextConfig = {
   /* config options here */
   reactCompiler: true,
   poweredByHeader: false,
+  // Statement pages are drawn with a native module, and unpdf finds the fonts
+  // a PDF doesn't carry beside the installed pdfjs-dist: neither survives
+  // being bundled.
+  serverExternalPackages: ["@napi-rs/canvas", "pdfjs-dist", "unpdf"],
   // `next dev` prints every Server Action's arguments by default, which would
   // put a saved statement password in the terminal.
   logging: { serverFunctions: false },

@@ -45,12 +45,7 @@ import {
   financeStatements,
   financeTransactions,
 } from "@/lib/db/schema/finance";
-import {
-  GmailApiError,
-  getGmailAttachment,
-  getGmailMessage,
-  listGmailMessageIds,
-} from "@/lib/google/gmail";
+import { getGmailMessage, listGmailMessageIds } from "@/lib/google/gmail";
 import { newFinanceStatementId, newFinanceStatementLineId } from "@/lib/ids";
 import { aiLimitWait } from "./ai-limit";
 import { addDays, fromWallClock } from "./cycle";
@@ -65,7 +60,6 @@ import { ruleToGmail, senderNamed } from "./mail-query";
 import { enqueueStatementRead } from "./mail-queue";
 import { MailboxNeedsReauthError, mailboxAccessToken } from "./mailboxes";
 import { financeDayKey } from "./model";
-import { openSecret } from "./secrets";
 import {
   lockAccounts,
   pairCardCredits,
@@ -80,8 +74,15 @@ import {
   openSides,
 } from "./statement-claims";
 import { extractStatement } from "./statement-extract";
+import {
+  filePassword,
+  gmailProblem,
+  pdfProblem,
+  senderOf,
+  statementFile,
+} from "./statement-file";
 import type { BookRow, LineMatch } from "./statement-match";
-import { type PdfRead, readPdf } from "./statement-pdf";
+import { readPdf } from "./statement-pdf";
 import { findStatementAccount, statementTable } from "./statement-text";
 import type {
   Statement,
@@ -95,8 +96,6 @@ export { type Holder, holdOn };
 const CHECK_MAX = 24;
 /** How far down a search's results a check looks. */
 const SCAN_MAX = 1000;
-/** `readPdf`'s own limit, checked here first so the file is never fetched. */
-const PDF_MAX_BYTES = 10 * 1024 * 1024;
 /** How far either side of the period a transaction can be a line of it. */
 const BOOK_DAYS = 10;
 /** The kinds of account a statement can be for. */
@@ -107,29 +106,6 @@ export const STATEMENT_ACCOUNTS: FinanceAccountType[] = [
 ];
 /** A bank's stars or Xs over part of a number: not a reference to record. */
 const MASKED = /[*\u2022]|x{4,}|xx+\d|\dxx+/i;
-
-const TOO_LARGE =
-  "This PDF is larger than 10 MB or 100 pages, so it wasn't read.";
-
-const PDF_PROBLEMS: Record<
-  Extract<PdfRead, { ok: false }>["reason"],
-  [FinanceStatementStatus, string]
-> = {
-  password_needed: [
-    "needs_password",
-    "This PDF needs a password. Choose a saved password for this sender.",
-  ],
-  password_wrong: [
-    "needs_password",
-    "The saved password didn't open this PDF. Update it, then read the statement again.",
-  ],
-  too_large: ["unreadable", TOO_LARGE],
-  no_text: [
-    "unreadable",
-    "This PDF has no text to read. Scanned statements aren't supported.",
-  ],
-  unreadable: ["unreadable", "This PDF couldn't be opened. It may be damaged."],
-};
 
 // ---------------------------------------------------------------- checking
 
@@ -162,10 +138,6 @@ function statementQuery(
       .flatMap((word) => term("subject", word) ?? []),
     window,
   ].join(" ");
-}
-
-function senderOf(source: FinanceStatementSource): string {
-  return source.sender.trim().toLowerCase().replace(/^\*?@/, "");
 }
 
 /** What one check of a sender has done, across mailboxes. */
@@ -457,13 +429,10 @@ function failureReason(error: unknown): string {
   if (error instanceof AiUnavailableError) {
     return "The AI model wasn't available. Read this statement again later.";
   }
-  if (error instanceof MailboxNeedsReauthError) {
-    return "Reconnect the Gmail account this came from, then read it again.";
-  }
-  if (error instanceof GmailApiError && error.status === 404) {
-    return "This email is no longer in the Gmail account.";
-  }
-  return "Something went wrong while reading this statement. Try again.";
+  return (
+    gmailProblem(error) ??
+    "Something went wrong while reading this statement. Try again."
+  );
 }
 
 /** The owner's hourly AI limit is used up; the read waits `waitMs`. */
@@ -514,85 +483,13 @@ export async function readStatement(
 
 async function read(statement: FinanceStatement): Promise<void> {
   const ownerId = statement.userId;
-  const [source] = statement.sourceId
-    ? await db
-        .select()
-        .from(financeStatementSources)
-        .where(
-          and(
-            eq(financeStatementSources.id, statement.sourceId),
-            eq(financeStatementSources.userId, ownerId),
-          ),
-        )
-    : [];
-  if (!source) {
-    return settle(
-      statement,
-      "failed",
-      "The sender this statement was read for was removed.",
-    );
-  }
-  const [mailbox] = statement.mailboxId
-    ? await db
-        .select()
-        .from(financeMailboxes)
-        .where(
-          and(
-            eq(financeMailboxes.id, statement.mailboxId),
-            eq(financeMailboxes.userId, ownerId),
-          ),
-        )
-    : [];
-  if (!mailbox) {
-    return settle(
-      statement,
-      "failed",
-      "The Gmail account this statement came from was removed.",
-    );
-  }
-
-  const token = await mailboxAccessToken(mailbox);
-  const message = await getGmailMessage(token, statement.gmailMessageId);
-  const from = message.verifiedFrom;
-  if (!from || !senderNamed(from, [senderOf(source)])) {
-    return settle(
-      statement,
-      "failed",
-      "Gmail couldn't verify that this email came from the sender, so it wasn't read.",
-    );
-  }
-  // By part: Gmail's attachment ids change from one fetch to the next.
-  const attachment = message.attachments.find(
-    (a) => a.partId === statement.partId,
-  );
-  if (!attachment) {
-    return settle(statement, "unreadable", "The PDF is not on this email.");
-  }
-  if (attachment.size > PDF_MAX_BYTES) {
-    return settle(statement, "unreadable", TOO_LARGE);
-  }
-  const bytes = await getGmailAttachment(
-    token,
-    message.id,
-    attachment.attachmentId,
-  );
+  const file = await statementFile(statement);
+  if (!file.ok) return settle(statement, ...file.problem);
+  const { bytes, source, mailbox } = file;
   if (!(await claimFile(statement, bytes))) return;
 
-  const password = source.secretId
-    ? await openSecret(ownerId, source.secretId)
-    : null;
-  const pdf = await readPdf(bytes, password);
-  if (!pdf.ok) {
-    // A password is chosen, but it no longer decrypts.
-    if (pdf.reason === "password_needed" && source.secretId) {
-      return settle(
-        statement,
-        "needs_password",
-        "The saved password can't be opened any more. Under Secrets, enter it again.",
-      );
-    }
-    return settle(statement, ...PDF_PROBLEMS[pdf.reason]);
-  }
+  const pdf = await readPdf(bytes, await filePassword(source));
+  if (!pdf.ok) return settle(statement, ...pdfProblem(pdf.reason, source));
 
   const accounts = await db
     .select({

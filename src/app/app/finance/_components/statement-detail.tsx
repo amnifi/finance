@@ -40,6 +40,7 @@ import { AccountField } from "./form-dialog";
 import { SECRETS_HREF, STATEMENTS_HREF } from "./mail-tabs";
 import { type SecretOption, SecretPicker } from "./secret-form";
 import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
+import { StatementPages } from "./statement-pages";
 import { StatementReadingView } from "./statement-reading";
 import {
   attempt,
@@ -223,6 +224,8 @@ export function StatementDetailView({
           }}
         />
       ) : null}
+
+      {isReading(statement) ? null : <StatementPages id={statement.id} />}
 
       {statement.reading ? (
         <StatementReadingView reading={statement.reading} />
