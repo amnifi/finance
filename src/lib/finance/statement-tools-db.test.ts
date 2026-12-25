@@ -553,6 +553,10 @@ describe("statement tools: statements", () => {
     await seedLine(person, statementId, 4, {
       amount: 2500,
       outcome: "matched",
+      transactionId: await seedTransaction(person, accountId, {
+        amount: 2500,
+        status: "confirmed",
+      }),
     });
 
     const data = await page(person, { id: statementId });
@@ -635,6 +639,74 @@ describe("statement tools: statements", () => {
         mayBeNext: false,
       }),
     ]);
+  });
+
+  it("counts a line whose transaction was deleted as needing the owner", async () => {
+    const person = await seedPerson();
+    const { accountId, statementId } = await seedChecked(person);
+    const waiting = await seedTransaction(person, accountId);
+    const added = await seedLine(person, statementId, 1, {
+      outcome: "added",
+      transactionId: waiting,
+    });
+    const lostMatch = await seedLine(person, statementId, 2, {
+      outcome: "matched",
+    });
+    const unclear = await seedLine(person, statementId, 3, {});
+    const lostAdd = await seedLine(person, statementId, 4, {
+      outcome: "added",
+    });
+
+    const data = await page(person, { id: statementId });
+    // With the unclear lines, ahead of those waiting for review.
+    expect(lineIds([data])).toEqual([lostMatch, unclear, lostAdd, added]);
+    expect(data.total).toBe(4);
+    expect(findTool("get_statement")?.description).toMatch(
+      /unclear lines and added or matched lines whose transaction was deleted/,
+    );
+  });
+
+  it("pages through every candidate of one line", async () => {
+    const person = await seedPerson();
+    const { accountId, statementId } = await seedChecked(person);
+    const rows: string[] = [];
+    for (let i = 0; i < 23; i++) {
+      rows.push(await seedTransaction(person, accountId, { amount: 125050 }));
+    }
+    const lineId = await seedLine(person, statementId, 1, {});
+
+    type Line = { candidates: { id: string }[]; candidatesTotal?: number };
+    const listed = await page(person, { id: statementId });
+    const first = listed.lines[0] as unknown as Line;
+    expect(first.candidates).toHaveLength(10);
+    expect(first.candidatesTotal).toBe(23);
+
+    const pages = await allPages(person, { id: statementId, lineId });
+    expect(pages.map((p) => [p.total, p.offset])).toEqual([
+      [23, 0],
+      [23, 10],
+      [23, 20],
+    ]);
+    expect(
+      pages
+        .flatMap((p) => (p.lines[0] as unknown as Line).candidates)
+        .map((c) => c.id)
+        .toSorted(),
+    ).toEqual(rows.toSorted());
+
+    const other = await seedChecked(person);
+    const wrong = await call(person, "get_statement", {
+      id: other.statementId,
+      lineId,
+    });
+    expect(wrong).toMatchObject({ error: true });
+    expect(findTool("get_statement")?.description).toMatch(/candidatesTotal/);
+  });
+
+  it("names every count and flag of the list in its description", () => {
+    const description = findTool("list_statements")?.description;
+    expect(description).toMatch(/addedToReview/);
+    expect(description).toMatch(/mailboxRemoved/);
   });
 
   it("reaches every outcome through the selector", async () => {
@@ -1011,27 +1083,55 @@ describe("statement tools: approval cards", () => {
     ]);
   });
 
-  it("shows nothing about another owner's line, statement or transaction", async () => {
+  it("says not found for a missing or another owner's id", async () => {
     const owner = await seedPerson();
     const other = await seedPerson();
     const { accountId, statementId } = await seedChecked(owner);
     const transactionId = await seedTransaction(owner, accountId);
     const lineId = await seedLine(owner, statementId, 1, {});
+    const secretId = await seedSecret(owner);
+    const sourceId = await seedSource(owner);
 
-    const resolve = await describeCall(
-      "resolve_statement_line",
-      { lineId, transactionId },
-      other.id,
-    );
-    expect(resolve.details.map((d) => d.value)).toEqual([
-      lineId,
-      transactionId,
-    ]);
+    const cards = [
+      ["resolve_statement_line", { lineId, transactionId }],
+      ["retry_statement", { id: statementId, accountId, secretId }],
+      ["recheck_statement", { id: "no-such-statement" }],
+      ["delete_secret", { id: secretId }],
+      ["delete_statement_source", { id: sourceId }],
+      ["check_older_statements", { sourceId }],
+    ] as const;
+    for (const [name, input] of cards) {
+      const card = await describeCall(name, { ...input }, other.id);
+      expect(
+        card.details.map((d) => d.value),
+        name,
+      ).toEqual(Object.keys(input).map(() => "not found"));
+    }
+  });
+
+  it("keeps a card's file name and description to one short line", async () => {
+    const person = await seedPerson();
+    const long = `first\n\tsecond ${"x".repeat(200)}`;
+    const statementId = await seedStatement(person, "unreadable", {
+      fileName: long,
+    });
+    const { statementId: checked } = await seedChecked(person);
+    const lineId = await seedLine(person, checked, 1, { description: long });
+    const shortened = `first second ${"x".repeat(67)}`;
+
     const retry = await describeCall(
       "retry_statement",
       { id: statementId },
-      other.id,
+      person.id,
     );
-    expect(retry.details.map((d) => d.value)).toEqual([statementId]);
+    expect(retry.details[0].value).toBe(`${shortened} · received 2026-12-02`);
+    const resolve = await describeCall(
+      "resolve_statement_line",
+      { lineId, action: "add" },
+      person.id,
+    );
+    expect(resolve.details[0].value).toBe(
+      `2026-12-03 · ${shortened} · ₹1250.50 out`,
+    );
   });
 });

@@ -2426,7 +2426,10 @@ export async function describeCall(
     if (value === null) return "none";
     if (Array.isArray(value)) return value.map((v) => show(key, v)).join("\n");
     if (typeof value === "string" && (key === "id" || /Id$|^ids$/.test(key))) {
-      return named(value);
+      // A statement tool's card never shows a bare id.
+      return STATEMENT_TOOLS.some((t) => t.name === name)
+        ? (names.get(value) ?? "not found")
+        : named(value);
     }
     if (
       typeof value === "number" &&
