@@ -6,7 +6,13 @@
  * figures of balance and period lines. Everything else is dropped.
  */
 
-import { DATE_SOURCE, MONEY_SOURCE, masker, numbersIn } from "./statement-mask";
+import {
+  DATE_SOURCE,
+  MONEY_SOURCE,
+  masker,
+  numbersIn,
+  type Span,
+} from "./statement-mask";
 import type { PdfLine } from "./statement-pdf";
 
 /** Wrapped lines of narration that may follow a row. */
@@ -613,10 +619,60 @@ function tableOf(
   return kept;
 }
 
+/** Where the money words of the headings stand. */
+const moneySpans = ({ pages }: Layout): Span[] =>
+  pages.flatMap(({ lines, headings }) =>
+    [...headings]
+      .filter((i) => !SUMMARY_BOX.test(lines[i]))
+      .flatMap((i) =>
+        [...lines[i].matchAll(MONEY_COLUMNS)].map((m) => ({
+          start: m.index,
+          end: m.index + m[0].length,
+        })),
+      ),
+  );
+
+/**
+ * A line with its personal details hidden. In whole rupees only the columns
+ * tell a figure from part of a number, so the figures of a row or a balance
+ * line that stand under a money heading are left alone. Null when a row's last
+ * figure would still be hidden: it can't be told which it is.
+ */
+function hidden(
+  text: string,
+  mask: ReturnType<typeof masker>,
+  money: Span[],
+): string | null {
+  const isRow = ROW_START.test(text);
+  if (MONEY.test(text) || !(isRow || text.search(LABEL) >= 0)) {
+    return mask(text);
+  }
+  const figures = [...text.matchAll(WHOLES)].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+  }));
+  // At most an amount and a balance, so a number before them is never kept.
+  const columns = figures
+    .slice(-2)
+    .filter(({ start, end }) =>
+      money.some(
+        (heading) =>
+          start <= heading.end + COLUMN_SLACK &&
+          end >= heading.start - COLUMN_SLACK,
+      ),
+    );
+  const sent = mask(text, columns);
+  const last = figures.at(-1);
+  const lost =
+    isRow && last && !sent.endsWith(text.slice(last.start).trimEnd());
+  return lost ? null : sent;
+}
+
 /**
  * The statement's table, page by page, with the owner's details hidden. Empty,
- * so that nothing is sent, when there is no table heading or no row, or when
- * any row would have to be left out.
+ * so that nothing is sent, when there is no table heading or no row, when any
+ * row would have to be left out, or when a row's figure can't be told from a
+ * number to be hidden.
  */
 export function statementTable(
   lines: PdfLine[],
@@ -629,7 +685,8 @@ export function statementTable(
   const header = headerOf(layout);
   const mask = masker(header, owner);
   const repeats = repeatOf(header);
-  return pages
+  const money = moneySpans(layout);
+  const sent = pages
     .flatMap((page, number) =>
       tableOf(
         page,
@@ -637,5 +694,6 @@ export function statementTable(
         repeats,
       ),
     )
-    .map(mask);
+    .map((text) => hidden(text, mask, money));
+  return sent.every((line) => line !== null) ? sent : [];
 }

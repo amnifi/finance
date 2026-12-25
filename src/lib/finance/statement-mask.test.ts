@@ -101,3 +101,91 @@ describe("numbersIn", () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 });
+
+describe("any separator", () => {
+  it.each([
+    ["slashes", "4111/1111/1111/4321"],
+    ["non-breaking spaces", "4111\u00a01111\u00a01111\u00a04321"],
+    ["thin spaces", "4111\u20091111\u20091111\u20094321"],
+    ["en dashes", "4111\u20131111\u20131111\u20134321"],
+    ["minus signs", "4111\u22121111\u22121111\u22124321"],
+    ["a starred tail after a slash", "XXXX/XXXX/XXXX/1234"],
+  ])("hides a card number set apart by %s", (_, number) => {
+    expect(mask(`TRF ${number}${far}250.00`).replace(/ +/g, " ")).toBe(
+      "TRF [hidden] 250.00",
+    );
+  });
+
+  it("hides all of a labelled number with slashes", () => {
+    expect(mask("A/c No: 4111/1111/1111/4321")).toBe("A/c No: [hidden]");
+  });
+
+  it("finds a header number again with slashes in it", () => {
+    const known = masker(["Ref 50100012341234"], { name: "", emails: [] });
+    expect(known("TRF 501/0001/234/1234")).toBe("TRF [hidden]");
+  });
+});
+
+describe("short groups", () => {
+  it.each([
+    "501 001 234 123 4",
+    groups("501", "001", "234", "123", "4"),
+    groups("50", "10", "00", "12", "34", "12"),
+    "50100 01234 12340",
+    groups("987", "654", "321"),
+  ])("hides %j", (number) => {
+    expect(mask(`TRF ${number}${far}250.00`).replace(/ +/g, " ")).toBe(
+      "TRF [hidden] 250.00",
+    );
+  });
+});
+
+describe("unbroken numbers", () => {
+  it.each([
+    "TRF 4111111111111111",
+    "TRF 378282246310005",
+    "POS5555555555554444 SHOP",
+  ])("hides the card number in %j", (line) => {
+    expect(mask(line)).toContain("[hidden]");
+    expect(mask(line)).not.toMatch(/\d{5}/);
+  });
+
+  it.each(["UPI 612345678901", "REF 4111111111111112", "REF 9111111111111111"])(
+    "keeps %j",
+    (line) => {
+      expect(mask(line)).toBe(line);
+    },
+  );
+
+  const headed = masker(["Card No: XXXXXXXXXXXX4321"], {
+    name: "",
+    emails: [],
+  });
+
+  it.each(["987654321", "612345674321", "501000123456784321"])(
+    "hides %s, which ends as the header's number does",
+    (number) => {
+      expect(headed(`TRF ${number}`)).toBe("TRF [hidden]");
+    },
+  );
+
+  it("keeps a reference that ends otherwise", () => {
+    expect(headed("UPI 612345678901")).toBe("UPI 612345678901");
+  });
+});
+
+describe("phones and PAN in other groupings", () => {
+  it.each([
+    "987-654-3210",
+    "9876 543210",
+    groups("9876", "543210"),
+    "98 76 54 32 10",
+    "AB CDE 1234 F",
+    "ABCDE 12 34 F",
+    groups("AB", "CDE", "1234", "F"),
+  ])("hides %j", (detail) => {
+    expect(mask(`CALL ${detail}${far}250.00`).replace(/ +/g, " ")).toBe(
+      "CALL [hidden] 250.00",
+    );
+  });
+});

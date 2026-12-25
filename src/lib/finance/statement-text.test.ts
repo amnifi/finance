@@ -1109,3 +1109,50 @@ describe("a summary box with its figures under its labels", () => {
     expect(sent).not.toMatch(/Balance \d|Due \d|meena|4321|05\/01/i);
   });
 });
+
+describe("whole-rupee figures beside a number", () => {
+  const heading = at(
+    [0, "Date"],
+    [12, "Particulars"],
+    [40, "Debit"],
+    [50, "Credit"],
+    [60, "Balance"],
+  );
+  const send = (line: string) =>
+    statementTable([row(heading), row(line)], owner).slice(1);
+
+  it.each([
+    at([0, "02/12/26"], [12, "BY CLG"], [40, "60000"], [60, "72000"]),
+    at([0, "02/12/26"], [12, "NEFT 1234"], [40, "5000"], [60, "7000"]),
+    at([0, "02/12/26"], [12, "UPI"], [40, "750"], [50, "500"], [60, "9000"]),
+  ])("keeps the columns of %j", (line) => {
+    expect(send(line)).toEqual([line]);
+  });
+
+  it("still hides a number to the left of the columns", () => {
+    const sent = send(
+      at([0, "02/12/26"], [12, "987 654 321"], [40, "500"], [60, "9000"]),
+    );
+    expect(sent[0]).toContain("[hidden]");
+    expect(sent[0]).not.toMatch(/987|654/);
+    expect(sent[0]).toMatch(/500 +9000$/);
+  });
+
+  it("never keeps part of a number before the amount and balance", () => {
+    const line = at(
+      [0, "02/12/26"],
+      [12, "TRF"],
+      [20, "4111 1111"],
+      [40, "1111"],
+      [50, "4321"],
+      [60, "500"],
+      [70, "9000"],
+    );
+    expect(send(line).join()).not.toMatch(/4111|4321/);
+  });
+
+  it("refuses when a figure can't be told from a number", () => {
+    const line = at([0, "02/12/26"], [12, "NEFT 1234   5000   7000"]);
+    expect(send(line)).toEqual([]);
+  });
+});

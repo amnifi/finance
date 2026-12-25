@@ -19,6 +19,11 @@ const MAX_HEADER_NUMBERS = 50;
  * the parts of one with no card's shape. Money columns are wider apart.
  */
 const NEAR = 12;
+/** What may stand between the parts of a number: any space or dash, `.`, `/`. */
+const SEP = "[\\s./\\p{Pd}\\u2212]";
+/** Digits in a number recognised by its short groups alone. */
+const MIN_SHORT = 9;
+const MAX_SHORT = 18;
 
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}";
 const YEAR = "(?:\\d{4}|\\d{2})";
@@ -55,13 +60,13 @@ export function withoutFigures(line: string): string {
 }
 
 /**
- * Runs of digits and mask characters, grouped by single spaces or hyphens. A
- * label may be printed hard against its number.
+ * Runs of digits and mask characters, joined by single spaces, dashes or
+ * slashes. A label may be printed hard against its number.
  */
 const CANDIDATE =
-  /(?:(?<![0-9A-Za-z])|(?<=\b(?:a\/c|acc?t|account|card)(?: ?(?:no|number)\.?)?))[0-9Xx*\u2022]+(?:[ -][0-9Xx*\u2022]+)*/gi;
+  /(?:(?<![0-9A-Za-z])|(?<=\b(?:a\/c|acc?t|account|card)(?: ?(?:no|number)\.?)?))[0-9Xx*\u2022]+(?:[\s/\p{Pd}\u2212][0-9Xx*\u2022]+)*/giu;
 /** Groups however far apart: a PDF's own spacing says nothing of where one ends. */
-const CHAIN = /[0-9Xx*\u2022]+(?:[ \t.-]+[0-9Xx*\u2022]+)*/g;
+const CHAIN = new RegExp(`[0-9Xx*\\u2022]+(?:${SEP}+[0-9Xx*\\u2022]+)*`, "gu");
 const GROUP = /[0-9Xx*\u2022]+/g;
 const MASK = /[Xx*\u2022]/;
 const MASKED_GROUP = /[Xx*\u2022]{2}/;
@@ -91,7 +96,32 @@ const wordsBefore = (line: string, at: number) =>
     .replace(/\s+/g, " ")
     .slice(-60);
 
-type Span = { start: number; end: number };
+export type Span = { start: number; end: number };
+
+/**
+ * The last group of a run of short, near-equal groups close together, long
+ * enough to be an account number: `501 001 234 123 4`. `i` when there is none.
+ */
+function shortRunEnd(
+  groups: RegExpExecArray[],
+  i: number,
+  near: (at: number) => boolean,
+): number {
+  const length = (at: number) => groups[at]?.[0].length ?? 0;
+  let [end, size, least, most] = [i, length(i), length(i), length(i)];
+  if (least < 2 || most > 5) return i;
+  while (near(end + 1) && size < MAX_SHORT) {
+    const next = length(end + 1);
+    if (next > most + 1 || next < most - 1 || next < least - 1) break;
+    if (next < 2 || next > 5) break;
+    [least, most] = [Math.min(least, next), Math.max(most, next)];
+    size += length(++end);
+  }
+  // The last group may be what is left over.
+  if (near(end + 1) && length(end + 1) < least) size += length(++end);
+  const enough = end - i >= 2 && size >= MIN_SHORT && size <= MAX_SHORT;
+  return enough ? end : i;
+}
 
 /**
  * The last group of the number starting at group `i`, or `i` when none does.
@@ -120,6 +150,8 @@ function lastGroup(line: string, groups: RegExpExecArray[], i: number): number {
       last = i + 2;
     }
   }
+
+  last = Math.max(last, shortRunEnd(groups, i, near));
 
   // After a label, or with stars in it, any grouping is one number.
   if (
@@ -174,7 +206,8 @@ export function numbersIn(line: string): FoundNumber[] {
     const end = start + match[0].length;
     if (/[0-9A-Za-z]/.test(scratch[end] ?? "")) return [];
     if (grouped.some((g) => start < g.end && end > g.start)) return [];
-    return [{ value: match[0].replace(/[ -]/g, ""), start, end }];
+    const value = match[0].replace(/[^0-9Xx*\u2022]/g, "");
+    return [{ value, start, end }];
   });
   return [...grouped, ...single]
     .sort((a, b) => a.start - b.start)
@@ -194,14 +227,14 @@ export function numbersIn(line: string): FoundNumber[] {
 }
 
 /**
- * A number as a bank may print it again: each digit may be a mask, and spaces
- * dots or hyphens may fall between digits.
+ * A number as a bank may print it again: each digit may be a mask, and any
+ * separator may fall between digits.
  */
 function numberPattern(value: string): RegExp {
   const body = [...value]
     .map((ch) => (/\d/.test(ch) ? `[${ch}Xx*\\u2022]` : "[Xx*\\u2022\\d]"))
-    .join("[ \\t.-]*");
-  return new RegExp(`(?<![0-9A-Za-z])${body}(?![0-9A-Za-z])`, "g");
+    .join(`${SEP}*`);
+  return new RegExp(`(?<![0-9A-Za-z])${body}(?![0-9A-Za-z])`, "gu");
 }
 
 /** The header's numbers worth looking for again, labelled ones first. */
@@ -222,20 +255,54 @@ function headerPatterns(header: string[]): RegExp[] {
 const SHAPES = [
   // Email addresses.
   /(?<![\w.+-])[\w.+-]+ {0,12}@ {0,12}[\w-]+(?: {0,12}\. {0,12}[\w-]+)+/g,
-  // Indian mobiles, together or as 5 and 5.
-  /(?<!\d)(?:\+91[ \t.-]{0,12}|0)?[6-9]\d{4}[ \t.-]{0,12}\d{5}(?!\d)/g,
-  // Mobiles grouped 4, 3 and 3.
-  /(?<!\d)[6-9]\d{3}[ \t.-]{1,12}\d{3}[ \t.-]{1,12}\d{3}(?!\d)/g,
-  // A landline after +91, or with its area code in brackets or in two halves.
-  /\+91[ \t.-]{0,12}\(?\d{2,4}\)?[ \t.-]{0,12}\d{3,4}[ \t.-]{0,12}\d{4}(?!\d)/g,
-  /(?<!\d)0\d{2,4}[ \t.-]{1,12}\d{3,4}[ \t.-]{1,12}\d{4}(?!\d)/g,
-  /\(0\d{2,4}\)[ \t.-]{0,12}\d{3,4}[ \t.-]{0,12}\d{3,4}(?!\d)/g,
-  // Landlines with their area code, and toll-free numbers.
-  /(?<!\d)0\d{2,4}[ \t.-]{1,12}\d{6,8}(?!\d)/g,
-  /(?<!\d)1[ \t.-]{0,12}8(?:00|60)[ \t.-]{0,12}\d{3}[ \t.-]{0,12}\d{3,4}(?!\d)/g,
-  // PAN.
-  /(?<![A-Za-z0-9])[A-Z]{5}[ \t.-]{0,12}\d{4}[ \t.-]{0,12}[A-Z](?![A-Za-z0-9])/g,
+  ...[
+    // Indian mobiles: together, 5 and 5, or 4 and 6.
+    "(?<!\\d)(?:\\+91~*|0)?[6-9]\\d{4}~*\\d{5}(?!\\d)",
+    "(?<!\\d)(?:\\+91~*|0)?[6-9]\\d{3}~+\\d{6}(?!\\d)",
+    // Mobiles grouped 4, 3 and 3, or 3, 3 and 4.
+    "(?<!\\d)[6-9]\\d{3}~+\\d{3}~+\\d{3}(?!\\d)",
+    "(?<!\\d)[6-9]\\d{2}~+\\d{3}~+\\d{4}(?!\\d)",
+    // A landline after +91, or with its area code in brackets or in two halves.
+    "\\+91~*\\(?\\d{2,4}\\)?~*\\d{3,4}~*\\d{4}(?!\\d)",
+    "(?<!\\d)0\\d{2,4}~+\\d{3,4}~+\\d{4}(?!\\d)",
+    "\\(0\\d{2,4}\\)~*\\d{3,4}~*\\d{3,4}(?!\\d)",
+    // Landlines with their area code, and toll-free numbers.
+    "(?<!\\d)0\\d{2,4}~+\\d{6,8}(?!\\d)",
+    "(?<!\\d)1~*8(?:00|60)~*\\d{3}~*\\d{3,4}(?!\\d)",
+    // PAN, however its letters and digits are split.
+    "(?<![A-Za-z0-9])[A-Z](?:~*[A-Z]){4}~*\\d(?:~*\\d){3}~*[A-Z](?![A-Za-z0-9])",
+    // `~` stands for one separator, at most `NEAR` of them together.
+  ].map((shape) => {
+    const source = shape
+      .replace(/~\*/g, `${SEP}{0,${NEAR}}`)
+      .replace(/~\+/g, `${SEP}{1,${NEAR}}`);
+    return new RegExp(source, "gu");
+  }),
 ];
+
+/** Numbers written whole: any this long may be an account or a card. */
+const UNBROKEN = /(?<!\d)\d{9,18}(?!\d)/g;
+
+/** The check digit every card number carries. */
+function passesLuhn(digits: string): boolean {
+  const sum = [...digits].reverse().reduce((total, ch, i) => {
+    const value = Number(ch) * (i % 2 ? 2 : 1);
+    return total + (value > 9 ? value - 9 : value);
+  }, 0);
+  return sum % 10 === 0;
+}
+
+const isCardNumber = (digits: string) =>
+  /^[3-6]\d{14,15}$/.test(digits) && passesLuhn(digits);
+
+/** The last four digits the header prints for the account or card. */
+const headerTails = (header: string[]) =>
+  new Set(
+    header
+      .flatMap(numbersIn)
+      .filter((n) => n.kind === "account" || MASK.test(n.value))
+      .map((n) => n.value.slice(-4)),
+  );
 
 const escapeRe = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
@@ -334,21 +401,30 @@ function hide(text: string, spans: Span[]): string {
 
 /**
  * A function that hides personal details in a line, given the statement's
- * header and its owner.
+ * header and its owner. `figures` are the parts of the line that stand in its
+ * money columns, which no number runs into.
  */
 export function masker(
   header: string[],
   owner: { name: string; emails: string[] },
-): (line: string) => string {
+): (line: string, figures?: Span[]) => string {
   const emails = owner.emails
     .map((email) => email.trim())
     .filter(Boolean)
     .map((email) => new RegExp(escapeRe(email), "gi"));
   const known = headerPatterns(header);
   const names = namePatterns(owner.name);
+  const tails = headerTails(header);
 
-  return (line) => {
-    const scratch = withoutFigures(line);
+  return (line, figures = []) => {
+    const scratch = figures.reduce(
+      (text, { start, end }) =>
+        text.slice(0, start) + bars(text.slice(start, end)) + text.slice(end),
+      withoutFigures(line),
+    );
+    const unbroken = [...scratch.matchAll(UNBROKEN)]
+      .filter(([n]) => isCardNumber(n) || tails.has(n.slice(-4)))
+      .map((m) => ({ start: m.index, end: m.index + m[0].length }));
     const own = numbersIn(line).filter(
       (n) =>
         MASK.test(n.value) ||
@@ -357,6 +433,7 @@ export function masker(
     );
     return hide(line, [
       ...groupedNumbers(scratch),
+      ...unbroken,
       ...own,
       ...matches(scratch, [...SHAPES, ...known]),
       ...matches(line, [...emails, ...names]),
