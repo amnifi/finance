@@ -1,11 +1,25 @@
 "use client";
 
-import { RotateCw } from "lucide-react";
+import { RotateCw, Sparkles } from "lucide-react";
 import Link from "next/link";
-import { Children, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Children,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { StatusPill } from "@/components/brand/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { formatDayWithYear, formatMoney } from "@/lib/finance/model";
+import {
+  type AiPick,
+  heldPicks,
+  leftoversOf,
+  type Option,
+} from "@/lib/finance/statement-leftovers";
 import type {
   StatementDetail,
   StatementLineView,
@@ -19,6 +33,7 @@ import {
   resolveStatementLine,
   retryStatement,
   skipStatement,
+  suggestStatementFixes,
 } from "../mail/statement-actions";
 import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
@@ -27,9 +42,10 @@ import { type SecretOption, SecretPicker } from "./secret-form";
 import { BooksOnlyRow, KeptEntries } from "./statement-entry-fix";
 import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
 import { StatementPages } from "./statement-pages";
-import { Entry, Fold, Refusal, useAction } from "./statement-parts";
+import { AiReason, Entry, Fold, Refusal, useAction } from "./statement-parts";
 import { StatementReadingView } from "./statement-reading";
 import {
+  attempt,
   BOOKS_ONLY_ID,
   balanceLabels,
   booksText,
@@ -60,7 +76,9 @@ export function StatementDetailView({
   source,
   accounts,
   secrets,
+  aiReady,
 }: {
+  aiReady: boolean;
   statement: StatementDetail;
   /** Null once the sender was removed. */
   source: StatementSourceView | null;
@@ -71,6 +89,10 @@ export function StatementDetailView({
   const checked = statement.status === "checked";
   const rows = useMemo(() => [statement], [statement]);
   const groups = groupLines(statement.lines);
+  const leftovers = useMemo(() => leftoversOf(statement), [statement]);
+  const [picks, setPicks] = useState<AiPick[]>([]);
+  // Looked up again as the books change, so a stale pick is never shown.
+  const held = heldPicks(leftovers, picks);
   const toReview = groups.added.some(
     (l) => l.transaction?.status === "needs_review",
   );
@@ -188,6 +210,15 @@ export function StatementDetailView({
 
       <RefreshWhileReading statements={rows} />
 
+      {aiReady && leftovers.length > 0 ? (
+        <AskAi
+          statementId={statement.id}
+          open={leftovers.length}
+          found={held.size}
+          onPicks={setPicks}
+        />
+      ) : null}
+
       {groups.choose.length > 0 || allDone ? (
         <Section
           title="Choose what these are"
@@ -202,6 +233,7 @@ export function StatementDetailView({
             <ChoiceLine
               key={line.id}
               line={line}
+              pick={held.get(line.id)}
               statementId={statement.id}
               onSettled={settled("choose", line.id)}
             />
@@ -252,6 +284,7 @@ export function StatementDetailView({
               key={tx.id}
               entry={tx}
               statement={statement}
+              pick={held.get(tx.id)}
               onSettled={() => setActed("retried")}
             />
           ))}
@@ -622,12 +655,76 @@ function ConfirmAdded({
   );
 }
 
+/** Asks the AI about what no rule could place. It only ever suggests. */
+function AskAi({
+  statementId,
+  open,
+  found,
+  onPicks,
+}: {
+  statementId: string;
+  /** How many things there are to ask about. */
+  open: number;
+  /** How many suggestions show now. */
+  found: number;
+  onPicks: (picks: AiPick[]) => void;
+}) {
+  const [asking, startAsking] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  /** How many it suggested last time; null before it is asked. */
+  const [given, setGiven] = useState<number | null>(null);
+  const ask = () => {
+    setError(null);
+    startAsking(async () => {
+      const result = await attempt(() => suggestStatementFixes(statementId));
+      if (!result.ok) return setError(result.error);
+      const picks = result.data?.picks ?? [];
+      onPicks(picks);
+      setGiven(picks.length);
+    });
+  };
+  return (
+    <section className="surface space-y-2 rounded-2xl p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p aria-live="polite" className="min-w-0 flex-1 basis-48 text-sm">
+          {asking
+            ? "Asking the AI…"
+            : given === null
+              ? `${open} ${open === 1 ? "difference needs" : "differences need"} a closer look. The AI may know what ${open === 1 ? "it is" : "they are"}.`
+              : found > 0
+                ? `The AI suggests an answer for ${found} of ${open}, shown below.`
+                : given === 0
+                  ? "The AI found no clear answer. Choose for yourself below."
+                  : "Nothing left from the AI’s suggestions. You can ask again about the rest."}
+        </p>
+        <Button
+          variant="outline"
+          className="gap-1.5"
+          loading={asking}
+          onClick={ask}
+        >
+          <Sparkles />
+          {given === null ? "Ask AI" : "Ask again"}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground text-pretty">
+        It only suggests. Nothing changes until you choose. Your name and
+        account numbers are hidden from it.
+      </p>
+      <Refusal error={error} />
+    </section>
+  );
+}
+
 function ChoiceLine({
   line,
+  pick,
   statementId,
   onSettled,
 }: {
   line: StatementLineView;
+  /** The entry the AI thinks this line is. */
+  pick: { option: Option; reason: string } | undefined;
   statementId: string;
   onSettled: () => void;
 }) {
@@ -652,6 +749,12 @@ function ChoiceLine({
             <Candidate
               key={tx.id}
               tx={tx}
+              reason={
+                pick?.option.kind === "match" &&
+                pick.option.transaction.id === tx.id
+                  ? pick.reason
+                  : null
+              }
               disabled={pending}
               onChoose={() => resolve({ transactionId: tx.id }, "Line matched")}
             />
@@ -710,10 +813,13 @@ function ChoiceLine({
 
 function Candidate({
   tx,
+  reason,
   disabled,
   onChoose,
 }: {
   tx: StatementTransaction;
+  /** Why the AI suggests this one; null when it doesn't. */
+  reason: string | null;
   disabled: boolean;
   onChoose: () => void;
 }) {
@@ -725,6 +831,7 @@ function Candidate({
         amount={sidedAmount(tx.amount, tx.direction, tx.currency)}
         detail={[tx.accountName]}
       />
+      {reason ? <AiReason reason={reason} /> : null}
       <Button
         variant="outline"
         size="sm"

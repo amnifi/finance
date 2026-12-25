@@ -11,6 +11,7 @@ import {
   saveSecret,
   saveStatementSource,
   skipStatement,
+  suggestStatementFixes,
 } from "@/app/app/finance/mail/statement-actions";
 import { db } from "@/lib/db";
 import {
@@ -31,7 +32,13 @@ import type { FinanceTool } from "./assistant-tools";
 import { amountInputValue, financeDayKey, toWallClock } from "./model";
 import { listSecrets } from "./secrets";
 import { oneLine } from "./statement-figures";
-import { FIX_LINES_MAX, type FixSuggestion } from "./statement-fix";
+import {
+  asFixLine,
+  FIX_LINES_MAX,
+  type FixSuggestion,
+  planFix,
+} from "./statement-fix";
+import { heldPicks, leftoversOf } from "./statement-leftovers";
 import {
   getStatement,
   listStatementSources,
@@ -708,6 +715,60 @@ const fixStatementEntryTool = tool({
   },
 });
 
+const suggestStatementFixesTool = tool({
+  name: "suggest_statement_fixes",
+  title: "Suggest statement fixes",
+  description:
+    "Ask the app's AI model about what the rules left open on a checked statement (statementId from list_statements): booksOnly entries with no suggestion, and unclear lines with candidates. It only suggests and changes nothing. The app works out which answers the figures allow, and the model picks one by its wording or none. asked counts what was open and had an answer to choose from, at most 20 at a time. Each entry in entries has transactionId, reason and either lineIds with the actions they allow, for fix_statement_entry, or copyOf: the transaction it may be a second copy of, in which case the fix is action delete. Each entry in lines has lineId, transactionId and reason, for resolve_statement_line. The reasons are a model's opinion, not proof: show them to the owner and ask before acting on any. Read get_statement first; its own suggestions are surer and need no AI.",
+  input: z.object({ statementId: id }),
+  write: false,
+  run: async ({ statementId }, { ownerId }) => {
+    const answer = await suggestStatementFixes(statementId);
+    if (!answer.ok) throw new ToolError(answer.error);
+    const { asked, picks } = answer.data ?? { asked: 0, picks: [] };
+    const statement = await getStatement(ownerId, statementId);
+    if (!statement) throw new ToolError("No statement has that id.");
+    const held = [...heldPicks(leftoversOf(statement), picks)];
+    return {
+      asked,
+      entries: held.flatMap(
+        ([transactionId, { option, reason }]): Record<string, unknown>[] => {
+          if (option.kind === "copy") {
+            return [
+              {
+                transactionId,
+                reason,
+                copyOf: transactionView(option.transaction),
+              },
+            ];
+          }
+          if (option.kind !== "lines") return [];
+          const entry = statement.booksOnly.find((e) => e.id === transactionId);
+          const lines = option.lines.map(asFixLine);
+          const link = entry && planFix("link", entry, lines).ok;
+          return [
+            {
+              transactionId,
+              reason,
+              lineIds: lines.map((line) => line.id),
+              actions: link
+                ? entry && planFix("split", entry, lines).ok
+                  ? ["link", "split"]
+                  : ["link"]
+                : ["correct"],
+            },
+          ];
+        },
+      ),
+      lines: held.flatMap(([lineId, { option, reason }]) =>
+        option.kind === "match"
+          ? [{ lineId, transactionId: option.transaction.id, reason }]
+          : [],
+      ),
+    };
+  },
+});
+
 export const STATEMENT_TOOLS: FinanceTool[] = [
   listSecretsTool,
   listStatementSourcesTool,
@@ -723,4 +784,5 @@ export const STATEMENT_TOOLS: FinanceTool[] = [
   recheckStatementTool,
   resolveStatementLineTool,
   fixStatementEntryTool,
+  suggestStatementFixesTool,
 ];

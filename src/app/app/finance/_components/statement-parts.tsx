@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Sparkles } from "lucide-react";
 import { startTransition as startUpdate, useState, useTransition } from "react";
 import {
   Collapsible,
@@ -98,5 +98,17 @@ export function Fold({
         </ul>
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+/** Why the AI suggests something; its words, so shown as a suggestion. */
+export function AiReason({ reason }: { reason: string }) {
+  return (
+    <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+      <Sparkles aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 wrap-anywhere">
+        <span className="font-semibold">AI suggestion:</span> {reason}
+      </span>
+    </p>
   );
 }

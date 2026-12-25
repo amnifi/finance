@@ -67,6 +67,7 @@ const STATEMENT_TOOLS = [
   "list_statement_sources",
   "list_statements",
   "get_statement",
+  "suggest_statement_fixes",
   "rename_secret",
   "delete_secret",
   "save_statement_source",
@@ -295,15 +296,15 @@ const auditActions = (person: Person) =>
     .then((rows) => rows.map((row) => row.action));
 
 describe("statement tools: registration", () => {
-  it("registers all twelve once, with the right flags", () => {
+  it("registers each once, with the right flags", () => {
     const found = FINANCE_TOOLS.filter((t) => STATEMENT_TOOLS.includes(t.name));
     expect(found.map((t) => t.name).sort()).toEqual(
       [...STATEMENT_TOOLS].sort(),
     );
-    for (const name of STATEMENT_TOOLS.slice(0, 4)) {
+    for (const name of STATEMENT_TOOLS.slice(0, 5)) {
       expect(findTool(name)).toMatchObject({ write: false });
     }
-    for (const name of STATEMENT_TOOLS.slice(4)) {
+    for (const name of STATEMENT_TOOLS.slice(5)) {
       expect(findTool(name)).toMatchObject({ write: true });
     }
     expect(findTool("delete_secret")).toMatchObject({

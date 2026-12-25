@@ -12,6 +12,7 @@ import {
   isFixLine,
   planFix,
 } from "@/lib/finance/statement-fix";
+import type { Option } from "@/lib/finance/statement-leftovers";
 import type {
   BooksOnlyEntry,
   StatementDetail,
@@ -19,7 +20,7 @@ import type {
   StatementTransaction,
 } from "@/lib/finance/statement-queries";
 import { fixStatementEntry } from "../mail/statement-actions";
-import { Entry, Fold, Refusal, useAction } from "./statement-parts";
+import { AiReason, Entry, Fold, Refusal, useAction } from "./statement-parts";
 import {
   changeText,
   correctMove,
@@ -42,10 +43,13 @@ const named = (tx: StatementTransaction) =>
 export function BooksOnlyRow({
   entry,
   statement,
+  pick,
   onSettled,
 }: {
   entry: BooksOnlyEntry;
   statement: StatementDetail;
+  /** What the AI thinks it is, where no rule could say. */
+  pick: { option: Option; reason: string } | undefined;
   /** Runs once the entry has left the list, so focus can be placed. */
   onSettled: () => void;
 }) {
@@ -56,6 +60,11 @@ export function BooksOnlyRow({
   const listId = useId();
   const usable = lines.filter((line) => isFixLine(asFixLine(line)));
   const { suggestion } = entry;
+  const fitting = suggestion
+    ? lines.filter((line) => suggestion.lineIds.includes(line.id))
+    : pick?.option.kind === "lines"
+      ? pick.option.lines
+      : [];
 
   const fix = (action: FixAction, lineIds: string[]) =>
     run(
@@ -98,23 +107,44 @@ export function BooksOnlyRow({
         ]}
       />
 
-      {suggestion && !choosing ? (
+      {fitting.length > 0 && !choosing ? (
         <div className="space-y-3 rounded-xl bg-muted/50 p-3">
-          <p className="text-xs font-semibold text-muted-foreground">
-            {suggestion.lineIds.length > 1
-              ? "These bank lines add up to it"
-              : "This bank line looks like it"}
-          </p>
+          {suggestion || !pick ? (
+            <p className="text-xs font-semibold text-muted-foreground">
+              {fitting.length > 1
+                ? "These bank lines add up to it"
+                : "This bank line looks like it"}
+            </p>
+          ) : (
+            <AiReason reason={pick.reason} />
+          )}
           <ul className="space-y-2">
-            {lines
-              .filter((line) => suggestion.lineIds.includes(line.id))
-              .map((line) => (
-                <li key={line.id}>
-                  <LineEntry line={line} />
-                </li>
-              ))}
+            {fitting.map((line) => (
+              <li key={line.id}>
+                <LineEntry line={line} />
+              </li>
+            ))}
           </ul>
-          {buttons(lines.filter((l) => suggestion.lineIds.includes(l.id)))}
+          {buttons(fitting)}
+        </div>
+      ) : null}
+
+      {pick?.option.kind === "copy" ? (
+        <div className="space-y-3 rounded-xl bg-muted/50 p-3">
+          <AiReason reason={pick.reason} />
+          <p className="text-xs font-semibold text-muted-foreground">
+            May be a second copy of this one, which the bank has. If so, delete
+            the entry above.
+          </p>
+          <Entry
+            text={pick.option.transaction.description}
+            day={pick.option.transaction.day}
+            amount={sidedAmount(
+              pick.option.transaction.amount,
+              pick.option.transaction.direction,
+              pick.option.transaction.currency,
+            )}
+          />
         </div>
       ) : null}
 

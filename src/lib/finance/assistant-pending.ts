@@ -32,6 +32,7 @@ export const READ_TOOL_NAMES: readonly string[] = [
   "list_statement_sources",
   "list_statements",
   "get_statement",
+  "suggest_statement_fixes",
   // The family tools (lib/family/tools) that only read.
   "get_family",
   "list_family_invitations",

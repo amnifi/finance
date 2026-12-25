@@ -77,7 +77,7 @@ const SUGGEST_LINES_MAX = 6;
 /** Sums tried for one entry before giving up on a suggestion. */
 const SUGGEST_TRIES = 20_000;
 /** Days a suggested date correction may span. */
-const SUGGEST_DAYS_MAX = 31;
+export const SUGGEST_DAYS_MAX = 31;
 
 /**
  * Whether a line can still be tied to an entry: nothing recorded for it, or
@@ -154,32 +154,41 @@ export function planFix(
   return { ok: true, change: {} };
 }
 
-/** The one set of lines that adds up to `total`; null when none or several. */
-function onlySum(total: number, lines: FixLine[]): FixLine[] | null {
+/**
+ * The sets of 2 to 6 lines that add up to `total`, `most` of them at most;
+ * null when there are too many lines to try them all.
+ */
+export function sumsTo(
+  total: number,
+  lines: FixLine[],
+  most: number,
+): FixLine[][] | null {
   const sorted = lines
     .filter((line) => line.amount < total)
     .sort((a, b) => b.amount - a.amount);
-  let found: FixLine[] | null = null;
+  const found: FixLine[][] = [];
   let tries = 0;
-  let doubtful = false;
   const search = (from: number, left: number, picked: FixLine[]): void => {
-    if (doubtful) return;
     if (left === 0) {
-      if (found) doubtful = true;
-      found = picked;
+      found.push(picked);
       return;
     }
     if (picked.length === SUGGEST_LINES_MAX) return;
     for (let i = from; i < sorted.length; i++) {
-      if (++tries > SUGGEST_TRIES) doubtful = true;
-      if (doubtful) return;
+      if (found.length >= most || ++tries > SUGGEST_TRIES) return;
       if (sorted[i].amount <= left) {
         search(i + 1, left - sorted[i].amount, [...picked, sorted[i]]);
       }
     }
   };
   search(0, total, []);
-  return doubtful ? null : found;
+  return tries > SUGGEST_TRIES ? null : found;
+}
+
+/** The one set of lines that adds up to `total`; null when none or several. */
+function onlySum(total: number, lines: FixLine[]): FixLine[] | null {
+  const found = sumsTo(total, lines, 2);
+  return found?.length === 1 ? found[0] : null;
 }
 
 /**

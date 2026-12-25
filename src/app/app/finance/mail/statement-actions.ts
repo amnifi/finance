@@ -3,6 +3,7 @@
 import { and, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
+import { AiUnavailableError } from "@/lib/ai/chat";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
 import { db } from "@/lib/db";
 import {
@@ -15,6 +16,7 @@ import {
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import { audit, authorize, done } from "@/lib/finance/action-context";
+import { aiLimitReached } from "@/lib/finance/ai-limit";
 import { daysBetween } from "@/lib/finance/cycle";
 import {
   enqueueStatementCheck,
@@ -44,7 +46,10 @@ import {
   releaseLines,
   STATEMENT_ACCOUNTS,
 } from "@/lib/finance/statement-importer";
+import { type AiPick, leftoversOf } from "@/lib/finance/statement-leftovers";
 import { WINDOW_DAYS } from "@/lib/finance/statement-match";
+import { getStatement } from "@/lib/finance/statement-queries";
+import { aiPickLeftovers, SUGGEST_MAX } from "@/lib/finance/statement-suggest";
 import { newFinanceStatementSourceId } from "@/lib/ids";
 import { deleteTransaction } from "../actions";
 
@@ -975,4 +980,36 @@ export async function fixStatementEntry(
     { choice: action, statementId, ...details },
   );
   return done();
+}
+
+/**
+ * Asks the AI about what the rules left open on a statement. Nothing is
+ * changed: each pick is one of the fixes the figures allow, for the owner to
+ * use or not. `asked` counts what was open.
+ */
+export async function suggestStatementFixes(
+  statementId: string,
+): Promise<ActionResult<{ asked: number; picks: AiPick[] }>> {
+  const ctx = await authorize("finance.statement.suggest");
+  if (!ctx) return refuse(ACCESS_DENIED_ERROR);
+  if (!isText(statementId)) return refuse(STATEMENT_GONE);
+  const statement = await getStatement(ctx.ownerId, statementId);
+  if (!statement) return refuse(STATEMENT_GONE);
+  const leftovers = leftoversOf(statement).slice(0, SUGGEST_MAX);
+  if (leftovers.length === 0) {
+    return { ok: true, data: { asked: 0, picks: [] } };
+  }
+  const limited = await aiLimitReached("action", ctx.user.id);
+  if (limited) return refuse(limited);
+  try {
+    const picks = await aiPickLeftovers(leftovers, {
+      name: ctx.user.name,
+      emails: [ctx.user.email],
+    });
+    return { ok: true, data: { asked: leftovers.length, picks } };
+  } catch (error) {
+    if (error instanceof AiUnavailableError) return refuse(error.message);
+    console.error("[finance] suggesting statement fixes failed", statementId);
+    return refuse("Couldn't get suggestions. Try again.");
+  }
 }

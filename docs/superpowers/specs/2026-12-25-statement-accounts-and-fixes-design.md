@@ -75,7 +75,19 @@ anywhere in the app, and to corrections and deletions made on a statement's page
 Any other edit leaves checks alone. Cards and loans have no balance checks, so
 their page shows the bank's figures only.
 
-## Part 4: AI for the leftovers (later)
+## Part 4: AI for the leftovers
 
-It suggests which fix fits and why. Code checks the amounts first, and nothing
-changes until the owner approves. Every part ships to the assistant and MCP.
+"Ask AI" shows on a statement when something is open that the rules can't answer
+and the figures leave at least one possible answer. Code lists those answers
+(`statement-leftovers.ts`):
+
+- For an entry the bank lacks: sets of lines that add up to it; one line it could
+  be with a mistake or a small price change; or another entry of the same amount
+  it could be a second copy of.
+- For an unclear line: the entries it could be.
+
+The AI sees wording, days and amounts, with names, emails and numbers hidden, and
+picks one listed answer or none, with a reason. An answer that wasn't listed, has
+no reason, or wants what another answer wants is dropped. Picks are shown, never
+stored or applied: the same buttons and checks as parts 2 and 3 make the change.
+`suggest_statement_fixes` gives the assistant and MCP the same picks.

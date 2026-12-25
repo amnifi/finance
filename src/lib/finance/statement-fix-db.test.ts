@@ -3,6 +3,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fixStatementEntry } from "@/app/app/finance/mail/statement-actions";
 import { actAs } from "@/lib/actions";
+import { chat } from "@/lib/ai/chat";
 import { db } from "@/lib/db";
 import { appAccess } from "@/lib/db/schema/access";
 import { auditLogs } from "@/lib/db/schema/audit";
@@ -27,6 +28,10 @@ import { pairedNote } from "./settlement-match";
 import { recheckStatement } from "./statement-importer";
 import { getStatement, listStatements } from "./statement-queries";
 
+vi.mock("@/lib/ai/chat", async (original) => ({
+  ...(await original<typeof import("@/lib/ai/chat")>()),
+  chat: vi.fn(),
+}));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
 type Person = Parameters<typeof actAs>[0];
@@ -503,5 +508,51 @@ describe("keeping an entry, and the tools", () => {
     });
     expect(done.error).toBeFalsy();
     expect(await balance(s.accountId)).toBe(OPENING - 36_000);
+  });
+});
+
+describe("asking the AI", () => {
+  const ask = async () => {
+    const { content, error: failed } = await actAs(s.person, () =>
+      runTool(
+        "suggest_statement_fixes",
+        { statementId: s.statementId },
+        { ownerId: s.person.id },
+      ),
+    );
+    return failed ? { failed: content } : JSON.parse(content);
+  };
+
+  it("gives picks the tools can use, and changes nothing", async () => {
+    const entry = await transaction(s, 50_000);
+    const picked = await line(s, 52_500);
+    await line(s, 40_000);
+    const before = [await rows(s), await lineRows(s)];
+    vi.mocked(chat).mockResolvedValue(
+      JSON.stringify({
+        answers: [{ question: "Q1", answer: "A", reason: "Same shop." }],
+      }),
+    );
+    expect(await ask()).toEqual({
+      asked: 1,
+      entries: [
+        {
+          transactionId: entry,
+          reason: "Same shop.",
+          lineIds: [picked],
+          actions: ["correct"],
+        },
+      ],
+      lines: [],
+    });
+    expect([await rows(s), await lineRows(s)]).toEqual(before);
+  });
+
+  it("asks nothing when no line comes close", async () => {
+    vi.mocked(chat).mockClear();
+    await transaction(s, 259_200);
+    await line(s, 200, { direction: "credit" });
+    expect(await ask()).toEqual({ asked: 0, entries: [], lines: [] });
+    expect(chat).not.toHaveBeenCalled();
   });
 });
