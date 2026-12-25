@@ -1063,6 +1063,33 @@ const balanceOf = async (id: string) =>
   (await db.select().from(financeAccounts).where(eq(financeAccounts.id, id)))[0]
     .balance;
 
+/** Two cards on one bill: the second has no due day of its own. */
+async function seedPool(person: Person) {
+  const institutionId = randomUUID();
+  await db
+    .insert(financeInstitutions)
+    .values({ id: institutionId, userId: person.id, name: "Sample Bank" });
+  const limitGroupId = randomUUID();
+  await db.insert(financeCreditLimitGroups).values({
+    id: limitGroupId,
+    userId: person.id,
+    institutionId,
+    name: "Shared",
+    creditLimit: 1_000_000,
+  });
+  const first = await seedAccount(person, "credit_card");
+  const second = await seedAccount(person, "credit_card");
+  await db
+    .update(financeAccounts)
+    .set({ limitGroupId, dueDay: 20 })
+    .where(eq(financeAccounts.id, first));
+  await db
+    .update(financeAccounts)
+    .set({ limitGroupId })
+    .where(eq(financeAccounts.id, second));
+  return [first, second] as const;
+}
+
 /** Two equal lines and one recorded payment: both unclear. */
 async function seedUnclear(person: Person) {
   const statement = await seedChecked(person);
@@ -1132,6 +1159,45 @@ describe("resolving a line", () => {
     expect((await resolve(person, { lineId: twin, transactionId })).ok).toBe(
       false,
     );
+  });
+
+  it.each(["unclear", "dismissed"] as const)(
+    "takes a row on its card from a sibling card's line, for a %s line",
+    async (outcome) => {
+      const person = await seedPerson();
+      const [first, second] = await seedPool(person);
+      const { line } = await seedChecked(person, first);
+      const sibling = await seedChecked(person, second);
+      const transactionId = await seedTransaction(person, first);
+      const theirs = await sibling.line({ outcome: "matched", transactionId });
+      const lineId = await line({ outcome });
+
+      expect(await resolve(person, { lineId, transactionId })).toEqual({
+        ok: true,
+      });
+      expect(await lineRow(lineId)).toMatchObject({
+        outcome: "matched",
+        transactionId,
+      });
+      expect(await lineRow(theirs)).toMatchObject({
+        outcome: "unclear",
+        transactionId: null,
+      });
+    },
+  );
+
+  it("leaves a sibling card's row with the line of its own card", async () => {
+    const person = await seedPerson();
+    const [first, second] = await seedPool(person);
+    const { line } = await seedChecked(person, first);
+    const sibling = await seedChecked(person, second);
+    const transactionId = await seedTransaction(person, second);
+    const theirs = await sibling.line({ outcome: "matched", transactionId });
+    const lineId = await line({ outcome: "dismissed" });
+
+    expect((await resolve(person, { lineId, transactionId })).ok).toBe(false);
+    expect(await lineRow(theirs)).toMatchObject({ transactionId });
+    expect((await lineRow(lineId)).outcome).toBe("dismissed");
   });
 
   it("refuses a row that isn't a candidate", async () => {
@@ -1555,29 +1621,7 @@ describe("which way a transaction went on the statement's account", () => {
 
   it("follows the line for a transfer between cards of one bill", async () => {
     const person = await seedPerson();
-    const institutionId = randomUUID();
-    await db
-      .insert(financeInstitutions)
-      .values({ id: institutionId, userId: person.id, name: "Sample Bank" });
-    const groupId = randomUUID();
-    await db.insert(financeCreditLimitGroups).values({
-      id: groupId,
-      userId: person.id,
-      institutionId,
-      name: "Shared",
-      creditLimit: 1_000_000,
-    });
-    const first = await seedAccount(person, "credit_card");
-    const second = await seedAccount(person, "credit_card");
-    // The second card has no due day, so it is on the first one's bill.
-    await db
-      .update(financeAccounts)
-      .set({ limitGroupId: groupId, dueDay: 20 })
-      .where(eq(financeAccounts.id, first));
-    await db
-      .update(financeAccounts)
-      .set({ limitGroupId: groupId })
-      .where(eq(financeAccounts.id, second));
+    const [first, second] = await seedPool(person);
     const { id, line } = await seedChecked(person, first);
     const transactionId = await seedTransaction(person, first, {
       type: "transfer",

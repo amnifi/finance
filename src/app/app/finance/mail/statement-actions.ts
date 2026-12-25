@@ -34,6 +34,7 @@ import {
   isOpenLine,
   loadHolds,
   recheckStatement,
+  releaseLines,
 } from "@/lib/finance/statement-importer";
 import { WINDOW_DAYS } from "@/lib/finance/statement-match";
 import { newFinanceStatementSourceId } from "@/lib/ids";
@@ -765,8 +766,7 @@ async function matchLine(
       statementAccountId: statement.accountId,
       accountIds: accounts,
     });
-    // Taking a row another line would have to give up isn't done from here.
-    if (mine || elsewhere.taken || elsewhere.release.length > 0) {
+    if (mine || elsewhere.taken) {
       return "Another statement line already has that transaction.";
     }
 
@@ -774,6 +774,8 @@ async function matchLine(
       .update(financeStatementLines)
       .set({ outcome: "matched", transactionId: row.id })
       .where(eq(financeStatementLines.id, current.id));
+    // Lines of another card's statement give up a row on this one.
+    await releaseLines(tx, ownerId, elsewhere.release);
     return null;
   });
 }

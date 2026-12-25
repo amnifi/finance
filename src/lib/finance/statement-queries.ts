@@ -426,7 +426,7 @@ export type StatementProblem = {
 
 /**
  * Statements waiting on the owner, newest first. One whose sender or mailbox
- * was removed can't be read again, so it isn't asked about here.
+ * was removed has no fix here: only a later check of its mail can take it over.
  */
 export async function statementProblems(
   ownerId: string,
