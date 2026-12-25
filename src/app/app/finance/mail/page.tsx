@@ -5,6 +5,7 @@ import { InlineAlert } from "@/components/ui/inline-alert";
 import { listMailQueries } from "@/lib/finance/mail-queries";
 import { mailSyncSummary } from "@/lib/finance/mail-sync-log";
 import { countNeedsReview } from "@/lib/finance/queries";
+import { statementProblems } from "@/lib/finance/statement-queries";
 import { MailOverview } from "../_components/mail-overview";
 import { MailTabs } from "../_components/mail-tabs";
 import {
@@ -44,15 +45,23 @@ export default async function FinanceMailPage({
         : "/app/finance/mail/rules/new",
     );
   }
-  const [{ mailboxes, lastChecked }, rules, summary, runs, review, failedMail] =
-    await Promise.all([
-      loadMailboxes(ownerId),
-      listMailQueries(ownerId),
-      mailSyncSummary(ownerId),
-      loadMailRuns(ownerId, 1),
-      countNeedsReview(ownerId),
-      loadFailedMail(ownerId),
-    ]);
+  const [
+    { mailboxes, lastChecked },
+    rules,
+    summary,
+    runs,
+    review,
+    failedMail,
+    statements,
+  ] = await Promise.all([
+    loadMailboxes(ownerId),
+    listMailQueries(ownerId),
+    mailSyncSummary(ownerId),
+    loadMailRuns(ownerId, 1),
+    countNeedsReview(ownerId),
+    loadFailedMail(ownerId),
+    statementProblems(ownerId),
+  ]);
   const errorCode =
     typeof params.mail_error === "string" ? params.mail_error : null;
   const added = mailboxes.find((m) => m.id === params.mail_added);
@@ -77,6 +86,7 @@ export default async function FinanceMailPage({
         rulesTotal={rules.length}
         imported={summary.imported}
         failedMail={failedMail}
+        statements={statements}
         lastChecked={lastChecked}
         latest={runs[0] ?? null}
         reviewCount={review}

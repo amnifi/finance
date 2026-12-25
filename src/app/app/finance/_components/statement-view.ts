@@ -1,0 +1,192 @@
+/** What the Statements and Secrets screens decide before they draw. */
+
+import type { Route } from "next";
+import type { FinanceStatementStatus } from "@/lib/db/schema/finance";
+import { formatDayWithYear } from "@/lib/finance/model";
+import type {
+  StatementLineView,
+  StatementListItem,
+} from "@/lib/finance/statement-queries";
+
+/** How far back the action lets "check older statements" go. */
+const MONTHS_BACK = 24;
+
+export const STATUS: Record<
+  FinanceStatementStatus,
+  { label: string; tone: "emerald" | "indigo" | "amber" | "rose" | "slate" }
+> = {
+  checked: { label: "Balances", tone: "emerald" },
+  reading: { label: "Reading", tone: "indigo" },
+  needs_password: { label: "Needs password", tone: "amber" },
+  needs_account: { label: "Needs account", tone: "amber" },
+  unreadable: { label: "Couldn’t read", tone: "rose" },
+  not_balanced: { label: "Doesn’t add up", tone: "rose" },
+  failed: { label: "Failed", tone: "rose" },
+  duplicate: { label: "Duplicate", tone: "slate" },
+};
+
+export type ListCount = {
+  kind: "matched" | "added" | "unclear" | "books_only";
+  text: string;
+};
+
+/** A checked statement's lines in the list; a count of zero says nothing. */
+export function listCounts({
+  counts,
+  booksOnly,
+}: Pick<StatementListItem, "counts" | "booksOnly">): ListCount[] {
+  const { matched, added, unclear } = counts;
+  const all: (ListCount & { n: number })[] = [
+    { kind: "matched", n: matched, text: `${matched} matched` },
+    { kind: "added", n: added, text: `${added} added` },
+    {
+      kind: "unclear",
+      n: unclear,
+      text: `${unclear} unclear ${unclear === 1 ? "match" : "matches"}`,
+    },
+    {
+      kind: "books_only",
+      n: booksOnly ?? 0,
+      text: `${booksOnly} in your books, not on the statement`,
+    },
+  ];
+  return all.filter((c) => c.n > 0).map(({ kind, text }) => ({ kind, text }));
+}
+
+/**
+ * A statement page's sections. A line added or matched whose transaction was
+ * deleted is the owner's to decide again, so it is asked with the unclear.
+ */
+export function groupLines<
+  T extends Pick<StatementLineView, "outcome" | "transaction">,
+>(lines: T[]) {
+  const held = (outcome: "added" | "matched") =>
+    lines.filter((l) => l.outcome === outcome && l.transaction);
+  return {
+    choose: lines.filter(
+      (l) =>
+        l.outcome === "unclear" ||
+        ((l.outcome === "added" || l.outcome === "matched") && !l.transaction),
+    ),
+    added: held("added"),
+    matched: held("matched"),
+    beforeTracking: lines.filter((l) => l.outcome === "before_tracking"),
+    dismissed: lines.filter((l) => l.outcome === "dismissed"),
+  };
+}
+
+/** What the owner can do about a statement that wasn't checked. */
+export function fixFor(
+  status: FinanceStatementStatus,
+  source: { accountId: string | null } | null,
+): "password" | "account" | "retry" | null {
+  if (!source) return null;
+  if (status === "needs_password") return "password";
+  // The sender's account wins when read, so another can't be chosen.
+  if (status === "needs_account") return source.accountId ? "retry" : "account";
+  return status === "unreadable" ||
+    status === "not_balanced" ||
+    status === "failed"
+    ? "retry"
+    : null;
+}
+
+/**
+ * What the secret form sends. An edit with an empty field leaves `value` out,
+ * which keeps the saved one. Never trimmed: spaces may be part of it.
+ */
+export function secretInput(
+  id: string | null,
+  name: string,
+  value: string,
+): { id: string | null; name: string; value?: string } {
+  return id && value === "" ? { id, name } : { id, name, value };
+}
+
+type SourceFields = {
+  sender: string;
+  subjectWords: string;
+  accountId: string;
+  secretId: string;
+};
+
+type SourceBefore = {
+  id: string;
+  sender: string;
+  subjectWords: string | null;
+  accountId: string | null;
+  secretId: string | null;
+};
+
+/** The fields a sender save passes: all of a new one, else only the changed. */
+export function sourceChanges(before: SourceBefore | null, form: SourceFields) {
+  const next = {
+    sender: form.sender.trim().toLowerCase(),
+    subjectWords: form.subjectWords.replace(/\s+/g, " ").trim() || null,
+    accountId: form.accountId || null,
+    secretId: form.secretId || null,
+  };
+  if (!before) return next;
+  const changed = Object.fromEntries(
+    Object.entries(next).filter(
+      ([key, value]) => value !== before[key as keyof typeof next],
+    ),
+  ) as Partial<typeof next>;
+  return Object.keys(changed).length > 0 ? { id: before.id, ...changed } : null;
+}
+
+const monthFormat = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "UTC",
+  month: "long",
+  year: "numeric",
+});
+
+/** This month and the ones before it, newest first. `today` is a day in India. */
+export function monthOptions(today: string) {
+  const [year, month] = today.split("-").map(Number);
+  return Array.from({ length: MONTHS_BACK + 1 }, (_, back) => {
+    const date = new Date(Date.UTC(year, month - 1 - back, 1));
+    return {
+      value: date.toISOString().slice(0, 7),
+      label: monthFormat.format(date),
+    };
+  });
+}
+
+export function periodText(
+  start: string | null,
+  end: string | null,
+): string | null {
+  if (!start || !end) return null;
+  return start.slice(0, 7) === end.slice(0, 7)
+    ? `${Number(start.slice(8))}–${formatDayWithYear(end)}`
+    : `${formatDayWithYear(start)} – ${formatDayWithYear(end)}`;
+}
+
+/** The `?page=` of the statements list. */
+export function pageNumber(param: string | string[] | undefined): number {
+  const page = typeof param === "string" ? Number(param) : 1;
+  return Number.isSafeInteger(page) && page > 0 ? page : 1;
+}
+
+export function anyReading(
+  statements: { status: FinanceStatementStatus }[],
+): boolean {
+  return statements.some((s) => s.status === "reading");
+}
+
+/** The account a statement is for, or its file while that isn't known. */
+export function statementTitle(
+  statement: Pick<
+    StatementListItem,
+    "accountName" | "accountLast4" | "fileName"
+  >,
+): string {
+  const { accountName, accountLast4, fileName } = statement;
+  if (!accountName) return fileName;
+  return accountLast4 ? `${accountName} ··${accountLast4}` : accountName;
+}
+
+export function reviewHref(accountId: string): Route {
+  return `/app/finance/transactions?status=needs_review&account=${encodeURIComponent(accountId)}` as Route;
+}

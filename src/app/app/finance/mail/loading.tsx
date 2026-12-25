@@ -1,7 +1,7 @@
 import { Skeleton } from "@/components/ui/skeleton";
 import { MailTabs } from "../_components/mail-tabs";
 
-/** The tabs stay put while Overview, Rules or History loads under them. */
+/** The tabs stay put while a Mail page loads under them. */
 export default function FinanceMailLoading() {
   return (
     <div className="space-y-6" aria-busy="true">

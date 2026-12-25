@@ -240,7 +240,11 @@ function meta(row: ReviewRow) {
   return [
     formatMoment(new Date(row.occurredAt)),
     row.accountName,
-    row.source === "gmail" ? "email" : "typed",
+    row.source === "gmail"
+      ? "email"
+      : row.source === "statement"
+        ? "statement"
+        : "typed",
   ]
     .filter(Boolean)
     .join(" · ");

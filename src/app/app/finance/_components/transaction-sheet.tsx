@@ -7,6 +7,7 @@ import {
   CircleAlert,
   ClipboardPaste,
   EyeOff,
+  FileText,
   Globe,
   LoaderCircle,
   Mail,
@@ -1140,6 +1141,7 @@ function SheetBody({
                             </span>
                             <RowMarks
                               gmail={t.source === "gmail" && !stamp}
+                              statement={t.source === "statement"}
                               bills={rowBills.length}
                               converted={conversionLabel(t)}
                             />
@@ -1255,6 +1257,7 @@ function SheetBody({
                         <span className="flex items-center gap-1">
                           <RowMarks
                             gmail={t.source === "gmail" && !stamp}
+                            statement={t.source === "statement"}
                             bills={rowBills.length}
                             converted={conversionLabel(t)}
                           />
@@ -1314,6 +1317,14 @@ function SheetBody({
                             <span className="inline-flex items-center gap-1 font-medium">
                               <Mail aria-hidden="true" className="size-3.5" />
                               Gmail
+                            </span>
+                          ) : t.source === "statement" ? (
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              <FileText
+                                aria-hidden="true"
+                                className="size-3.5"
+                              />
+                              Statement
                             </span>
                           ) : (
                             <span>Manual</span>
@@ -2039,18 +2050,20 @@ function SectionBand({
   );
 }
 
-/** Where a saved row came from: Gmail, and how many bills it carries. */
+/** Where a saved row came from: Gmail or a statement, and how many bills it carries. */
 function RowMarks({
   gmail,
+  statement,
   bills,
   converted,
 }: {
   gmail: boolean;
+  statement: boolean;
   bills: number;
   /** What a charge in another currency was, when it was converted. */
   converted: string | null;
 }) {
-  if (!gmail && bills === 0 && !converted) return null;
+  if (!gmail && !statement && bills === 0 && !converted) return null;
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
       {converted ? (
@@ -2064,6 +2077,9 @@ function RowMarks({
       ) : null}
       {gmail ? (
         <Mail aria-label="Imported from Gmail" className="size-3.5" />
+      ) : null}
+      {statement ? (
+        <FileText aria-label="Added from a statement" className="size-3.5" />
       ) : null}
       {bills > 0 ? (
         <span
