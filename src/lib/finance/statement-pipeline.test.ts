@@ -903,6 +903,66 @@ describe("a title above a one-line summary box", () => {
   });
 });
 
+describe("three layouts around a one-line box", () => {
+  const line = (...cells: string[]): Printed =>
+    cells.map((value, i): Cell => [30 + i * 170, value]);
+  const due = rupees(DUE);
+  const total = rupees(TOTAL_DUE);
+  const accepted = async (box: Printed[]) =>
+    expectAccepted(
+      await pipeline(markedCard(box), "card", CARD_TXNS),
+      "card",
+      cardTruth,
+    );
+
+  it.each([
+    "Minimum Payment",
+    "Minimum Amount",
+    "Minimum Amt.",
+    "Minimum Payable",
+    "Minimum Payment (5%)",
+    "Min. Payment",
+  ])("reads the total under a line of its own saying %s", async (name) => {
+    for (const figure of ["200.00", "200"]) {
+      await accepted([
+        line("Previous Balance", due),
+        line(name, figure),
+        line("Total Amount Due", total),
+      ]);
+    }
+  });
+
+  it.each([
+    "Previous Statement",
+    "Previous Balance Details",
+    "Opening Summary",
+    "Last Statement",
+  ])("keeps Previous Balance under the title %s", async (title) => {
+    await accepted([
+      text(title),
+      line("Previous Balance", "Total Amount Due"),
+      line(due, total),
+    ]);
+  });
+
+  it.each([
+    ["Last", "Total Dues"],
+    ["Past", "Amount Due"],
+  ])("never sends %s over %s as the total", async (upper, lower) => {
+    const run = await pipeline(
+      markedCard([
+        line("Previous Balance", upper),
+        line("", lower),
+        line(due, total),
+      ]),
+      "card",
+      CARD_TXNS,
+    );
+    expect(run.sent).not.toContain(`${lower} ${total}`);
+    expect(run.result.ok).toBe(false);
+  });
+});
+
 /**
  * pdf.js hands over digit groups set in Courier one by one, and `readPdf`
  * leaves wide gaps between them.
