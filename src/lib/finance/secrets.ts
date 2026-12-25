@@ -147,16 +147,21 @@ export async function openSecret(
   return value;
 }
 
-async function sourceSenders(ownerId: string, secretId: string) {
+/** Distinct, so two sources from one sender name it once. */
+async function sourceSenders(
+  ownerId: string,
+  secretId: string,
+): Promise<string[]> {
   const rows = await db
-    .select({ sender: financeStatementSources.sender })
+    .selectDistinct({ sender: financeStatementSources.sender })
     .from(financeStatementSources)
     .where(
       and(
         eq(financeStatementSources.userId, ownerId),
         eq(financeStatementSources.secretId, secretId),
       ),
-    );
+    )
+    .orderBy(asc(financeStatementSources.sender));
   return rows.map((row) => row.sender);
 }
 

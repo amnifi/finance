@@ -377,7 +377,12 @@ const item = (row: AiReviewItem) => ({
   direction: row.direction === "debit" ? "money out" : "money in",
   amount: formatMoney(row.amount),
   account: row.account,
-  source: row.source === "gmail" ? "bank email" : "typed by owner",
+  source:
+    row.source === "gmail"
+      ? "bank email"
+      : row.source === "statement"
+        ? "bank statement"
+        : "typed by owner",
 });
 
 /**

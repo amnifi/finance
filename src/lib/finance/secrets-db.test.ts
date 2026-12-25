@@ -75,6 +75,17 @@ describe("secrets", () => {
     expect(await openSecret(owner, usedId)).toBe("pw");
   });
 
+  it("names each sender once, in order, when several sources use the secret", async () => {
+    const { id } = await createSecret(owner, { name: "HDFC", value: "pw" });
+    await useSecret(owner, id, "hdfcbank.net");
+    await useSecret(owner, id, "axis.example.in");
+    await useSecret(owner, id, "hdfcbank.net");
+    expect((await deleteSecret(owner, id)).usedBy).toEqual([
+      "axis.example.in",
+      "hdfcbank.net",
+    ]);
+  });
+
   it("still lets the owner's user row be deleted, cascading the secret and its source", async () => {
     const { id } = await createSecret(owner, { name: "HDFC", value: "pw" });
     await useSecret(owner, id, "hdfcbank.net");
@@ -96,7 +107,7 @@ describe("secrets", () => {
     await createSecret(owner, { name: "HDFC", value: "one" });
     await expect(
       createSecret(owner, { name: "HDFC", value: "two" }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ cause: { code: "23505" } });
     await expect(
       createSecret(stranger, { name: "HDFC", value: "three" }),
     ).resolves.toEqual({ id: expect.any(String) });
@@ -117,8 +128,8 @@ describe("secrets", () => {
   });
 
   it("changes nothing and reports false when another owner updates or deletes", async () => {
+    // No source uses this secret, so only the owner filter stops the delete.
     const { id } = await createSecret(owner, { name: "HDFC", value: "pw" });
-    await useSecret(owner, id, "hdfcbank.net");
 
     expect(
       await updateSecret(stranger, id, { name: "Hijacked", value: "x" }),
