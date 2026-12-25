@@ -13,10 +13,12 @@ import { listMailboxes } from "@/lib/finance/mailboxes";
 import { FINANCE_TIME_ZONE, financeDayKey } from "@/lib/finance/model";
 import { loadFinance } from "@/lib/finance/queries";
 import { listSecrets } from "@/lib/finance/secrets";
+import { listStatementSources } from "@/lib/finance/statement-queries";
 import type { AccountChoice } from "../_components/account-select";
 import type { MailboxOption } from "../_components/mail-accounts";
 import type { FailedMailItem } from "../_components/mail-failed";
 import type { SecretRow } from "../_components/secrets-list";
+import type { StatementSourceRow } from "../_components/statement-sources";
 import type { MailActivityRun } from "./actions";
 
 /** What the Mail pages share: who is asking, their accounts and the log. */
@@ -138,5 +140,18 @@ export async function loadStatementAccounts(
     (a) =>
       ["savings", "current", "credit_card"].includes(a.type) &&
       a.currency === "INR",
+  );
+}
+
+/** Statement senders, with when each was last checked. */
+export async function loadStatementSources(
+  ownerId: string,
+): Promise<StatementSourceRow[]> {
+  const now = new Date();
+  return (await listStatementSources(ownerId)).map(
+    ({ lastCheckedAt, ...source }) => ({
+      ...source,
+      lastChecked: lastCheckedAt ? when(lastCheckedAt, now) : null,
+    }),
   );
 }

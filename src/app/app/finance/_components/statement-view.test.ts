@@ -8,6 +8,7 @@ import {
   fixFor,
   focusAfter,
   groupLines,
+  lastCheckedText,
   listCounts,
   monthOptions,
   nextToFocus,
@@ -454,5 +455,14 @@ describe("overviewDetail", () => {
     expect(overviewDetail({ ...problem, status: "failed" })).toBe(
       "The lines don’t add up. From a@example.com.",
     );
+  });
+});
+
+describe("lastCheckedText", () => {
+  it("says when, or that it hasn't been", () => {
+    expect(lastCheckedText("today, 3:00 pm")).toBe(
+      "Last checked today, 3:00 pm",
+    );
+    expect(lastCheckedText(null)).toBe("Not checked yet");
   });
 });

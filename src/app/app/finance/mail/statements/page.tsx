@@ -3,10 +3,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Callout, PageHeader } from "@/components/brand/primitives";
 import { financeDayKey } from "@/lib/finance/model";
-import {
-  listStatementSources,
-  listStatements,
-} from "@/lib/finance/statement-queries";
+import { listStatements } from "@/lib/finance/statement-queries";
 import { ConnectGmailButton } from "../../_components/mail-accounts";
 import { MailTabs } from "../../_components/mail-tabs";
 import { StatementList } from "../../_components/statement-list";
@@ -16,6 +13,7 @@ import {
   loadMailboxes,
   loadSecrets,
   loadStatementAccounts,
+  loadStatementSources,
   requireMailOwner,
 } from "../data";
 
@@ -32,7 +30,7 @@ export default async function FinanceMailStatementsPage({
   const page = pageNumber((await searchParams).page);
   const [sources, { statements, total }, secrets, accounts, { mailboxes }] =
     await Promise.all([
-      listStatementSources(ownerId),
+      loadStatementSources(ownerId),
       listStatements(ownerId, {
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,

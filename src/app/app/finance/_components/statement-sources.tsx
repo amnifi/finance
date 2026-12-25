@@ -1,6 +1,13 @@
 "use client";
 
-import { CalendarSearch, Mail, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  CalendarSearch,
+  Mail,
+  Pencil,
+  Plus,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { useEffect, useId, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -27,6 +34,7 @@ import { RefreshWhileReading } from "./statement-list";
 import {
   attempt,
   isReading,
+  lastCheckedText,
   monthOptions,
   sourceChanges,
 } from "./statement-view";
@@ -34,6 +42,12 @@ import { useNeighbourFocus } from "./use-neighbour-focus";
 
 /** How long to look for a started check's first statement. */
 const WATCH_MS = 60_000;
+
+/** A sender as its row shows it. */
+export type StatementSourceRow = Omit<StatementSourceView, "lastCheckedAt"> & {
+  /** Formatted on the server, in the finance zone. */
+  lastChecked: string | null;
+};
 
 type Choices = { accounts: AccountChoice[]; secrets: SecretOption[] };
 
@@ -45,7 +59,7 @@ export function StatementSources({
   today,
   statements,
 }: Choices & {
-  sources: StatementSourceView[];
+  sources: StatementSourceRow[];
   /** The statements listed below, to refresh while one is being read. */
   statements: Pick<StatementListItem, "id" | "status" | "mailboxRemoved">[];
   /** Today in India, `YYYY-MM-DD`. */
@@ -120,7 +134,7 @@ function SourceRow({
   onChecked,
   onRemove,
 }: Choices & {
-  source: StatementSourceView;
+  source: StatementSourceRow;
   today: string;
   onChecked: () => void;
   onRemove: () => void;
@@ -167,6 +181,21 @@ function SourceRow({
               .filter(Boolean)
               .join(" · ")}
           </p>
+          <p className="text-xs text-muted-foreground">
+            {lastCheckedText(source.lastChecked)}
+          </p>
+          {source.lastError ? (
+            <p className="flex items-start gap-1.5 text-xs font-medium text-destructive">
+              <TriangleAlert
+                aria-hidden="true"
+                className="mt-px size-3.5 shrink-0"
+              />
+              <span className="min-w-0 wrap-anywhere">
+                <span className="sr-only">Problem: </span>
+                {source.lastError}
+              </span>
+            </p>
+          ) : null}
         </div>
         {/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control. */}
         <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground pointer-coarse:min-h-11">
@@ -237,7 +266,7 @@ function SourceDialog({
   secrets,
 }: Choices & {
   trigger: React.ReactElement;
-  source?: StatementSourceView;
+  source?: StatementSourceRow;
 }) {
   return (
     <FormDialog
@@ -277,7 +306,7 @@ function SourceFields({
   source,
   accounts,
   secrets,
-}: Choices & { source?: StatementSourceView }) {
+}: Choices & { source?: StatementSourceRow }) {
   const id = useId();
   const [secretId, setSecretId] = useState(source?.secretId ?? "");
   return (
@@ -325,7 +354,7 @@ function CheckOlderDialog({
   today,
   onChecked,
 }: {
-  source: StatementSourceView;
+  source: StatementSourceRow;
   today: string;
   onChecked: () => void;
 }) {

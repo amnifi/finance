@@ -371,3 +371,8 @@ export function focusLost(): boolean {
   const active = document.activeElement;
   return !active || active === document.body;
 }
+
+/** `when` is formatted on the server, in the finance zone. */
+export function lastCheckedText(when: string | null): string {
+  return when ? `Last checked ${when}` : "Not checked yet";
+}
