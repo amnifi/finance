@@ -6,6 +6,7 @@ import {
   extractStatement,
   verifyStatement,
 } from "./statement-extract";
+import { layoutOf } from "./statement-figures";
 import { readPdf } from "./statement-pdf";
 import type { Statement, StatementLine } from "./statement-types";
 
@@ -1849,5 +1850,50 @@ describe("why a statement was not read", () => {
     ["a balance the statement doesn't print", { ...answer, closing: "1.00" }],
   ])("is unreadable for %s", async (_name, a) => {
     expect(await failure(a)).toBe("unreadable");
+  });
+});
+
+describe("the line over a heading", () => {
+  const at = (...pieces: [number, string][]) =>
+    pieces.reduce((line, [column, piece]) => line.padEnd(column) + piece, "");
+  const sides = (table: string[]) =>
+    layoutOf(table)
+      .columns.at(-1)
+      ?.headings?.map((h) => h.side) ?? null;
+  const upper = at([12, "Narration"], [40, "Withdrawal"], [55, "Deposit"]);
+  const lower = at([0, "Date"], [40, "Amt."], [55, "Amt."], [70, "Balance"]);
+  const row = at([0, "02/12/26"], [40, "1.00"], [70, "9.00"]);
+
+  it("is the other half when its sides stand over amount cells", () => {
+    expect(sides([upper, lower, row])).toEqual(["debit", "credit", "balance"]);
+  });
+
+  it.each([
+    [at([40, "Total Debits"], [55, "Total Credits"]), lower],
+    [at([20, "Withdrawal"], [55, "Deposit"]), lower],
+    [upper, at([0, "Date"], [40, "Amount"], [70, "Balance"])],
+    [upper, at([0, "Date"], [40, "Amt."], [55, "Balance"])],
+  ])("is left alone: %j over %j", (over, heading) => {
+    expect(sides([over, heading, row])).toBeNull();
+  });
+
+  it("is left alone when a wrapped line sits over a repeated heading", () => {
+    const one = at([0, "Date"], [40, "Amount"], [70, "Balance"]);
+    const wrapped = at([12, "payment"], [40, "credit"], [55, "debit"]);
+    expect(sides([one, row, wrapped, one, row])).toBeNull();
+  });
+
+  it("names the columns over a line of Date alone", () => {
+    const names = at(
+      [0, "Txn"],
+      [40, "Debit"],
+      [55, "Credit"],
+      [70, "Balance"],
+    );
+    expect(sides([names, at([0, "Date"], [12, "Date"]), row])).toEqual([
+      "debit",
+      "credit",
+      "balance",
+    ]);
   });
 });

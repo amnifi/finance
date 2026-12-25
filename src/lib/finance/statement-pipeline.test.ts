@@ -621,6 +621,153 @@ describe("a two-line heading with no opening balance", () => {
   });
 });
 
+const other = (d: Direction): Direction => (d === "debit" ? "credit" : "debit");
+const flip = (lines: Txn[], keys: string[]) =>
+  lines.map((t) =>
+    keys.includes(t.key) ? { ...t, direction: other(t.direction) } : t,
+  );
+
+describe("box labels above a one-line heading are no part of it", () => {
+  const labels = (...names: string[]): Printed =>
+    names.map((name, i): Cell => [30 + i * 130, name]);
+  const boxes: Record<string, Printed[]> = {
+    "a count mismatch": [
+      labels("Total Debits", "Total Credits", "Closing Balance"),
+      labels("1,000.00", "2,000.00"),
+    ],
+    "an extra count cell": [
+      labels("Total Debits", "Total Credits", "Closing Balance"),
+      labels("1", "1,000.00", "2,000.00", "3,000.00"),
+    ],
+    "a bare label line": [labels("Total Debits", "Total Credits")],
+    "bare column words": [labels("Debits", "Credits")],
+  };
+  // One debit first, then only money in.
+  const single = [
+    txn(2, "GROCER", "debit", 25_025),
+    txn(3, "SALARY", "credit", 50_00_000),
+    txn(5, "REFUND", "credit", 49_900),
+  ];
+  const statement = (box: Printed[]) => {
+    let balance = OPENING;
+    return draw([
+      [
+        ...letterhead,
+        ...box,
+        [
+          [30, "Date"],
+          [100, "Narration"],
+          [[DEBIT], "Amount"],
+          [[BALANCE], "Balance"],
+        ],
+        ...single.map((t): Printed => {
+          balance += signedAmount(t);
+          return [
+            [30, printedDate(t.day)],
+            [100, `UPI-${t.key} STORES`],
+            [[DEBIT], rupees(t.amount)],
+            [[BALANCE], rupees(balance)],
+          ];
+        }),
+      ],
+    ]);
+  };
+
+  it.each(Object.entries(boxes))(
+    "refuses the first row flipped under %s",
+    async (_, box) => {
+      const said = flip(single, ["GROCER"]);
+      const run = await pipeline(statement(box), "bank", said);
+      expect(run.result.ok).toBe(false);
+    },
+  );
+
+  // The box says what would follow if the one purchase were a payment.
+  it("refuses a card purchase read as a payment under Purchases and Payments", async () => {
+    const rows = [txn(4, "GROCER", "debit", 1_20_050)];
+    const bytes = draw([
+      [
+        ...cardHeader(),
+        [
+          [30, "Previous Balance"],
+          [[300], rupees(DUE)],
+        ],
+        [
+          [30, "Total Amount Due"],
+          [[300], rupees(DUE - 1_20_050)],
+        ],
+        labels("Purchases", "Payments"),
+        [
+          [30, "Date"],
+          [100, "Transaction Description"],
+          [[BALANCE], "Amount"],
+        ],
+        [
+          [30, printedDate(rows[0].day)],
+          [100, "POS GROCER CHENNAI"],
+          [[BALANCE], rupees(rows[0].amount)],
+        ],
+      ],
+    ]);
+    const run = await pipeline(bytes, "card", flip(rows, ["GROCER"]));
+    expect(run.result).toMatchObject({ ok: false, kind: "unreadable" });
+  });
+});
+
+describe("Debit, Credit and Balance over a line of Date", () => {
+  type Align = (edge: number, value: string) => Cell[0];
+  const alignments: Record<string, Align> = {
+    right: (edge) => [edge],
+    left: (edge) => edge - 60,
+    centre: (edge, value) => edge - 30 - value.length * 2.7,
+  };
+  const statement = (at: Align) => {
+    const cell = (edge: number, value: string): Cell => [
+      at(edge, value),
+      value,
+    ];
+    return draw([
+      [
+        ...letterhead,
+        [
+          [30, "Txn"],
+          [100, "Value"],
+          [220, "Description"],
+          cell(DEBIT, "Debit"),
+          cell(CREDIT, "Credit"),
+          cell(BALANCE, "Balance"),
+        ],
+        [
+          [30, "Date"],
+          [100, "Date"],
+        ],
+        ...TXNS.map((t, i): Printed => {
+          const edge = t.direction === "debit" ? DEBIT : CREDIT;
+          return [
+            [30, printedDate(t.day)],
+            [220, `UPI-${t.key} STORES`],
+            cell(edge, rupees(t.amount)),
+            cell(BALANCE, rupees(BALANCES[i])),
+          ];
+        }),
+      ],
+    ]);
+  };
+
+  layout("right-aligned", () => statement(alignments.right), "bank", bankTruth);
+
+  describe.each(Object.entries(alignments))("%s-aligned", (_, at) => {
+    const flips: [string, string[]][] = [
+      ...TXNS.map((t): [string, string[]] => [t.key, [t.key]]),
+      ["every row", TXNS.map((t) => t.key)],
+    ];
+    it.each(flips)("is not accepted with %s flipped", async (_, keys) => {
+      const run = await pipeline(statement(at), "bank", flip(TXNS, keys));
+      expect(run.result.ok).toBe(false);
+    });
+  });
+});
+
 describe("card layouts", () => {
   layout(
     "summary box across, Purchases and Payments, Cr marks",

@@ -157,7 +157,7 @@ const isColumnWord = (token: string) =>
   );
 
 /** A line that holds column words and nothing else. */
-const isColumnLine = (text: string) =>
+export const isColumnLine = (text: string) =>
   /\p{L}/u.test(text) &&
   !/\d/.test(text) &&
   text.trim().split(/\s+/).every(isColumnWord);

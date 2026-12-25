@@ -5,6 +5,7 @@
  */
 
 import { parseAmount } from "./model";
+import { isColumnLine } from "./statement-text";
 
 export type Kind = "bank" | "card";
 export type Direction = "debit" | "credit";
@@ -168,12 +169,48 @@ const cellsOf = (heading: string) =>
     const amount = AMOUNT_COLUMN.test(text);
     const end = m.index + text.length;
     const spaced = isSpaced(heading, m.index);
-    return { start: m.index, end, spaced, out, into, balance, amount };
+    return { text, start: m.index, end, spaced, out, into, balance, amount };
   });
 
+/** How far a figure may sit from its heading and still be under it. */
+const COLUMN_SLACK = 3;
+
+type Cell = ReturnType<typeof cellsOf>[number];
+
+/** A cell that only says its column holds money. */
+const AMOUNT_ONLY = /^(?:amt|amount)\.?(?: ?\((?:rs|inr|₹)\.?\))?$/i;
+
+/** The two sides a heading names, when it names each. */
+const sidesIn = (cells: Cell[]) => ({
+  debit: cells.findLast((c) => c.out && !c.into),
+  credit: cells.findLast((c) => c.into && !c.out),
+});
+
 /**
- * A heading's columns. `above` is the line of column words over it: a bank may
- * name money out and money in there, and only `Amt.` under them.
+ * Whether the line over a heading is its other half: column words only, with
+ * money out and money in each over an amount cell of its own. Anything else,
+ * such as a summary box's labels, says nothing of the columns below.
+ */
+function completes(above: string, cells: Cell[]): boolean {
+  if (!isColumnLine(above)) return false;
+  const amounts = cells.filter((c) => AMOUNT_ONLY.test(c.text));
+  const { debit, credit } = sidesIn(cellsOf(above));
+  const under = [debit, credit].map((side) =>
+    amounts.filter(
+      (amount) =>
+        side &&
+        amount.start <= side.end + COLUMN_SLACK &&
+        amount.end >= side.start - COLUMN_SLACK,
+    ),
+  );
+  return (
+    under.every((found) => found.length === 1) && under[0][0] !== under[1][0]
+  );
+}
+
+/**
+ * A heading's columns. `above` is the line over it: a bank may name money out
+ * and money in there, and only `Amt.` under them.
  */
 export function columnsOf(heading: string, above = ""): Columns {
   const cells = cellsOf(heading);
@@ -181,10 +218,12 @@ export function columnsOf(heading: string, above = ""): Columns {
     c.out || c.into || c.balance || c.amount;
   const money = cells.filter(isMoney);
   // Both sides come from one line or the other, never one from each.
-  const named = cells.some((c) => c.out || c.into) ? cells : cellsOf(above);
+  const named =
+    !cells.some((c) => c.out || c.into) && completes(above, cells)
+      ? cellsOf(above)
+      : cells;
   // "Debit / Credit" is one column, which says nothing of direction.
-  const debit = named.findLast((c) => c.out && !c.into);
-  const credit = named.findLast((c) => c.into && !c.out);
+  const { debit, credit } = sidesIn(named);
   const balance =
     cells.findLast((c) => c.balance) ?? named.findLast((c) => c.balance);
   const headed = (
@@ -209,9 +248,6 @@ export function columnsOf(heading: string, above = ""): Columns {
     balance: !!balance,
   };
 }
-
-/** How far a figure may sit from its heading and still be under it. */
-const COLUMN_SLACK = 3;
 
 /**
  * The money on a line. With paise printed, only figures with paise count.
@@ -328,14 +364,22 @@ export type Layout = {
   columns: (Columns | null)[];
 };
 
+/** A heading's lower half that names no money: `Date   Date`. */
+const isDateLine = (line: string) =>
+  isColumnLine(line) && HEADING_DATE.test(line) && !columnsOf(line).money;
+
+/** The columns named over such a line, when it names debit, credit, balance. */
+function namedAbove(over: string): Columns | null {
+  const columns = isColumnLine(over) ? columnsOf(over) : null;
+  return columns?.headings?.length === 3 ? columns : null;
+}
+
 export function layoutOf(table: string[]): Layout {
   let latest: Columns | null = null;
   const columns = table.map((line, i) => {
-    if (isHeading(line)) {
-      const over = table[i - 1] ?? "";
-      // A row or a balance line is no part of a heading.
-      latest = columnsOf(line, /\d/.test(over) ? "" : over);
-    }
+    const over = table[i - 1] ?? "";
+    if (isHeading(line)) latest = columnsOf(line, over);
+    else if (isDateLine(line)) latest = namedAbove(over) ?? latest;
     return latest;
   });
   return { table, whole: wholeRupees(table), columns };
