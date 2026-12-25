@@ -11,6 +11,7 @@ import {
 import { nextCookies } from "better-auth/next-js";
 import { admin, captcha, jwt, organization } from "better-auth/plugins";
 import { eq } from "drizzle-orm";
+import { forgetAnalytics } from "@/lib/analytics-forget";
 import { recordAudit } from "./audit";
 import { db } from "./db";
 import { appAccess } from "./db/schema/access";
@@ -289,6 +290,9 @@ export const auth = betterAuth({
         // owner's family passes to a successor or is deleted.
         before: async (user) => {
           await prepareUserDeletion(user.id, "admin");
+        },
+        after: async (user) => {
+          forgetAnalytics(user.id);
         },
       },
     },
