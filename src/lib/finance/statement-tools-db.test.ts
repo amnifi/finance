@@ -36,12 +36,14 @@ import {
 /** Every job the queue was asked to add, in order. */
 const queue = vi.hoisted(() => ({
   jobs: [] as { name: string; data: Record<string, unknown> }[],
+  down: false,
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("bullmq", () => ({
   Queue: class {
     async add(name: string, data: Record<string, unknown>) {
+      if (queue.down) throw new Error("queue down");
       queue.jobs.push({ name, data });
     }
     async close() {}
@@ -77,6 +79,7 @@ const STATEMENT_TOOLS = [
 
 beforeEach(() => {
   queue.jobs = [];
+  queue.down = false;
 });
 
 /** The month `back` months before this one in India, as YYYY-MM. */
@@ -486,6 +489,33 @@ describe("statement tools: sources", () => {
     const deleted = await call(person, "delete_statement_source", { id });
     expect(deleted.error).toBeFalsy();
     expect(await sourceRow(id)).toBeUndefined();
+  });
+
+  it("says when a sender is saved but its check could not start", async () => {
+    const person = await seedPerson();
+    queue.down = true;
+    const added = await call(person, "save_statement_source", {
+      sender: "alerts.example.com",
+    });
+    expect(added.error).toBeFalsy();
+    const { message, data } = JSON.parse(added.content);
+    expect(message).toMatch(/saved, but the check could not start/);
+    expect(message).toMatch(/check_older_statements/);
+    expect(await sourceRow(data.id)).toMatchObject({ enabled: true });
+
+    queue.down = false;
+    const changed = await call(person, "save_statement_source", {
+      id: data.id,
+      subjectWords: "statement",
+    });
+    expect(JSON.parse(changed.content).message).toBe("Sender updated.");
+
+    const secretId = await seedSecret(person);
+    const renamed = await call(person, "rename_secret", {
+      id: secretId,
+      name: "New name",
+    });
+    expect(renamed.content).not.toContain("started");
   });
 
   it("queues a check from the chosen month and refuses a sender that is off", async () => {

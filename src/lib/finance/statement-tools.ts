@@ -377,8 +377,14 @@ const renameSecretTool = tool({
     name: z.string().min(1).max(60),
   }),
   write: true,
-  run: (input) =>
-    result(saveSecret({ id: input.id, name: input.name }), "Password renamed."),
+  run: async (input) => {
+    // A rename queues nothing, so the answer leaves out `started`.
+    const { ok, message } = await result(
+      saveSecret({ id: input.id, name: input.name }),
+      "Password renamed.",
+    );
+    return { ok, message };
+  },
 });
 
 const deleteSecretTool = tool({
@@ -430,11 +436,19 @@ const saveStatementSourceTool = tool({
       .describe("False stops checking this sender's mail."),
   }),
   write: true,
-  run: (input) =>
-    result(
+  run: async (input) => {
+    const saved = await result(
       saveStatementSource({ ...input }),
       input.id ? "Sender updated." : "Sender added.",
-    ),
+    );
+    const { data } = saved as { data?: { started: boolean } };
+    if (data?.started !== false) return saved;
+    return {
+      ...saved,
+      message:
+        "The sender is saved, but the check could not start. Run check_older_statements later (for a sender that is off, retry_statement on the statements waiting on it).",
+    };
+  },
 });
 
 const deleteStatementSourceTool = tool({
@@ -466,7 +480,7 @@ const retryStatementTool = tool({
   name: "retry_statement",
   title: "Read statement again",
   description:
-    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the sender's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees, refused when the sender already has another), unreadable, not_balanced or failed. A checked statement can't be read again, and nor can one whose sender was removed. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
+    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the sender's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees, refused when the sender already has another), unreadable, not_balanced or failed. A checked statement can't be read again. One whose sender was removed is refused: add the sender again (save_statement_source), then check_older_statements picks the statement up. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
     PASSWORD_RULE +
     " Get accountId from list_accounts and secretId from list_secrets.",
   input: z.object({
