@@ -14,6 +14,7 @@ import {
   numbersIn,
   type Part,
   type Span,
+  withoutFigures,
   wrappedMasker,
 } from "./statement-mask";
 import type { PdfLine } from "./statement-pdf";
@@ -670,48 +671,61 @@ function wraps(
   );
 }
 
-/** Wrapped lines read along with a row for a number broken over them. */
-const MAX_JOINED = 3;
+/** The line with `spans` blocked out, at the same length. */
+const barred = (line: string, spans: Span[]) =>
+  spans.reduce(
+    (text, { start, end }) =>
+      text.slice(0, start) +
+      "|".repeat(end - start) +
+      text.slice(end, text.length),
+    line,
+  );
 
 /**
  * The ways a row's narration may run into the lines under it: its dated line
- * cut after each of its pieces, since a reference may stand beside it, then up
- * to three lines in the narration column. No amount or balance is part of it.
+ * cut after each of its pieces, since a reference may stand beside it, then
+ * every line that could be sent as its wrapped narration. Dates and amounts
+ * are blocked out in `view`, so none is ever part of a number.
  */
 function narrationRuns(
   { lines, rows }: Page,
   at: number,
   row: Row,
   money: Span[],
-): Part[][] {
-  const from = row.narration;
-  if (from === undefined) return [];
-  /** Where the money on a line begins, at or after `start`. */
-  const moneyFrom = (text: string, start: number) => {
-    const found = text.slice(start).search(MONEY);
-    return found < 0 ? text.length : start + found;
-  };
+): { view: string[]; runs: Part[][] } {
+  const view: string[] = [];
+  const columns = MONEY.test(lines[at])
+    ? []
+    : wholeFigures(lines[at], money).columns;
+  view[at] = barred(withoutFigures(lines[at]), columns);
+  // Not `row.narration` alone: a narration of digits is not taken for one.
+  const dated = ROW_START.exec(lines[at])?.[0].length ?? 0;
+  const found = view[at].slice(dated).search(/[^\s|]/);
+  if (found < 0) return { view, runs: [] };
+  const from = dated + found;
 
   const wrapped: Part[] = [];
-  for (let i = at + 1; i <= at + MAX_JOINED && i < lines.length; i++) {
+  for (let i = at + 1; i <= at + MAX_WRAPPED && i < lines.length; i++) {
     const text = lines[i];
     const start = text.search(/\S/);
-    const narrated = near(start, from) || start === row.reference;
+    const narrated =
+      near(start, from) ||
+      (row.narration !== undefined && near(start, row.narration)) ||
+      start === row.reference;
     if (rows.has(i) || ROW_START.test(text) || !narrated) break;
-    const end =
-      start + text.slice(start, moneyFrom(text, start)).trimEnd().length;
-    wrapped.push({ line: i, start, end });
+    view[i] = withoutFigures(text);
+    // Money after the narration is left off, so it blocks no later line.
+    const end = view[i].replace(/[\s|]+$/, "").length;
+    if (end > start) wrapped.push({ line: i, start, end });
   }
-  if (wrapped.length === 0) return [];
+  if (wrapped.length === 0) return { view, runs: [] };
 
-  const whole = MONEY.test(lines[at])
-    ? undefined
-    : wholeFigures(lines[at], money).columns.find((f) => f.start >= from);
-  const first = lines[at].slice(0, whole?.start ?? moneyFrom(lines[at], from));
-  return [...first.slice(from).matchAll(PIECE)].map((piece) => [
+  const pieces = view[at].slice(from).replaceAll("|", " ").matchAll(PIECE);
+  const runs = [...pieces].map((piece) => [
     { line: at, start: from, end: from + piece.index + piece[0].length },
     ...wrapped,
   ]);
+  return { view, runs };
 }
 
 /** A page's lines with the parts of any number broken over them hidden. */
@@ -722,8 +736,9 @@ function withoutBroken(
 ): string[] {
   const spans = new Map<number, Span[]>();
   for (const [at, row] of page.rows) {
-    for (const parts of narrationRuns(page, at, row, money)) {
-      for (const [line, found] of find(page.lines, parts)) {
+    const { view, runs } = narrationRuns(page, at, row, money);
+    for (const parts of runs) {
+      for (const [line, found] of find(view, parts)) {
         spans.set(line, [...(spans.get(line) ?? []), ...found]);
       }
     }

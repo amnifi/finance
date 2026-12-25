@@ -1356,3 +1356,54 @@ describe("the upper line of a summary box", () => {
     },
   );
 });
+
+describe("a number broken over every line that is sent", () => {
+  const heading = at(
+    [0, "Date"],
+    [12, "Narration"],
+    [44, "Value Dt"],
+    [66, "Amount"],
+  );
+  const dated = (narration: string, valueDate = "") =>
+    at([0, "02/12/26"], [12, narration], [44, valueDate], [66, "250.00"]);
+  // The header's last four make any long number ending so worth hiding.
+  const send = (...table: string[]) =>
+    statementTable(
+      ["Card No: XXXX XXXX XXXX 4321", heading, ...table].map((t) => row(t)),
+      owner,
+    ).join("\n");
+
+  it.each([
+    [["SHOP", "MART", "4111", "111111114321"]],
+    [["SHOP", "4111", "1111 1111", "4321"]],
+  ])("is hidden down to the last of them: %j", (rest) => {
+    const sent = send(dated("TRF TO"), ...rest.map((t) => at([12, t])));
+    expect(sent).not.toMatch(/4111|1111|4321/);
+  });
+
+  it.each(["05/12/26", "05/12/2026"])(
+    "never alters the value date %s",
+    (valueDate) => {
+      const sent = send(
+        dated("TRF TO 41111111", valueDate),
+        at([12, "11114321"]),
+      );
+      expect(sent).not.toMatch(/41111111|11114321/);
+      expect(sent).toContain(valueDate);
+      expect(sent).toContain("02/12/26");
+    },
+  );
+
+  it("is hidden after an amount in the narration", () => {
+    const sent = send(dated("FX 12.50 TO 41111111"), at([12, "11114321"]));
+    expect(sent).not.toMatch(/41111111|11114321/);
+    expect(sent).toContain("12.50");
+    expect(sent).toContain("250.00");
+  });
+
+  it("is hidden when the narration is only digits", () => {
+    const sent = send(dated("4111 1111"), at([12, "1111 4321"]));
+    expect(sent).not.toMatch(/4111|4321/);
+    expect(sent).toContain("250.00");
+  });
+});
