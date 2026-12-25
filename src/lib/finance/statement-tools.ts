@@ -37,6 +37,7 @@ import {
   type StatementLineView,
   type StatementTransaction,
 } from "./statement-queries";
+import type { StatementReading } from "./statement-types";
 
 /**
  * Bank statements read from mail, and the passwords that open them. A password
@@ -149,6 +150,52 @@ function rowsPage(
     end: offset + shown.length,
     lines: shown.flatMap((row) => ("line" in row ? [row.line] : [])),
     booksOnly: shown.flatMap((row) => ("book" in row ? [row.book] : [])),
+  };
+}
+
+/**
+ * A page of what a refused statement read: the balances, then the lines, as
+ * the screen shows them.
+ */
+function readPage(
+  { lines, balances, readAt }: StatementReading,
+  onlyProblems: boolean,
+  offset: number,
+  limit: number,
+) {
+  const all = [
+    ...balances.map((b) => ({
+      balance: { ...b, label: short(b.label), amount: toRupees(b.amount) },
+    })),
+    ...lines.map((l) => ({
+      line: {
+        day: l.day,
+        description: short(l.description),
+        direction: l.direction,
+        amount: toRupees(l.amount),
+        balanceAfter: toRupees(l.balanceAfter),
+        expected: toRupees(l.expected),
+        problem: l.problem,
+      },
+    })),
+  ];
+  const wrong = all.filter(
+    (row) => ("line" in row ? row.line : row.balance).problem !== null,
+  );
+  const rows = onlyProblems ? wrong : all;
+  const shown = fitting(rows.slice(offset, offset + limit));
+  return {
+    selection: onlyProblems ? "read_problems" : "read",
+    total: rows.length,
+    end: offset + shown.length,
+    lines: [],
+    booksOnly: [],
+    read: {
+      readAt: toWallClock(new Date(readAt)),
+      problems: wrong.length,
+      balances: shown.flatMap((row) => ("balance" in row ? [row.balance] : [])),
+      lines: shown.flatMap((row) => ("line" in row ? [row.line] : [])),
+    },
   };
 }
 
@@ -319,11 +366,15 @@ const getStatementTool = tool({
   name: "get_statement",
   title: "Read a statement",
   description:
-    "One statement's comparison with the books (id from list_statements): its header, then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one). Set outcome to read all of one kind: unclear (with the added or matched lines whose transaction was deleted), added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed or books_only. total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balanceCheckInPeriod true is a warning: a balance check falls inside the period, so check the account's balance after adding lines. mailboxRemoved true: the Gmail account it came from was removed. Lines appear only once status is checked. Status not_balanced means the lines as read don't add up and nothing was changed: the AI may have misread them, so don't say the bank's statement is wrong. Settle lines with resolve_statement_line; call recheck_statement after the books change.",
+    "One statement's comparison with the books (id from list_statements): its header, then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one). Set outcome to read all of one kind: unclear (with the added or matched lines whose transaction was deleted), added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed or books_only. total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balanceCheckInPeriod true is a warning: a balance check falls inside the period, so check the account's balance after adding lines. mailboxRemoved true: the Gmail account it came from was removed. Those lines appear only once status is checked. For a refused statement (unreadable or not_balanced), read holds what its last read found, unproven, to explain the refusal: balances (each opening or closing figure printed, with its printed words as label), then lines in printed order, each with a problem in words, or null when nothing is wrong with it. A line's balanceAfter is the balance printed on it and expected is what follows from the line before; problems counts them all. It is paged by total, offset and nextOffset like the rest (outcome and lineId are ignored); onlyProblems true leaves out what is fine. Use read to tell the owner which line or balance is wrong; never record transactions from it. read is null for any other status, or when no table was read. Status not_balanced means the lines as read don't add up and nothing was changed: the AI may have misread them, so don't say the bank's statement is wrong. Settle lines with resolve_statement_line; call recheck_statement after the books change.",
   input: z.object({
     id,
     outcome: z.enum(OUTCOMES).optional(),
     lineId: id.optional(),
+    onlyProblems: z
+      .boolean()
+      .optional()
+      .describe("For a refused statement: only what has a problem."),
     offset: z.number().int().min(0).optional(),
     limit: z.number().int().min(1).max(50).optional(),
   }),
@@ -333,9 +384,11 @@ const getStatementTool = tool({
     if (!statement) throw new ToolError("No statement has that id.");
     const offset = input.offset ?? 0;
     const limit = input.limit ?? 50;
-    const page = input.lineId
-      ? candidatesPage(statement, input.lineId, offset, limit)
-      : rowsPage(statement, input.outcome, offset, limit);
+    const page = statement.reading
+      ? readPage(statement.reading, !!input.onlyProblems, offset, limit)
+      : input.lineId
+        ? candidatesPage(statement, input.lineId, offset, limit)
+        : rowsPage(statement, input.outcome, offset, limit);
     const more = page.end < page.total;
     return {
       id: statement.id,
@@ -366,6 +419,7 @@ const getStatementTool = tool({
       ...(more ? { nextOffset: page.end } : {}),
       lines: page.lines,
       booksOnly: page.booksOnly,
+      read: "read" in page ? page.read : null,
     };
   },
 });

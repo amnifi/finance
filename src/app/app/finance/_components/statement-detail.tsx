@@ -40,6 +40,7 @@ import { AccountField } from "./form-dialog";
 import { SECRETS_HREF, STATEMENTS_HREF } from "./mail-tabs";
 import { type SecretOption, SecretPicker } from "./secret-form";
 import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
+import { StatementReadingView } from "./statement-reading";
 import {
   attempt,
   balanceLabels,
@@ -221,6 +222,10 @@ export function StatementDetailView({
             setActed("retried");
           }}
         />
+      ) : null}
+
+      {statement.reading ? (
+        <StatementReadingView reading={statement.reading} />
       ) : null}
 
       <RefreshWhileReading statements={rows} />

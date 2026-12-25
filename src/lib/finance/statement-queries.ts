@@ -32,6 +32,7 @@ import { financeDayKey } from "./model";
 import { poolMembersOf } from "./settlement-link";
 import { compareStatement } from "./statement-importer";
 import { mayBeNext } from "./statement-match";
+import type { StatementReading } from "./statement-types";
 
 /** Statements one list call returns at most: each checked one is compared. */
 const LIST_MAX = 10;
@@ -288,6 +289,8 @@ export type StatementDetail = Omit<StatementListItem, "booksOnly"> & {
   lines: StatementLineView[];
   /** `mayBeNext`: in the period's last days, so it may be on the next one. */
   booksOnly: (StatementTransaction & { mayBeNext: boolean })[];
+  /** What a refused statement read, unproven; null for any other. */
+  reading: StatementReading | null;
 };
 
 /**
@@ -355,11 +358,23 @@ export async function getStatement(
   const compared =
     row.status === "checked" ? await compareStatement(ownerId, id) : null;
   if (!compared) {
+    // Only of a refusal: while it is read again, the last one says nothing.
+    const [kept] = await db
+      .select({ reading: financeStatements.reading })
+      .from(financeStatements)
+      .where(
+        and(
+          shownTo(ownerId),
+          eq(financeStatements.id, id),
+          inArray(financeStatements.status, ["unreadable", "not_balanced"]),
+        ),
+      );
     return {
       ...statement,
       balanceCheckInPeriod: false,
       lines: [],
       booksOnly: [],
+      reading: kept?.reading ?? null,
     };
   }
 
@@ -409,6 +424,7 @@ export async function getStatement(
       // A compared statement has a period.
       mayBeNext: mayBeNext(tx.day, row.periodEnd as string),
     })),
+    reading: null,
   };
 }
 

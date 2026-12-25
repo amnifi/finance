@@ -50,7 +50,7 @@ import {
   StatementLimitError,
 } from "./statement-importer";
 import { matchStatement, mayBeNext, WINDOW_DAYS } from "./statement-match";
-import type { Statement } from "./statement-types";
+import type { Statement, StatementReading } from "./statement-types";
 
 /** Every job the queue was asked to add, in order. */
 const queue = vi.hoisted(() => ({
@@ -174,6 +174,30 @@ const CARD: Statement = {
       direction: "debit",
       amount: 79_950,
       balanceAfter: null,
+    },
+  ],
+};
+
+/** What a refused read keeps to show the owner. */
+const READING: StatementReading = {
+  readAt: "2026-12-20T06:00:00.000Z",
+  lines: [
+    {
+      day: "2026-12-02",
+      description: "SAMPLE STORE",
+      direction: "debit",
+      amount: 25_000,
+      balanceAfter: 975_000,
+      expected: null,
+      problem: null,
+    },
+  ],
+  balances: [
+    {
+      label: "Total Closing Balance",
+      side: "closing",
+      amount: 9_000_000,
+      problem: "No line has this balance.",
     },
   ],
 };
@@ -674,6 +698,7 @@ describe("reading a statement", () => {
       ok: false,
       reason: "No transactions were found.",
       kind: "unreadable",
+      reading: READING,
     });
     // Names 1234, which is Salary's: "Old" has no number to disagree with.
     await db
@@ -732,6 +757,7 @@ describe("reading a statement", () => {
         ok: false,
         reason,
         kind,
+        reading: READING,
       });
 
       const id = await readOne(s);
@@ -739,6 +765,7 @@ describe("reading a statement", () => {
       expect(await statement(id)).toMatchObject({
         status: kind,
         error: reason,
+        reading: READING,
         // Only the owner's answer is kept on a statement that isn't checked.
         accountId: null,
       });
@@ -746,6 +773,54 @@ describe("reading a statement", () => {
       expect(await booksOf(s.owner)).toEqual([]);
     },
   );
+
+  it("replaces what a refused read kept, and drops it once checked", async () => {
+    const s = await setup();
+    const refusal = {
+      ok: false as const,
+      reason: "The lines don't add up.",
+      kind: "not_balanced" as const,
+    };
+    const second = { ...READING, readAt: "2026-12-21T06:00:00.000Z" };
+    vi.mocked(extractStatement)
+      .mockResolvedValueOnce({ ...refusal, reading: READING })
+      .mockResolvedValueOnce({ ...refusal, reading: second });
+    const id = await readOne(s);
+    await readStatement(id);
+    expect((await statement(id)).reading).toEqual(second);
+
+    await readStatement(id);
+    expect(await statement(id)).toMatchObject({
+      status: "checked",
+      reading: null,
+    });
+  });
+
+  it("drops what an earlier read kept when the next one stops sooner", async () => {
+    const s = await setup();
+    const kept = async (file: string) => {
+      const id = await seedStatement(s, mail(file));
+      await db
+        .update(financeStatements)
+        .set({ reading: READING })
+        .where(eq(financeStatements.id, id));
+      return id;
+    };
+    const locked = await kept("bank-aes256");
+    await updateSecret(s.owner, s.secret, { value: "WRONG" });
+    await readStatement(locked);
+    expect(await statement(locked)).toMatchObject({
+      status: "needs_password",
+      reading: null,
+    });
+    // The same file again: a duplicate shows nothing of its own.
+    const copy = await kept("bank-aes256");
+    await readStatement(copy);
+    expect(await statement(copy)).toMatchObject({
+      status: "duplicate",
+      reading: null,
+    });
+  });
 
   it("calls a scanned PDF unreadable, and a huge one without fetching it", async () => {
     const s = await setup();

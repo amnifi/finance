@@ -9,17 +9,12 @@
 
 import { AiUnavailableError, chat, parseJsonAnswer } from "@/lib/ai/chat";
 import { aiLimitReached } from "./ai-limit";
-import { parseAmount } from "./model";
 import { columnSides } from "./statement-columns";
 import {
-  couldHoldMoney,
   type Direction,
   daysIn,
-  type Figure,
-  firstDay,
   isDated,
   isHeading,
-  isSummary,
   type Kind,
   type Layout,
   layoutOf,
@@ -27,11 +22,29 @@ import {
   moneyOn,
   oneLine,
   printedBalances,
-  rowFigures,
-  rowLines,
-  signed,
 } from "./statement-figures";
-import type { Statement, StatementLine } from "./statement-types";
+import { type Asked, readingOfRefused } from "./statement-reading";
+import {
+  answered,
+  dateOrders,
+  type Failure,
+  isMoneyRow,
+  MIXED_UP,
+  movement,
+  NO_BALANCE_COLUMN,
+  Refused,
+  type Row,
+  readRow,
+  refuse,
+  str,
+  UNREADABLE,
+  WRONG_BALANCE,
+} from "./statement-rows";
+import type {
+  Statement,
+  StatementLine,
+  StatementReading,
+} from "./statement-types";
 
 const CHUNK_MAX = 40;
 /** A longer statement is refused before the AI is asked anything. */
@@ -40,40 +53,14 @@ const CHUNKS_MAX = 60;
 const LATE_DAYS = 5;
 const DAY_MS = 86_400_000;
 
-const UNREADABLE = "The AI model's answer could not be read.";
-const NO_AMOUNT = "An amount that was read is not printed on its line.";
-const MIXED_UP = "Money in and money out were mixed up on a line.";
-const NO_BALANCE_COLUMN =
-  "This statement doesn't show a balance on every line, so it can't be checked.";
 const FIRST_UNPROVEN =
   "This statement doesn't print its opening balance, so its first line can't be checked.";
 const NOT_FOUND = "The opening or closing balance was not found.";
-const WRONG_BALANCE =
-  "A balance that was read is not the one printed on the statement.";
 const NOT_EXACT = "An amount on the statement could not be read exactly.";
 // Said of the lines as read: the AI may have misread a sound statement.
 const UNPROVEN =
   "Nothing was changed. Try again, or check the statement by hand.";
 const NOT_RUNNING = `The lines as read don't add up: a running balance doesn't follow from the one before. ${UNPROVEN}`;
-
-/**
- * Why a statement was refused. `not_balanced`: every row was read, but the
- * printed totals or running balances don't follow from them.
- */
-type Failure = "unreadable" | "not_balanced";
-
-/** A reason to give up on the statement. */
-class Refused extends Error {
-  constructor(
-    reason: string,
-    readonly failure: Failure = "unreadable",
-  ) {
-    super(reason);
-  }
-}
-const refuse = (reason: string, failure?: Failure): never => {
-  throw new Refused(reason, failure);
-};
 
 type Range = { start: number; end: number; heading: number | null };
 
@@ -139,98 +126,6 @@ const KIND_NOTE: Record<Kind, string> = {
     "opening is the previous due and closing is the total amount due.",
 };
 
-/** A text field of the answer; null when absent. */
-function str(value: unknown, max: number): string | null {
-  if (typeof value !== "string" && typeof value !== "number") return null;
-  const out = oneLine(String(value)).trim().slice(0, max);
-  return out && out.toLowerCase() !== "null" ? out : null;
-}
-
-/** An amount of the answer without its sign; null for an empty column. */
-function answered(value: unknown): number | null {
-  const raw = str(value, 30);
-  if (raw === null || raw === "-" || raw === "--") return null;
-  const minor = parseAmount(
-    raw
-      .replace(/^(?:rs\.?|inr)\s*/i, "")
-      .replace(/\s*(?:\((?:cr|dr)\)|(?:cr|dr)\.?|-)$/i, ""),
-  );
-  return minor ?? refuse(UNREADABLE);
-}
-
-type Row = Omit<StatementLine, "position"> & {
-  at: number;
-  figure: Figure;
-};
-
-/** A reference counts only when printed whole, and long enough to mean one. */
-function readReference(value: unknown, text: string): string | null {
-  const reference = str(value, 60);
-  if (!reference || !/^[^\s[\]]{6,}$/.test(reference)) return null;
-  if ((reference.match(/\d/g)?.length ?? 0) < 4) return null;
-  const escaped = reference.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-  return new RegExp(`(?<![0-9a-z])${escaped}(?![0-9a-z])`, "i").test(text)
-    ? reference
-    : null;
-}
-
-/** One row of the answer, checked against the line it cites. */
-function readRow(
-  raw: unknown,
-  layout: Layout,
-  shown: ReadonlySet<number>,
-  kind: Kind,
-): Row {
-  if (!raw || typeof raw !== "object") return refuse(UNREADABLE);
-  const entry = raw as Record<string, unknown>;
-  const at = Number(entry.line) - 1;
-  if (!shown.has(at)) {
-    return refuse("A transaction was read from a line that does not exist.");
-  }
-  const { table } = layout;
-  if (!isDated(table[at]) || isSummary(table[at])) {
-    return refuse("A line that is not a transaction was read as one.");
-  }
-
-  const debit = answered(entry.debit) ?? 0;
-  const credit = answered(entry.credit) ?? 0;
-  if (debit < 0 || credit < 0 || debit > 0 === credit > 0) {
-    return refuse("A line was not clearly money in or money out.");
-  }
-  const direction = debit > 0 ? "debit" : "credit";
-
-  const { amount: figure, balance } = rowFigures(layout, at, kind);
-  if (!figure || figure.minor !== (debit || credit)) return refuse(NO_AMOUNT);
-  const mark = markedAs(figure, kind);
-  if (mark && mark !== direction) return refuse(MIXED_UP);
-
-  let balanceAfter: number | null = null;
-  if (kind === "bank") {
-    if (!balance) return refuse(NO_BALANCE_COLUMN);
-    const said = answered(entry.balance);
-    if (said !== null && Math.abs(said) !== balance.minor) {
-      return refuse(WRONG_BALANCE);
-    }
-    balanceAfter = signed(balance, kind);
-  }
-
-  const day = str(entry.date, 10);
-  if (!day || firstDay(table[at]) !== day) {
-    return refuse("A date that was read is not printed on its line.");
-  }
-
-  return {
-    at,
-    figure,
-    day,
-    description: str(entry.description, 140) ?? "Statement line",
-    reference: readReference(entry.reference, rowLines(table, at).join("\n")),
-    direction,
-    amount: figure.minor,
-    balanceAfter,
-  };
-}
-
 /**
  * A card prints no running balance, so only a Cr mark or a separate column
  * can show that a line is money in.
@@ -244,17 +139,21 @@ function proveCardDirections(
   for (const row of rows) {
     const headed = !!columns[row.at]?.headings;
     const side = markedAs(row.figure, "card") ? null : sides.get(row.at);
-    if (side && side !== row.direction) refuse(MIXED_UP);
+    if (side && side !== row.direction) {
+      refuse(MIXED_UP, undefined, row.at);
+    }
     if (marked) {
       if (
         (markedAs(row.figure, "card") === "credit") !==
         (row.direction === "credit")
       ) {
-        refuse(MIXED_UP);
+        refuse(MIXED_UP, undefined, row.at);
       }
     } else if (headed ? side !== row.direction : row.direction === "credit") {
       refuse(
         "This statement doesn't show which lines are money in, so it can't be checked.",
+        undefined,
+        row.at,
       );
     }
   }
@@ -266,27 +165,6 @@ type Sides = ReadonlyMap<number, Direction | null>;
 /** The direction the print gives a row: its mark, or else its column. */
 const shown = (row: Row, kind: Kind, sides: Sides) =>
   markedAs(row.figure, kind) ?? sides.get(row.at) ?? null;
-
-const movement = (
-  line: { direction: Direction; amount: number },
-  kind: Kind,
-) =>
-  (line.direction === "credit") === (kind === "bank")
-    ? line.amount
-    : -line.amount;
-
-/**
- * The ways round, oldest row first, that the dates allow: they say which way a
- * statement runs, and within one day it may be either.
- */
-function dateOrders<T extends { day: string }>(lines: T[]): T[][] {
-  const first = lines[0].day;
-  const last = lines[lines.length - 1].day;
-  return [
-    ...(first <= last ? [lines] : []),
-    ...(first >= last && lines.length > 1 ? [[...lines].reverse()] : []),
-  ];
-}
 
 /** Those of them in which each running balance follows from the one before. */
 function runningOrders<T extends Omit<StatementLine, "position">>(
@@ -587,6 +465,7 @@ async function extract(
   ownerId: string,
   table: string[],
   kind: Kind,
+  asked: Asked[],
 ): Promise<Statement> {
   const ranges = chunkRanges(table, CHUNK_MAX);
   if (ranges.length > CHUNKS_MAX) {
@@ -606,6 +485,7 @@ async function extract(
   for (const range of ranges) {
     const numbers = withHeading(range);
     const answer = await ask(ownerId, table, numbers, kind);
+    asked.push({ numbers, rows: answer.rows });
     const shown = new Set(numbers);
     rows.push(...answer.rows.map((r) => readRow(r, layout, shown, kind)));
     said.push(answer);
@@ -614,16 +494,7 @@ async function extract(
   rows.sort((a, b) => a.at - b.at);
   const cited = new Set(rows.map((r) => r.at));
   if (cited.size < rows.length) refuse("A line was read twice.");
-  const skipped = table.some(
-    (line, i) =>
-      isDated(line) &&
-      !isSummary(line) &&
-      !cited.has(i) &&
-      (couldHoldMoney(line) ||
-        rowLines(table, i).some((l) =>
-          moneyOn(l, layout.whole, layout.columns[i]).some((f) => f.minor > 0),
-        )),
-  );
+  const skipped = table.some((_, i) => !cited.has(i) && isMoneyRow(layout, i));
   if (skipped) refuse("A transaction line was left out when reading.");
   if (rows.length === 0) refuse("No transactions were found.");
 
@@ -638,7 +509,7 @@ async function extract(
   // No row may stand in the other column, however well the sums work out.
   for (const row of rows) {
     const side = shown(row, kind, sides);
-    if (side && side !== row.direction) refuse(MIXED_UP);
+    if (side && side !== row.direction) refuse(MIXED_UP, undefined, row.at);
   }
   const lines: StatementLine[] = rows.map(
     ({ at: _at, figure: _figure, ...row }, position) => ({ position, ...row }),
@@ -650,8 +521,15 @@ async function extract(
   const earliest =
     from &&
     new Date(Date.parse(from) - LATE_DAYS * DAY_MS).toISOString().slice(0, 10);
-  if ((earliest && days[0] < earliest) || (to && days[days.length - 1] > to)) {
-    refuse("A transaction is dated outside the statement's period.");
+  const outside = rows.find(
+    ({ day }) => (earliest && day < earliest) || (to && day > to),
+  );
+  if (outside) {
+    refuse(
+      "A transaction is dated outside the statement's period.",
+      undefined,
+      outside.at,
+    );
   }
 
   return {
@@ -673,10 +551,17 @@ export async function extractStatement(
   kind: Kind,
 ): Promise<
   | { ok: true; statement: Statement }
-  | { ok: false; reason: string; kind: Failure }
+  | {
+      ok: false;
+      reason: string;
+      kind: Failure;
+      /** What was read all the same, to show why; it proves nothing. */
+      reading: StatementReading | null;
+    }
 > {
+  const asked: Asked[] = [];
   try {
-    const statement = await extract(ownerId, table, kind);
+    const statement = await extract(ownerId, table, kind, asked);
     const reason = verifyStatement(statement, kind);
     if (!reason) return { ok: true, statement };
     const unread = reason === NOT_EXACT || reason === NO_BALANCE_COLUMN;
@@ -684,10 +569,16 @@ export async function extractStatement(
       ok: false,
       reason,
       kind: unread ? "unreadable" : "not_balanced",
+      reading: readingOfRefused(table, kind, asked, { message: reason }),
     };
   } catch (error) {
     if (error instanceof Refused) {
-      return { ok: false, reason: error.message, kind: error.failure };
+      return {
+        ok: false,
+        reason: error.message,
+        kind: error.failure,
+        reading: readingOfRefused(table, kind, asked, error),
+      };
     }
     throw error;
   }

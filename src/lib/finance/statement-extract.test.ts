@@ -601,6 +601,7 @@ describe("extractStatement", () => {
         ok: false,
         reason: "The AI model's answer could not be read.",
         kind: "unreadable",
+        reading: expect.anything(),
       });
     },
   );
@@ -995,6 +996,7 @@ describe("smaller checks", () => {
       ok: false,
       reason: "This statement is too long to check.",
       kind: "unreadable",
+      reading: expect.anything(),
     });
     expect(chat).not.toHaveBeenCalled();
   });

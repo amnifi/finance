@@ -294,16 +294,23 @@ export function markedAs(figure: Figure, kind: Kind): Direction | null {
   return null;
 }
 
+export type PrintedBalance = {
+  side: "opening" | "closing";
+  amount: number;
+  /** The words between it and the figure before it. */
+  label: string;
+};
+
 /**
- * The opening and closing balances the statement prints: the first figure
- * after each name on a balance line, before the next name.
+ * The opening and closing balances the statement prints, in printed order:
+ * the first figure after each name on a balance line, before the next name.
  */
-export function printedBalances(
+export function balanceFigures(
   table: string[],
   whole: boolean,
   kind: Kind,
-): { opening: number[]; closing: number[] } {
-  const found = { opening: [] as number[], closing: [] as number[] };
+): PrintedBalance[] {
+  const found: PrintedBalance[] = [];
   for (const line of table) {
     if (isHeading(line) || (isDated(line) && !isSummary(line))) continue;
     const names = [...line.matchAll(FIGURE_NAMES)];
@@ -311,10 +318,32 @@ export function printedBalances(
     names.forEach((name, i) => {
       const from = name.index + name[0].length;
       const to = names[i + 1]?.index ?? line.length;
-      const figure = figures.find((f) => f.start >= from && f.start < to);
+      const at = figures.findIndex((f) => f.start >= from && f.start < to);
+      const figure = figures[at];
       if (!figure || name[1]) return;
-      found[name[3] ? "opening" : "closing"].push(signed(figure, kind));
+      const words = line.slice(figures[at - 1]?.end ?? 0, figure.start);
+      found.push({
+        side: name[3] ? "opening" : "closing",
+        amount: signed(figure, kind),
+        label: oneLine(words)
+          .replace(/^ ?(?:\((?:cr|dr)\)|(?:cr|dr)\b\.?|-)/i, "")
+          .replace(/(?:\b(?:rs\.?|inr)|[₹:=(. +-])+$/i, "")
+          .trim(),
+      });
     });
+  }
+  return found;
+}
+
+/** Their amounts alone, by side. */
+export function printedBalances(
+  table: string[],
+  whole: boolean,
+  kind: Kind,
+): { opening: number[]; closing: number[] } {
+  const found = { opening: [] as number[], closing: [] as number[] };
+  for (const { side, amount } of balanceFigures(table, whole, kind)) {
+    found[side].push(amount);
   }
   return found;
 }

@@ -83,7 +83,11 @@ import { extractStatement } from "./statement-extract";
 import type { BookRow, LineMatch } from "./statement-match";
 import { type PdfRead, readPdf } from "./statement-pdf";
 import { findStatementAccount, statementTable } from "./statement-text";
-import type { Statement, StatementLine } from "./statement-types";
+import type {
+  Statement,
+  StatementLine,
+  StatementReading,
+} from "./statement-types";
 
 export { type Holder, holdOn };
 
@@ -438,12 +442,13 @@ async function settle(
   statement: FinanceStatement,
   status: FinanceStatementStatus,
   error: string | null,
+  reading: StatementReading | null = null,
 ): Promise<void> {
   // The account is left alone: until a statement is checked, the one on it is
   // the owner's answer, and it outranks the sender's.
   await db
     .update(financeStatements)
-    .set({ status, error })
+    .set({ status, error, reading })
     .where(readable(statement));
 }
 
@@ -652,7 +657,12 @@ async function read(statement: FinanceStatement): Promise<void> {
   const kind = account.type === "credit_card" ? "card" : "bank";
   const extracted = await extractStatement(ownerId, table, kind);
   if (!extracted.ok) {
-    return settle(statement, extracted.kind, extracted.reason);
+    return settle(
+      statement,
+      extracted.kind,
+      extracted.reason,
+      extracted.reading,
+    );
   }
   await write(statement, account.id, extracted.statement);
 }
@@ -669,7 +679,12 @@ async function claimFile(
   const duplicate = async () => {
     await db
       .update(financeStatements)
-      .set({ status: "duplicate", fileHash: null, error: null })
+      .set({
+        status: "duplicate",
+        fileHash: null,
+        error: null,
+        reading: null,
+      })
       .where(readable(statement));
     return false;
   };
@@ -696,7 +711,12 @@ async function claimFile(
     // The kept copy can't be read any more, so this one takes its place.
     await db
       .update(financeStatements)
-      .set({ status: "duplicate", fileHash: null, error: null })
+      .set({
+        status: "duplicate",
+        fileHash: null,
+        error: null,
+        reading: null,
+      })
       .where(
         and(
           eq(financeStatements.id, other.id),
@@ -1199,6 +1219,7 @@ async function write(
       .set({
         status: "checked",
         error: null,
+        reading: null,
         accountId,
         periodStart: content.periodStart,
         periodEnd: content.periodEnd,

@@ -13,6 +13,10 @@ import type {
   StatementListItem,
   StatementProblem,
 } from "@/lib/finance/statement-queries";
+import type {
+  StatementReading,
+  StatementReadingLine,
+} from "@/lib/finance/statement-types";
 
 /** How far back the action lets "check older statements" go. */
 const MONTHS_BACK = 24;
@@ -332,6 +336,42 @@ export function sidedAmount(
   currency?: string,
 ): string {
   return `${formatMoney(amount, currency)} ${direction === "debit" ? "out" : "in"}`;
+}
+
+/** What a refused statement read, or only what is wrong with it. */
+export function readingShown(
+  { balances, lines }: StatementReading,
+  onlyProblems: boolean,
+) {
+  const wrong = {
+    balances: balances.filter((b) => b.problem !== null),
+    lines: lines.filter((l) => l.problem !== null),
+  };
+  return {
+    ...(onlyProblems ? wrong : { balances, lines }),
+    problems: wrong.balances.length + wrong.lines.length,
+  };
+}
+
+/** A read line's amount; either half may be missing from a bad one. */
+export function readAmount({
+  amount,
+  direction,
+}: Pick<StatementReadingLine, "amount" | "direction">): string {
+  if (amount === null) return "No amount";
+  return direction ? sidedAmount(amount, direction) : formatMoney(amount);
+}
+
+/** The balance printed on a read line, and what it should be if not that. */
+export function runningText({
+  balanceAfter,
+  expected,
+}: Pick<StatementReadingLine, "balanceAfter" | "expected">): string | null {
+  if (balanceAfter === null) return null;
+  const printed = `Balance ${formatMoney(balanceAfter)}`;
+  return expected === null || expected === balanceAfter
+    ? printed
+    : `${printed}, expected ${formatMoney(expected)}`;
 }
 
 /** Being read now: one whose Gmail account was removed never will be. */

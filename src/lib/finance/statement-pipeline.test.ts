@@ -789,6 +789,7 @@ describe("card layouts", () => {
     expect(run.result).toEqual({
       ok: false,
       kind: "unreadable",
+      reading: expect.anything(),
       reason:
         "This statement doesn't show which lines are money in, so it can't be checked.",
     });
@@ -1080,6 +1081,7 @@ describe("a dated fixed-deposit table", () => {
     expect(run.result).toEqual({
       ok: false,
       kind: "unreadable",
+      reading: expect.anything(),
       reason: "A transaction line was left out when reading.",
     });
   });

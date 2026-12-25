@@ -614,6 +614,7 @@ describe("statement tools: statements", () => {
       "more",
       "lines",
       "booksOnly",
+      "read",
     ]);
     expect(data).toMatchObject({
       opening: -2.5,
@@ -748,6 +749,140 @@ describe("statement tools: statements", () => {
     });
     expect(wrong).toMatchObject({ error: true });
     expect(findTool("get_statement")?.description).toMatch(/candidatesTotal/);
+  });
+
+  const READ_LINE = {
+    day: "2026-12-03",
+    description: "SAMPLE STORE",
+    direction: "debit" as const,
+    amount: 125050,
+    balanceAfter: 874950,
+    expected: 874950,
+    problem: null as string | null,
+  };
+  const FITS = {
+    label: "Opening Balance",
+    side: "opening" as const,
+    amount: 1000000,
+    problem: null as string | null,
+  };
+  const STRAY = {
+    label: "Total Closing Balance",
+    side: "closing" as const,
+    amount: 9000050,
+    problem: "No line has this balance.",
+  };
+
+  it("gives what a refused statement read, in rupees", async () => {
+    const person = await seedPerson();
+    const reading = {
+      readAt: "2026-12-20T06:00:00.000Z",
+      balances: [FITS, STRAY],
+      lines: [
+        READ_LINE,
+        {
+          ...READ_LINE,
+          direction: null,
+          amount: null,
+          expected: null,
+          problem: "The AI left this line out.",
+        },
+      ],
+    };
+    const id = await seedStatement(person, "not_balanced", { reading });
+
+    const answer = await page(person, { id });
+    expect(answer).toMatchObject({
+      selection: "read",
+      total: 4,
+      more: false,
+      lines: [],
+      booksOnly: [],
+    });
+    expect(answer.read).toEqual({
+      readAt: "2026-12-20T11:30",
+      problems: 2,
+      balances: [
+        { ...FITS, amount: 10000 },
+        { ...STRAY, amount: 90000.5 },
+      ],
+      lines: [
+        {
+          ...READ_LINE,
+          amount: 1250.5,
+          balanceAfter: 8749.5,
+          expected: 8749.5,
+        },
+        {
+          ...READ_LINE,
+          direction: null,
+          amount: null,
+          balanceAfter: 8749.5,
+          expected: null,
+          problem: "The AI left this line out.",
+        },
+      ],
+    });
+
+    const wrong = await page(person, { id, onlyProblems: true });
+    expect(wrong).toMatchObject({
+      selection: "read_problems",
+      total: 2,
+      read: {
+        balances: [{ label: "Total Closing Balance" }],
+        lines: [{ problem: "The AI left this line out." }],
+      },
+    });
+
+    const stranger = await seedPerson();
+    expect(await call(stranger, "get_statement", { id })).toMatchObject({
+      error: true,
+    });
+  });
+
+  it("pages a long reading, balances first", async () => {
+    const person = await seedPerson();
+    const lines = Array.from({ length: 130 }, (_, i) => ({
+      ...READ_LINE,
+      description: `${i} ${"long words ".repeat(12)}`,
+      problem: "The balance printed here is not the one that follows.",
+    }));
+    const balances = Array.from({ length: 60 }, () => STRAY);
+    const id = await seedStatement(person, "unreadable", {
+      reading: { readAt: "2026-12-20T06:00:00.000Z", lines, balances },
+    });
+    const pages = await allPages(person, { id });
+    const read = pages.map(
+      (p) => p.read as { balances: object[]; lines: { description: string }[] },
+    );
+    expect(read[0].lines).toEqual([]);
+    expect(read.flatMap((r) => r.balances)).toHaveLength(60);
+    expect(
+      read
+        .flatMap((r) => r.lines)
+        .map((l) => Number(l.description.split(" ")[0])),
+    ).toEqual(lines.map((_, i) => i));
+  });
+
+  it.each(["reading", "checked", "failed"] as const)(
+    "gives nothing read for a statement that is %s",
+    async (status) => {
+      const person = await seedPerson();
+      const id = await seedStatement(person, status, {
+        reading: {
+          readAt: "2026-12-20T06:00:00.000Z",
+          lines: [READ_LINE],
+          balances: [],
+        },
+      });
+      expect((await page(person, { id })).read).toBeNull();
+    },
+  );
+
+  it("says that the lines of a refused statement are not proven", () => {
+    const words = findTool("get_statement")?.description;
+    expect(words).toMatch(/read holds.*unproven/);
+    expect(words).not.toMatch(/Lines appear only once status is checked/);
   });
 
   it("says what a statement that doesn't add up may mean", () => {

@@ -18,8 +18,11 @@ import {
   problemShown,
   problemText,
   REMOVED_SENDER,
+  readAmount,
   readingNotice,
+  readingShown,
   retryBlocked,
+  runningText,
   secretInput,
   sidedAmount,
   sourceChanges,
@@ -547,5 +550,56 @@ describe("watchAfterSave", () => {
     expect(watchAfterSave(true, true)).toBe(true);
     expect(watchAfterSave(true, false)).toBe(false);
     expect(watchAfterSave(false, true)).toBe(false);
+  });
+});
+
+describe("what a refused statement read", () => {
+  const line = {
+    day: "2026-12-02",
+    description: "SAMPLE STORE",
+    direction: "debit" as const,
+    amount: 25_000,
+    balanceAfter: 975_000,
+    expected: null as number | null,
+    problem: null as string | null,
+  };
+  const wrong = { ...line, expected: 900_000, problem: "Doesn’t follow." };
+  const fits = {
+    label: "Opening Balance",
+    side: "opening" as const,
+    amount: 1_000_000,
+    problem: null as string | null,
+  };
+  const stray = { ...fits, label: "Total", problem: "No line has this." };
+  const reading = {
+    readAt: "2026-12-20T06:00:00.000Z",
+    balances: [fits, stray],
+    lines: [line, wrong],
+  };
+
+  it("shows all of it, or only the problems, and counts them", () => {
+    expect(readingShown(reading, false)).toEqual({
+      balances: [fits, stray],
+      lines: [line, wrong],
+      problems: 2,
+    });
+    expect(readingShown(reading, true)).toEqual({
+      balances: [stray],
+      lines: [wrong],
+      problems: 2,
+    });
+  });
+
+  it("says when an amount or its side wasn't read", () => {
+    expect(readAmount(line)).toBe("₹250 out");
+    expect(readAmount({ amount: 25_000, direction: null })).toBe("₹250");
+    expect(readAmount({ amount: null, direction: "debit" })).toBe("No amount");
+  });
+
+  it("puts the expected balance beside the printed one only when they differ", () => {
+    expect(runningText(line)).toBe("Balance ₹9,750");
+    expect(runningText({ ...line, expected: 975_000 })).toBe("Balance ₹9,750");
+    expect(runningText(wrong)).toBe("Balance ₹9,750, expected ₹9,000");
+    expect(runningText({ balanceAfter: null, expected: 5 })).toBeNull();
   });
 });
