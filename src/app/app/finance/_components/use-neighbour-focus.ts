@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { nextToFocus } from "./statement-view";
+import { focusLost, nextToFocus } from "./statement-view";
 
 /**
  * After a row is deleted, puts focus on a neighbour's button, or on the
@@ -16,6 +16,7 @@ export function useNeighbourFocus(ids: string[]) {
     const next = nextToFocus(gone.before, gone.id, ids);
     // After the dialog, which leaves with its row, has let go of focus.
     window.setTimeout(() => {
+      if (!focusLost()) return;
       root.current
         ?.querySelector<HTMLElement>(
           next ? `[data-row="${next}"] button` : "[data-fallback]",

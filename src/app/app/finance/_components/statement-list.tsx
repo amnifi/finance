@@ -44,15 +44,14 @@ const REFRESH_MS = 5000;
  * started, and the tab is in view. Says when reading ends.
  */
 export function RefreshWhileReading({
-  reading,
+  statements,
   watching = false,
 }: {
-  /** How many are being read. */
-  reading: number;
+  statements: Pick<StatementListItem, "id" | "status" | "mailboxRemoved">[];
   watching?: boolean;
 }) {
   const router = useRouter();
-  const active = reading > 0 || watching;
+  const active = statements.some(isReading) || watching;
   useEffect(() => {
     if (!active) return;
     let timer: number | undefined;
@@ -70,13 +69,13 @@ export function RefreshWhileReading({
     };
   }, [active, router]);
 
-  const before = useRef(reading);
+  const seen = useRef<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState("");
   useEffect(() => {
-    const next = readingNotice(before.current, reading);
-    before.current = reading;
-    if (next !== null) setNotice(next);
-  }, [reading]);
+    const next = readingNotice(seen.current, statements);
+    seen.current = next.seen;
+    if (next.notice !== null) setNotice(next.notice);
+  }, [statements]);
   return (
     <p role="status" className="sr-only">
       {notice}
@@ -139,8 +138,11 @@ export function StatementList({
   page,
   pageSize,
   hasGmail,
+  offSources,
 }: {
   hasGmail: boolean;
+  /** Ids of the senders turned off. */
+  offSources: string[];
   statements: StatementListItem[];
   total: number;
   page: number;
@@ -168,7 +170,11 @@ export function StatementList({
       ) : (
         <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
           {statements.map((statement) => (
-            <StatementRow key={statement.id} statement={statement} />
+            <StatementRow
+              key={statement.id}
+              statement={statement}
+              senderOff={offSources.includes(statement.sourceId ?? "")}
+            />
           ))}
         </ul>
       )}
@@ -218,7 +224,13 @@ function PageLink({
   );
 }
 
-function StatementRow({ statement }: { statement: StatementListItem }) {
+function StatementRow({
+  statement,
+  senderOff,
+}: {
+  statement: StatementListItem;
+  senderOff: boolean;
+}) {
   const href = statementHref(statement.id);
   const checked = statement.status === "checked";
   const period = periodText(statement.periodStart, statement.periodEnd);
@@ -269,6 +281,7 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
                 {action === "review" && statement.accountId ? (
                   <Link
                     href={reviewHref(statement.accountId)}
+                    aria-label={`Review: ${named}`}
                     className={small}
                   >
                     Review
@@ -290,7 +303,7 @@ function StatementRow({ statement }: { statement: StatementListItem }) {
         <p className="text-sm text-pretty wrap-anywhere">
           {isReading(statement)
             ? "Reading it now. This page updates by itself."
-            : problemText(statement)}{" "}
+            : problemText(statement, undefined, senderOff)}{" "}
           {!isReading(statement) &&
           statement.sourceId &&
           !statement.mailboxRemoved ? (

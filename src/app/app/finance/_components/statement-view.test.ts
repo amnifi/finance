@@ -6,10 +6,12 @@ import {
   DISCONNECTED,
   emptySteps,
   fixFor,
+  focusAfter,
   groupLines,
   listCounts,
   monthOptions,
   nextToFocus,
+  overviewDetail,
   pageNumber,
   periodText,
   problemText,
@@ -261,11 +263,33 @@ describe("nextToFocus", () => {
 });
 
 describe("readingNotice", () => {
-  it("speaks only when fewer are being read than before", () => {
-    expect(readingNotice(2, 1)).toBe("Finished reading a statement.");
-    expect(readingNotice(1, 0)).toBe("Finished reading a statement.");
-    expect(readingNotice(0, 1)).toBe("");
-    expect(readingNotice(1, 1)).toBeNull();
+  const row = (id: string, status: "reading" | "checked") => ({
+    id,
+    status,
+    mailboxRemoved: false,
+  });
+
+  it("speaks when a row seen being read is seen read", () => {
+    const first = readingNotice(new Set(), [row("a", "reading")]);
+    expect(first.notice).toBe("");
+    const second = readingNotice(first.seen, [row("a", "checked")]);
+    expect(second.notice).toBe("Finished reading a statement.");
+    expect(readingNotice(second.seen, [row("a", "checked")]).notice).toBeNull();
+  });
+
+  it("says nothing when that row is merely off the page", () => {
+    const { seen } = readingNotice(new Set(), [row("a", "reading")]);
+    const away = readingNotice(seen, [row("b", "checked")]);
+    expect(away.notice).toBeNull();
+    expect(readingNotice(away.seen, [row("a", "checked")]).notice).toBe(
+      "Finished reading a statement.",
+    );
+  });
+
+  it("does not call a disconnected row finished", () => {
+    const { seen } = readingNotice(new Set(), [row("a", "reading")]);
+    const gone = { ...row("a", "reading"), mailboxRemoved: true };
+    expect(readingNotice(seen, [gone]).notice).toBeNull();
   });
 });
 
@@ -298,7 +322,7 @@ describe("attempt", () => {
     });
     expect(result).toEqual({
       ok: false,
-      error: "Couldn’t reach the server. Check your connection and try again.",
+      error: "That didn’t work. Check your connection and try again.",
     });
   });
 });
@@ -349,5 +373,86 @@ describe("sidedAmount", () => {
   it("says which way the money went", () => {
     expect(sidedAmount(12345, "debit")).toBe("₹123.45 out");
     expect(sidedAmount(100, "credit", "INR")).toBe("₹1 in");
+  });
+});
+
+describe("focusAfter", () => {
+  const chosen = { from: "choose" as const, line: "b", order: ["a", "b", "c"] };
+  const dismissed = {
+    from: "dismissed" as const,
+    line: "x",
+    order: ["x", "y"],
+  };
+
+  it("moves on from a dismissed choice, not after it", () => {
+    expect(
+      focusAfter(chosen, { choose: ["a", "c"], dismissed: ["b"] }),
+    ).toEqual({ to: "line", id: "c" });
+  });
+
+  it("stays on a line that is still there", () => {
+    expect(focusAfter(chosen, { choose: ["a", "b"], dismissed: [] })).toEqual({
+      to: "line",
+      id: "b",
+    });
+    expect(focusAfter(dismissed, { choose: [], dismissed: ["x"] })).toEqual({
+      to: "line",
+      id: "x",
+    });
+  });
+
+  it("goes to the choices heading only after the last choice", () => {
+    expect(focusAfter(chosen, { choose: [], dismissed: ["b"] })).toEqual({
+      to: "choices",
+    });
+  });
+
+  it("keeps a dismissed line's focus among the dismissed, else the title", () => {
+    expect(focusAfter(dismissed, { choose: ["a"], dismissed: ["y"] })).toEqual({
+      to: "line",
+      id: "y",
+    });
+    expect(focusAfter(dismissed, { choose: ["a"], dismissed: [] })).toEqual({
+      to: "title",
+    });
+  });
+});
+
+describe("a disconnected statement of a sender that is off", () => {
+  it("says to turn the sender on too", () => {
+    const statement = {
+      status: "failed" as const,
+      sourceId: "s",
+      error: null,
+      mailboxRemoved: true,
+    };
+    expect(problemText(statement, undefined, true)).toContain(
+      "turn this sender on",
+    );
+    expect(problemText(statement)).toBe(DISCONNECTED);
+  });
+});
+
+describe("overviewDetail", () => {
+  const problem = {
+    sourceId: "s",
+    sender: "a@example.com",
+    error: "The lines don’t add up.",
+    fix: "Nothing was changed. Try reading it again.",
+  };
+
+  it("says nothing was changed when it doesn't balance", () => {
+    expect(overviewDetail({ ...problem, status: "not_balanced" })).toBe(
+      "The lines don’t add up. Nothing was changed. From a@example.com.",
+    );
+    expect(
+      overviewDetail({ ...problem, status: "not_balanced", error: null }),
+    ).toBe("Nothing was changed. Try reading it again. From a@example.com.");
+  });
+
+  it("leaves the others as they are", () => {
+    expect(overviewDetail({ ...problem, status: "failed" })).toBe(
+      "The lines don’t add up. From a@example.com.",
+    );
   });
 });

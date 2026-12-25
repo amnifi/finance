@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { saveSecret } from "../mail/statement-actions";
 import { FormDialog, SelectField, TextField } from "./form-dialog";
-import { attempt, secretInput } from "./statement-view";
+import { attempt, focusLost, secretInput } from "./statement-view";
 
 export type SecretOption = { id: string; name: string };
 
@@ -144,6 +144,7 @@ export function SecretPicker({
   useEffect(() => {
     if (saving || !refocus.current) return;
     refocus.current = false;
+    if (!focusLost()) return;
     document.getElementById(`${id}-select`)?.focus();
   }, [saving, id]);
   const options = [

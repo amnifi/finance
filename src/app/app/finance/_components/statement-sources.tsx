@@ -6,7 +6,10 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
-import type { StatementSourceView } from "@/lib/finance/statement-queries";
+import type {
+  StatementListItem,
+  StatementSourceView,
+} from "@/lib/finance/statement-queries";
 import {
   checkOlderStatements,
   removeStatementSource,
@@ -21,7 +24,12 @@ import {
 } from "./form-dialog";
 import { NEW_SECRET, type SecretOption, SecretPicker } from "./secret-form";
 import { RefreshWhileReading } from "./statement-list";
-import { attempt, monthOptions, sourceChanges } from "./statement-view";
+import {
+  attempt,
+  isReading,
+  monthOptions,
+  sourceChanges,
+} from "./statement-view";
 import { useNeighbourFocus } from "./use-neighbour-focus";
 
 /** How long to look for a started check's first statement. */
@@ -35,11 +43,11 @@ export function StatementSources({
   accounts,
   secrets,
   today,
-  reading,
+  statements,
 }: Choices & {
   sources: StatementSourceView[];
-  /** How many of the listed statements are being read. */
-  reading: number;
+  /** The statements listed below, to refresh while one is being read. */
+  statements: Pick<StatementListItem, "id" | "status" | "mailboxRemoved">[];
   /** Today in India, `YYYY-MM-DD`. */
   today: string;
 }) {
@@ -53,6 +61,7 @@ export function StatementSources({
     const timer = window.setTimeout(() => setWatching(false), WATCH_MS);
     return () => window.clearTimeout(timer);
   }, [checks]);
+  const reading = statements.filter(isReading).length;
   // Once a row is being read, the usual refresh takes over.
   useEffect(() => {
     if (reading > 0) setWatching(false);
@@ -64,7 +73,7 @@ export function StatementSources({
       aria-labelledby="statement-senders"
       className="space-y-2"
     >
-      <RefreshWhileReading reading={reading} watching={watching} />
+      <RefreshWhileReading statements={statements} watching={watching} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="statement-senders" className="text-base font-semibold">
           Senders

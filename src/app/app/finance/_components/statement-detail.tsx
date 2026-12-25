@@ -3,9 +3,11 @@
 import { ChevronDown, RotateCw } from "lucide-react";
 import Link from "next/link";
 import {
+  Children,
   startTransition as startUpdate,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useTransition,
@@ -42,9 +44,11 @@ import {
   attempt,
   balanceLabels,
   fixFor,
+  focusAfter,
+  focusLost,
   groupLines,
   isReading,
-  nextToFocus,
+  type LineAction,
   periodText,
   problemText,
   retryBlocked,
@@ -63,7 +67,7 @@ function useAction() {
   function run(
     action: () => Promise<ActionResult>,
     success: string,
-    onSettled?: () => void,
+    onSettled?: (ok: boolean) => void,
   ) {
     setError(null);
     startTransition(async () => {
@@ -71,14 +75,11 @@ function useAction() {
       if (result.ok) toast.add({ type: "success", title: success });
       else setError(result.error);
       // With the refreshed page's update, so it lands in the same render.
-      if (onSettled) startUpdate(onSettled);
+      if (onSettled) startUpdate(() => onSettled(result.ok));
     });
   }
   return { pending, error, run };
 }
-
-/** Where focus was when an action began, to put it back somewhere near. */
-type Acted = { line: string; order: string[] };
 
 function Refusal({ error }: { error: string | null }) {
   return error ? <InlineAlert tone="error">{error}</InlineAlert> : null;
@@ -100,6 +101,7 @@ export function StatementDetailView({
 }) {
   const top = useRef<HTMLHeadingElement>(null);
   const checked = statement.status === "checked";
+  const rows = useMemo(() => [statement], [statement]);
   const groups = groupLines(statement.lines);
   const toReview = groups.added.some(
     (l) => l.transaction?.status === "needs_review",
@@ -107,34 +109,37 @@ export function StatementDetailView({
   const choices = useRef<HTMLHeadingElement>(null);
   // Kept once the last line is decided, so focus has somewhere to stay.
   const [allDone, setAllDone] = useState(false);
-  const [acted, setActed] = useState<Acted | "retried" | null>(null);
+  const [acted, setActed] = useState<LineAction | "retried" | null>(null);
   const chooseIds = groups.choose.map((l) => l.id);
   const dismissedIds = groups.dismissed.map((l) => l.id);
 
-  // When a button took itself or its line away, focus moves to a neighbour.
+  // When a button took itself or its line away, focus moves to a neighbour,
+  // unless the person has put it somewhere else meanwhile.
   useEffect(() => {
     if (!acted) return;
-    const lost =
-      !document.activeElement || document.activeElement === document.body;
-    if (acted === "retried") {
-      if (lost) top.current?.focus();
-      setActed(null);
-      return;
+    const target =
+      acted === "retried"
+        ? ({ to: "title" } as const)
+        : focusAfter(acted, { choose: chooseIds, dismissed: dismissedIds });
+    // The section has to be drawn again before its heading can be focused.
+    if (target.to === "choices" && !choices.current) return setAllDone(true);
+    if (focusLost()) {
+      const element =
+        target.to === "line"
+          ? document.getElementById(lineDomId(target.id))
+          : target.to === "choices"
+            ? choices.current
+            : top.current;
+      element?.focus();
     }
-    const { line, order } = acted;
-    if (chooseIds.includes(line) || dismissedIds.includes(line)) {
-      if (lost) document.getElementById(lineDomId(line))?.focus();
-      setActed(null);
-      return;
-    }
-    const next = nextToFocus(order, line, chooseIds);
-    if (next) document.getElementById(lineDomId(next))?.focus();
-    else if (choices.current) choices.current.focus();
-    // The section has to be drawn first.
-    else return setAllDone(true);
     setActed(null);
   });
-  const settled = (line: string) => () => setActed({ line, order: chooseIds });
+  const settled = (from: LineAction["from"], line: string) => () =>
+    setActed({
+      from,
+      line,
+      order: from === "choose" ? chooseIds : dismissedIds,
+    });
 
   return (
     <div className="space-y-6">
@@ -191,7 +196,7 @@ export function StatementDetailView({
         />
       )}
 
-      <RefreshWhileReading reading={isReading(statement) ? 1 : 0} />
+      <RefreshWhileReading statements={rows} />
 
       {groups.choose.length > 0 || allDone ? (
         <Section
@@ -208,7 +213,7 @@ export function StatementDetailView({
               key={line.id}
               line={line}
               statementId={statement.id}
-              onSettled={settled(line.id)}
+              onSettled={settled("choose", line.id)}
             />
           ))}
         </Section>
@@ -272,7 +277,7 @@ export function StatementDetailView({
             <AddDismissed
               key={line.id}
               line={line}
-              onSettled={settled(line.id)}
+              onSettled={settled("dismissed", line.id)}
             />
           )}
         />
@@ -360,10 +365,11 @@ function Problem({
   return (
     <section className="surface space-y-3 rounded-2xl p-4 sm:p-5">
       <p className="text-sm text-pretty wrap-anywhere">
-        {problemText({
-          ...statement,
-          sourceId: source ? statement.sourceId : null,
-        })}
+        {problemText(
+          { ...statement, sourceId: source ? statement.sourceId : null },
+          undefined,
+          source?.enabled === false,
+        )}
       </p>
       {fix === "password" && source?.secretId ? (
         <p className="text-sm text-muted-foreground text-pretty">
@@ -416,7 +422,8 @@ function Problem({
                     fix === "password" ? secretId || undefined : undefined,
                 }),
               "Reading it again",
-              onRetried,
+              // A refusal leaves focus on the button.
+              (ok) => ok && onRetried(),
             )
           }
         >
@@ -460,9 +467,11 @@ function Section({
         </div>
         {action}
       </div>
-      <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
-        {children}
-      </ul>
+      {Children.count(children) > 0 ? (
+        <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
+          {children}
+        </ul>
+      ) : null}
     </section>
   );
 }

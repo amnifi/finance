@@ -32,7 +32,7 @@ import {
   RULES_HREF,
   statementHref,
 } from "./mail-tabs";
-import { problemText } from "./statement-view";
+import { overviewDetail } from "./statement-view";
 
 const HEADLINE = {
   working: { title: "Working", icon: CircleCheck, tone: "emerald" },
@@ -167,7 +167,7 @@ export function MailOverview({
                 }
                 icon={FileWarning}
                 text={`Couldn’t check “${s.fileName}”`}
-                detail={`${problemText(s, s.fix)} From ${s.sender}.`}
+                detail={overviewDetail(s)}
                 action={
                   <NeedLink href={statementHref(s.id)}>
                     {s.status === "needs_password"

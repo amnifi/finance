@@ -11,7 +11,7 @@ import { ConnectGmailButton } from "../../_components/mail-accounts";
 import { MailTabs } from "../../_components/mail-tabs";
 import { StatementList } from "../../_components/statement-list";
 import { StatementSources } from "../../_components/statement-sources";
-import { isReading, pageNumber } from "../../_components/statement-view";
+import { pageNumber } from "../../_components/statement-view";
 import {
   loadMailboxes,
   loadSecrets,
@@ -70,7 +70,7 @@ export default async function FinanceMailStatementsPage({
         accounts={accounts}
         secrets={secrets.map(({ id, name }) => ({ id, name }))}
         today={financeDayKey(new Date())}
-        reading={statements.filter(isReading).length}
+        statements={statements}
       />
       <StatementList
         statements={statements}
@@ -78,6 +78,7 @@ export default async function FinanceMailStatementsPage({
         page={page}
         pageSize={PAGE_SIZE}
         hasGmail={hasGmail}
+        offSources={sources.filter((s) => !s.enabled).map((s) => s.id)}
       />
     </div>
   );

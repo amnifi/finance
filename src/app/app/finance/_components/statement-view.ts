@@ -11,6 +11,7 @@ import { formatDayWithYear, formatMoney } from "@/lib/finance/model";
 import type {
   StatementLineView,
   StatementListItem,
+  StatementProblem,
 } from "@/lib/finance/statement-queries";
 
 /** How far back the action lets "check older statements" go. */
@@ -194,10 +195,11 @@ export function reviewHref(accountId: string): Route {
 
 export const DISCONNECTED =
   "The Gmail account this came from was disconnected. Connect it again, then check this sender’s older statements.";
+const DISCONNECTED_OFF =
+  "The Gmail account this came from was disconnected. Connect it again and turn this sender on, then check its older statements.";
 export const REMOVED_SENDER =
   "The sender was removed, so this can’t be read again.";
-const UNREACHABLE =
-  "Couldn’t reach the server. Check your connection and try again.";
+const THREW = "That didn’t work. Check your connection and try again.";
 
 /** The one sentence a statement that wasn't checked shows. */
 export function problemText(
@@ -205,9 +207,12 @@ export function problemText(
     mailboxRemoved?: boolean;
   },
   fix?: string,
+  senderOff = false,
 ): string {
   if (!statement.sourceId) return REMOVED_SENDER;
-  if (statement.mailboxRemoved) return DISCONNECTED;
+  if (statement.mailboxRemoved) {
+    return senderOff ? DISCONNECTED_OFF : DISCONNECTED;
+  }
   return statement.error ?? fix ?? "No reason was recorded.";
 }
 
@@ -242,12 +247,29 @@ export function nextToFocus(
 }
 
 /**
- * What a screen reader hears as the number being read changes: null keeps
- * what was said, "" clears it for the next time.
+ * What a screen reader hears as rows finish being read. `seen` holds the rows
+ * seen being read, so paging away from one says nothing. A null notice keeps
+ * what was said; "" clears it, to be said again next time.
  */
-export function readingNotice(before: number, now: number): string | null {
-  if (now < before) return "Finished reading a statement.";
-  return now > before ? "" : null;
+export function readingNotice(
+  seen: ReadonlySet<string>,
+  rows: Pick<StatementListItem, "id" | "status" | "mailboxRemoved">[],
+): { seen: Set<string>; notice: string | null } {
+  const next = new Set(seen);
+  let started = false;
+  let finished = false;
+  for (const row of rows) {
+    if (isReading(row)) {
+      started ||= !next.has(row.id);
+      next.add(row.id);
+    } else if (row.status !== "reading" && next.delete(row.id)) {
+      finished = true;
+    }
+  }
+  return {
+    seen: next,
+    notice: finished ? "Finished reading a statement." : started ? "" : null,
+  };
 }
 
 export function emptySteps(hasGmail: boolean): string[] {
@@ -276,7 +298,7 @@ export async function attempt<T = undefined>(
   } catch (error) {
     // A redirect (signed out) is Next's to carry out.
     unstable_rethrow(error);
-    return { ok: false, error: UNREACHABLE };
+    return { ok: false, error: THREW };
   }
 }
 
@@ -305,4 +327,47 @@ export function isReading({
   mailboxRemoved,
 }: Pick<StatementListItem, "status" | "mailboxRemoved">): boolean {
   return status === "reading" && !mailboxRemoved;
+}
+
+/** The words under a statement's name on Mail's Overview. */
+export function overviewDetail(
+  problem: Pick<StatementProblem, "status" | "error" | "fix" | "sender"> & {
+    sourceId: string;
+  },
+): string {
+  let text = problemText(problem, problem.fix);
+  if (problem.status === "not_balanced" && !/nothing was changed/i.test(text)) {
+    text = `${text} Nothing was changed.`;
+  }
+  return `${text} From ${problem.sender}.`;
+}
+
+/** Where focus was when a choice on a line was made. */
+export type LineAction = {
+  line: string;
+  /** The section the line was in, and its lines then. */
+  from: "choose" | "dismissed";
+  order: string[];
+};
+
+/**
+ * Where focus belongs once the choice is saved: the line if it stayed, else
+ * the next of its section. After the last choice, the section's heading;
+ * after the last dismissed line, the statement's title.
+ */
+export function focusAfter(
+  { line, from, order }: LineAction,
+  lines: { choose: string[]; dismissed: string[] },
+): { to: "line"; id: string } | { to: "choices" | "title" } {
+  const now = lines[from];
+  if (now.includes(line)) return { to: "line", id: line };
+  const next = nextToFocus(order, line, now);
+  if (next) return { to: "line", id: next };
+  return { to: from === "choose" ? "choices" : "title" };
+}
+
+/** Whether focus was dropped, rather than moved somewhere by the person. */
+export function focusLost(): boolean {
+  const active = document.activeElement;
+  return !active || active === document.body;
 }
