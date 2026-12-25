@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { actAs } from "@/lib/actions";
 import { db } from "@/lib/db";
@@ -382,9 +382,15 @@ describe("secrets", () => {
   it("says nothing of the database's error, which can quote the row", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const person = await seedPerson();
-    // Postgres refuses a NUL byte, with the query's parameters in the error.
+    // A real database error, whose message carries the query's parameters.
+    await db.execute(
+      sql`alter table finance_secrets add constraint test_refuse check (name <> 'refused')`,
+    );
     const result = await as(person, () =>
-      saveSecret({ name: "bad\u0000name", value: VALUE }),
+      saveSecret({ name: "refused", value: VALUE }),
+    );
+    await db.execute(
+      sql`alter table finance_secrets drop constraint test_refuse`,
     );
     expect(result).toEqual({
       ok: false,
@@ -413,6 +419,15 @@ describe("statement senders", () => {
     "",
     "com",
     "co.in",
+    "gen.in",
+    "firm.in",
+    "ind.in",
+    "res.in",
+    "edu.in",
+    "nic.in",
+    "mil.in",
+    "com.au",
+    "alerts@com.au",
     "bank.in",
     "@example.com",
     "*@example.com",
@@ -841,6 +856,109 @@ describe("a sender given an account", () => {
   });
 });
 
+// --------------------------------------------------------------- bad requests
+
+/** What a browser can send that the types say it can't. */
+const call = <A>(action: (input: A) => Promise<unknown>, input: unknown) =>
+  action(input as A);
+
+describe("a request of the wrong shape", () => {
+  const NUL = "a\u0000b";
+  const WRONG = [undefined, null, 5, true, {}, ["x"], NUL];
+
+  it.each([
+    ["saveSecret", saveSecret],
+    ["removeSecret", removeSecret],
+    ["saveStatementSource", saveStatementSource],
+    ["removeStatementSource", removeStatementSource],
+    ["checkOlderStatements", checkOlderStatements],
+    ["retryStatement", retryStatement],
+    ["recheckStatementAction", recheckStatementAction],
+    ["resolveStatementLine", resolveStatementLine],
+  ] as [string, (input: never) => Promise<unknown>][])(
+    "is answered, not thrown, by %s",
+    async (_name, action) => {
+      const person = await seedPerson();
+      for (const input of WRONG) {
+        expect(await as(person, () => call(action, input))).toEqual({
+          ok: false,
+          error: expect.any(String),
+        });
+      }
+    },
+  );
+
+  it("is answered for every wrong field", async () => {
+    const person = await seedPerson();
+    const secretId = await seedSecret(person);
+    const sourceId = await seedSource(person);
+    const statementId = await seedStatement(person, sourceId, "failed");
+    const { id: checkedId, line } = await seedChecked(person);
+    const lineId = await line();
+    const bad = [5, true, {}, ["x"], NUL];
+    const cases: [(input: never) => Promise<unknown>, object, string[]][] = [
+      [saveSecret, { name: "Bank", value: "v" }, ["id", "name", "value"]],
+      [
+        saveStatementSource,
+        { sender: "example.com" },
+        ["id", "sender", "subjectWords", "accountId", "secretId"],
+      ],
+      [
+        checkOlderStatements,
+        { sourceId, sinceMonth: "2026-12" },
+        ["sourceId", "sinceMonth"],
+      ],
+      [retryStatement, { id: statementId }, ["id", "accountId", "secretId"]],
+      [
+        resolveStatementLine,
+        { lineId, transactionId: "x" },
+        ["lineId", "transactionId"],
+      ],
+      [resolveStatementLine, { lineId, action: "dismiss" }, ["action"]],
+    ];
+    for (const [action, good, fields] of cases) {
+      for (const field of fields) {
+        for (const value of bad) {
+          const result = await as(person, () =>
+            call(action, { ...good, [field]: value }),
+          );
+          expect({ field, value, result }).toMatchObject({
+            result: { ok: false },
+          });
+        }
+      }
+    }
+    expect((await statementRow(statementId)).status).toBe("failed");
+    expect((await statementRow(checkedId)).status).toBe("checked");
+    expect((await lineRow(lineId)).outcome).toBe("unclear");
+    expect(await sourcesOf(person)).toHaveLength(2);
+    expect((await secretsOf(person)).map((s) => s.id)).toEqual([secretId]);
+    expect(queue.jobs).toEqual([]);
+  });
+
+  it.each([null, "true", "false", 0, 1])(
+    "refuses enabled %j rather than turning the sender off",
+    async (enabled) => {
+      const person = await seedPerson();
+      const id = await seedSource(person);
+      const result = await as(person, () =>
+        call(saveStatementSource, { id, enabled }),
+      );
+      expect(result).toMatchObject({ ok: false });
+      expect((await sourceRow(id)).enabled).toBe(true);
+    },
+  );
+});
+
+describe("next.config", () => {
+  // `next dev` prints every Server Action's arguments unless this is off, and
+  // saveSecret's argument is a statement password.
+  it("does not log Server Function calls", async () => {
+    const { default: config } = await import("../../../../../next.config");
+    expect(config.logging).toMatchObject({ serverFunctions: false });
+  });
+});
+
 // ------------------------------------------------------- lines of a statement
 
 type LineSeed = Partial<typeof financeStatementLines.$inferInsert>;
@@ -1106,6 +1224,23 @@ describe("resolving a line", () => {
       { choice: "add", transactionId: (await transactionsOf(person))[0].id },
     ]);
   });
+
+  it("takes more choices at once than there are database connections", async () => {
+    const person = await seedPerson();
+    const { accountId, line } = await seedChecked(person);
+    const inputs: { lineId: string; transactionId: string }[] = [];
+    for (let i = 0; i < 15; i++) {
+      const amount = 1000 + i;
+      inputs.push({
+        lineId: await line({ outcome: "dismissed", amount }),
+        transactionId: await seedTransaction(person, accountId, { amount }),
+      });
+    }
+    const results = await Promise.all(
+      inputs.map((input) => resolve(person, input)),
+    );
+    expect(results.filter((r) => r.ok)).toHaveLength(inputs.length);
+  }, 10_000);
 
   it("answers another owner's line and transaction like missing ones", async () => {
     const person = await seedPerson();

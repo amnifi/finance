@@ -48,6 +48,8 @@ const SENDER_MAX = 254;
 /** How far back "check older statements" goes. */
 const MONTHS_MAX = 24;
 
+const BAD_REQUEST =
+  "That request wasn't understood. Reload the page and try again.";
 const SECRET_GONE = "That password is gone.";
 const SOURCE_GONE = "That sender is gone.";
 const STATEMENT_GONE = "That statement is gone.";
@@ -63,6 +65,17 @@ type Refused = { ok: false; error: string };
 
 const refuse = (error: string): Refused => ({ ok: false, error });
 
+// These actions are public endpoints, so a request may hold anything.
+const isObject = (input: unknown) =>
+  typeof input === "object" && input !== null;
+
+/** A string the database takes: Postgres refuses a NUL byte. */
+const isText = (value: unknown): value is string =>
+  typeof value === "string" && !value.includes("\u0000");
+
+const isOptionalText = (value: unknown) =>
+  value === undefined || value === null || isText(value);
+
 function isUniqueViolation(error: unknown): boolean {
   const { code, cause } = (error ?? {}) as {
     code?: string;
@@ -74,9 +87,10 @@ function isUniqueViolation(error: unknown): boolean {
 // ----------------------------------------------------------------- queueing
 
 /**
- * Queues statements already marked `reading`. The change is saved by now, and
- * the sender's next check queues every row still marked, so a queue that is
- * down only delays them.
+ * Queues statements already marked `reading`. The change is saved by now. If
+ * the queue is down, a later check of the sender picks up its marked rows, but
+ * only while the sender is on; otherwise a row stays `reading` until the owner
+ * retries it.
  */
 async function queueReads(statementIds: string[]): Promise<void> {
   try {
@@ -174,10 +188,11 @@ export async function saveSecret(input: {
 }): Promise<ActionResult<{ id: string }>> {
   const ctx = await authorize("finance.secret.save");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
-  const id = input.id ? String(input.id) : null;
-  const name = String(input.name ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
+  if (!isObject(input)) return refuse(BAD_REQUEST);
+  if (!isOptionalText(input.id)) return refuse(SECRET_GONE);
+  if (!isOptionalText(input.name)) return refuse(BAD_REQUEST);
+  const id = input.id || null;
+  const name = (input.name ?? "").replace(/\s+/g, " ").trim();
   if (!name) return refuse("Give the password a name.");
   if (name.length > NAME_MAX) {
     return refuse(`Keep the name under ${NAME_MAX} characters.`);
@@ -186,7 +201,7 @@ export async function saveSecret(input: {
   const { value } = input;
   if (value === undefined) {
     if (!id) return refuse("Enter the password.");
-  } else if (typeof value !== "string" || value.length === 0) {
+  } else if (!isText(value) || value.length === 0) {
     return refuse("Enter the password.");
   } else if (value.length > VALUE_MAX) {
     return refuse(`A password can be ${VALUE_MAX} characters at most.`);
@@ -241,7 +256,8 @@ export async function saveSecret(input: {
 export async function removeSecret(id: string): Promise<ActionResult> {
   const ctx = await authorize("finance.secret.delete");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
-  const { deleted, usedBy } = await deleteSecret(ctx.ownerId, String(id));
+  if (!isText(id)) return refuse(SECRET_GONE);
+  const { deleted, usedBy } = await deleteSecret(ctx.ownerId, id);
   if (usedBy.length > 0) {
     return refuse(
       `Used by ${usedBy.join(", ")}. Choose another password there first.`,
@@ -253,7 +269,7 @@ export async function removeSecret(id: string): Promise<ActionResult> {
     ctx.ownerId,
     "finance.secret.deleted",
     "finance_secret",
-    String(id),
+    id,
   );
   return done();
 }
@@ -269,10 +285,18 @@ const SHARED_SUFFIXES = new Set([
   "bank.in",
   "co.in",
   "co.uk",
+  "com.au",
+  "edu.in",
   "fin.in",
+  "firm.in",
+  "gen.in",
   "gov.in",
+  "ind.in",
+  "mil.in",
   "net.in",
+  "nic.in",
   "org.in",
+  "res.in",
 ]);
 
 /** An address or a domain as `senderNamed` compares it, or null. */
@@ -300,43 +324,51 @@ export async function saveStatementSource(input: {
 }): Promise<ActionResult<{ id: string }>> {
   const ctx = await authorize("finance.statement_source.save");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
-  const id = input.id ? String(input.id) : null;
+  if (!isObject(input)) return refuse(BAD_REQUEST);
+  if (!isOptionalText(input.id)) return refuse(SOURCE_GONE);
+  const { sender, subjectWords, accountId, secretId, enabled } = input;
+  if (![sender, subjectWords, accountId, secretId].every(isOptionalText)) {
+    return refuse(BAD_REQUEST);
+  }
+  // Anything else would read as "off" and stop the checks unasked.
+  if (enabled !== undefined && typeof enabled !== "boolean") {
+    return refuse(BAD_REQUEST);
+  }
+  const id = input.id || null;
   const current = id ? await findSource(ctx.ownerId, id) : undefined;
   if (id && !current) return refuse(SOURCE_GONE);
 
   const changes: Partial<typeof financeStatementSources.$inferInsert> = {};
-  if (input.sender !== undefined || !id) {
-    const sender = parseSender(String(input.sender ?? ""));
-    if (!sender) {
+  if (sender !== undefined || !id) {
+    const parsed = parseSender(sender ?? "");
+    if (!parsed) {
       return refuse(
         "Enter the bank's email address or domain, like alerts@example.com or example.com.",
       );
     }
-    changes.sender = sender;
+    changes.sender = parsed;
   }
-  if (input.subjectWords !== undefined) {
-    const words = String(input.subjectWords ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
+  if (subjectWords !== undefined) {
+    const words = (subjectWords ?? "").replace(/\s+/g, " ").trim();
     if (words.length > SUBJECT_MAX) {
       return refuse(`Keep the subject words under ${SUBJECT_MAX} characters.`);
     }
     changes.subjectWords = words || null;
   }
-  if (input.accountId !== undefined) {
-    changes.accountId = input.accountId ? String(input.accountId) : null;
+  if (accountId !== undefined) {
+    changes.accountId = accountId || null;
     const problem =
       changes.accountId &&
       (await accountProblem(ctx.ownerId, changes.accountId));
     if (problem) return refuse(problem);
   }
-  if (input.secretId !== undefined) {
-    changes.secretId = input.secretId ? String(input.secretId) : null;
+  if (secretId !== undefined) {
+    changes.secretId = secretId || null;
     const problem =
       changes.secretId && (await secretProblem(ctx.ownerId, changes.secretId));
     if (problem) return refuse(problem);
   }
-  if (input.enabled !== undefined) changes.enabled = input.enabled === true;
+  if (enabled !== undefined) changes.enabled = enabled;
 
   const savedId = id ?? newFinanceStatementSourceId();
   if (!id) {
@@ -391,12 +423,13 @@ export async function saveStatementSource(input: {
 export async function removeStatementSource(id: string): Promise<ActionResult> {
   const ctx = await authorize("finance.statement_source.delete");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
+  if (!isText(id)) return refuse(SOURCE_GONE);
   const deleted = await db
     .delete(financeStatementSources)
     .where(
       and(
         eq(financeStatementSources.userId, ctx.ownerId),
-        eq(financeStatementSources.id, String(id)),
+        eq(financeStatementSources.id, id),
       ),
     )
     .returning({ id: financeStatementSources.id });
@@ -406,7 +439,7 @@ export async function removeStatementSource(id: string): Promise<ActionResult> {
     ctx.ownerId,
     "finance.statement_source.deleted",
     "finance_statement_source",
-    String(id),
+    id,
   );
   return done();
 }
@@ -418,8 +451,9 @@ export async function checkOlderStatements(input: {
 }): Promise<ActionResult> {
   const ctx = await authorize("finance.statement_source.check");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
-  const since = String(input.sinceMonth ?? "");
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(since)) {
+  if (!isObject(input)) return refuse(BAD_REQUEST);
+  const since = input.sinceMonth;
+  if (!isText(since) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(since)) {
     return refuse("Choose the month to start from.");
   }
   const months = (month: string) =>
@@ -429,7 +463,8 @@ export async function checkOlderStatements(input: {
   if (back > MONTHS_MAX) {
     return refuse(`Choose a month in the last ${MONTHS_MAX} months.`);
   }
-  const source = await findSource(ctx.ownerId, String(input.sourceId));
+  if (!isText(input.sourceId)) return refuse(SOURCE_GONE);
+  const source = await findSource(ctx.ownerId, input.sourceId);
   if (!source) return refuse(SOURCE_GONE);
   if (!source.enabled) return refuse("Turn this sender on first.");
 
@@ -462,7 +497,12 @@ export async function retryStatement(input: {
 }): Promise<ActionResult> {
   const ctx = await authorize("finance.statement.retry");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
-  const statement = await findStatement(ctx.ownerId, String(input.id));
+  if (!isObject(input)) return refuse(BAD_REQUEST);
+  if (!isText(input.id)) return refuse(STATEMENT_GONE);
+  if (![input.accountId, input.secretId].every(isOptionalText)) {
+    return refuse(BAD_REQUEST);
+  }
+  const statement = await findStatement(ctx.ownerId, input.id);
   if (!statement) return refuse(STATEMENT_GONE);
   const alreadyRead = "That statement has already been read.";
   if (statement.status === "checked" || statement.status === "duplicate") {
@@ -476,7 +516,7 @@ export async function retryStatement(input: {
       "The sender this statement was read for was removed, so it can't be read again.",
     );
   }
-  const accountId = input.accountId ? String(input.accountId) : undefined;
+  const accountId = input.accountId || undefined;
   if (accountId) {
     const problem = await accountProblem(ctx.ownerId, accountId);
     if (problem) return refuse(problem);
@@ -487,7 +527,7 @@ export async function retryStatement(input: {
       );
     }
   }
-  const secretId = input.secretId ? String(input.secretId) : undefined;
+  const secretId = input.secretId || undefined;
   if (secretId) {
     const problem = await secretProblem(ctx.ownerId, secretId);
     if (problem) return refuse(problem);
@@ -539,7 +579,8 @@ export async function recheckStatementAction(
 ): Promise<ActionResult> {
   const ctx = await authorize("finance.statement.recheck");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
-  const statement = await findStatement(ctx.ownerId, String(id));
+  if (!isText(id)) return refuse(STATEMENT_GONE);
+  const statement = await findStatement(ctx.ownerId, id);
   if (!statement) return refuse(STATEMENT_GONE);
   if (statement.status !== "checked") {
     return refuse("Only a checked statement can be compared again.");
@@ -680,7 +721,9 @@ async function matchLine(
     if (!open(current)) return IN_BOOKS;
     // Changed meanwhile, so the check above no longer fits it.
     if (current.outcome !== line.outcome) return NOT_THIS_LINE;
-    const accounts = await poolMembersOf(db, ownerId, statement.accountId);
+    // On the transaction: a second connection here can't be had once every
+    // one is held by a choice waiting for this statement's lock.
+    const accounts = await poolMembersOf(tx, ownerId, statement.accountId);
     // Another statement of the account locks the same rows, in the importer's
     // order, so one transaction can't be given to two lines.
     await tx
@@ -771,12 +814,17 @@ export async function resolveStatementLine(
 ): Promise<ActionResult> {
   const ctx = await authorize("finance.statement_line.resolve");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
-  const line = await findLine(ctx.ownerId, String(input.lineId));
+  if (!isObject(input)) return refuse(BAD_REQUEST);
+  if (!isText(input.lineId)) return refuse(LINE_GONE);
+  const line = await findLine(ctx.ownerId, input.lineId);
   if (!line) return refuse(LINE_GONE);
 
   const action = "action" in input ? input.action : null;
-  let transactionId =
-    "transactionId" in input ? String(input.transactionId) : undefined;
+  let transactionId: string | undefined;
+  if ("transactionId" in input) {
+    if (!isText(input.transactionId)) return refuse(NOT_THIS_LINE);
+    transactionId = input.transactionId;
+  }
   let problem: string | null = null;
   try {
     if (action === "add") {
