@@ -624,22 +624,22 @@ describe("card layouts", () => {
 
 /**
  * pdf.js hands over digit groups set in Courier one by one, and `readPdf`
- * (statement-pdf.ts, `joiner`) never joins a piece that starts with a digit to
- * the one before: two or more spaces come between them. statement-mask.ts
- * reads a number across single spaces only, so it neither finds nor hides it.
+ * leaves wide gaps between them.
  */
 describe("a number printed in groups", () => {
   const spaced = "4111 1111 1111 4321";
 
-  it.fails("still names the card account", async () => {
+  it("still names the card account", async () => {
     const bytes = markedCard(boxDown, CARD_TXNS, spaced);
     const run = await pipeline(bytes, "card", CARD_TXNS);
-    expect(run.account).toBe("card");
+    expectPrivate(run);
+    expectAccepted(run, "card", cardTruth);
   });
 
-  it.fails.each([
+  it.each([
     ["a card number", spaced],
     ["an account number", "5010 0012 3412 34"],
+    ["a part-starred card number", "5234 XXXX XXXX 4321"],
   ])("hides %s in a narration", async (_, number) => {
     const bytes = onePage(HEAD, "lines", [
       ...bankRows(),
@@ -647,6 +647,8 @@ describe("a number printed in groups", () => {
     ]);
     const run = await pipeline(bytes, "bank", TXNS);
     expectPrivate(run);
+    expect(run.sent).not.toMatch(/4321|XXXX|3412/);
+    expectAccepted(run, "bank", bankTruth);
   });
 });
 

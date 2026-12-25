@@ -14,6 +14,11 @@ const MIN_LABELLED = 4;
 const MAX_NUMBER = 24;
 /** A header names a handful of numbers; more is noise that would cost time. */
 const MAX_HEADER_NUMBERS = 50;
+/**
+ * How far apart, in characters, the last short group of a number may stand, or
+ * the parts of one with no card's shape. Money columns are wider apart.
+ */
+const NEAR = 12;
 
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}";
 const YEAR = "(?:\\d{4}|\\d{2})";
@@ -49,9 +54,17 @@ export function withoutFigures(line: string): string {
   return line.replace(DATES, bars).replace(MONEY, bars).replace(GROUPED, bars);
 }
 
-/** Runs of digits and mask characters, grouped by single spaces or hyphens. */
-const CANDIDATE = /(?<![0-9A-Za-z])[0-9Xx*\u2022]+(?:[ -][0-9Xx*\u2022]+)*/g;
+/**
+ * Runs of digits and mask characters, grouped by single spaces or hyphens. A
+ * label may be printed hard against its number.
+ */
+const CANDIDATE =
+  /(?:(?<![0-9A-Za-z])|(?<=\b(?:a\/c|acc?t|account|card)(?: ?(?:no|number)\.?)?))[0-9Xx*\u2022]+(?:[ -][0-9Xx*\u2022]+)*/gi;
+/** Groups however far apart: a PDF's own spacing says nothing of where one ends. */
+const CHAIN = /[0-9Xx*\u2022]+(?:[ \t.-]+[0-9Xx*\u2022]+)*/g;
+const GROUP = /[0-9Xx*\u2022]+/g;
 const MASK = /[Xx*\u2022]/;
+const MASKED_GROUP = /[Xx*\u2022]{2}/;
 /** A mobile or toll-free number written as one run. */
 const PHONE_SHAPE = /^(?:(?:91|0)?[6-9]\d{9}|1(?:800|860)\d{6,7})$/;
 
@@ -71,50 +84,123 @@ export type FoundNumber = {
   end: number;
 };
 
+/** The words just before a position, as one line. */
+const wordsBefore = (line: string, at: number) =>
+  line
+    .slice(Math.max(0, at - 200), at)
+    .replace(/\s+/g, " ")
+    .slice(-60);
+
+type Span = { start: number; end: number };
+
+/**
+ * The last group of the number starting at group `i`, or `i` when none does.
+ * Cards and accounts print as fours, or 4-6-5 and 4-6-4; a column of figures
+ * beside them does not make that shape.
+ */
+function lastGroup(line: string, groups: RegExpExecArray[], i: number): number {
+  const length = (at: number) => groups[at]?.[0].length ?? 0;
+  const near = (at: number) =>
+    !!groups[at] &&
+    groups[at].index - (groups[at - 1].index + length(at - 1)) <= NEAR;
+
+  let last = i;
+  if (length(i) === 4 && length(i + 1) === 6) {
+    if (length(i + 2) === 4 || length(i + 2) === 5) last = i + 2;
+  } else if (length(i) === 4 && length(i + 1) === 4) {
+    if (length(i + 2) === 4) {
+      // Twelve digits are a number; a fourth group of four completes a card.
+      last = i + (length(i + 3) === 4 ? 3 : 2);
+      let size = (last - i + 1) * 4;
+      while (near(last + 1) && length(last + 1) <= 4 && size < MAX_NUMBER) {
+        size += length(++last);
+        if (length(last) < 4) break;
+      }
+    } else if (length(i + 2) < 4 && near(i + 2)) {
+      last = i + 2;
+    }
+  }
+
+  // After a label, or with stars in it, any grouping is one number.
+  if (
+    MASKED_GROUP.test(groups[i][0]) ||
+    ACCOUNT_LABEL.test(wordsBefore(line, groups[i].index))
+  ) {
+    let end = i;
+    let size = length(i);
+    while (near(end + 1) && size + length(end + 1) <= MAX_NUMBER) {
+      size += length(++end);
+    }
+    if (size > MIN_PLAIN) last = Math.max(last, end);
+  }
+  return last;
+}
+
+/** Card and account numbers printed in groups, however they are spaced. */
+function groupedNumbers(scratch: string): (Span & { value: string })[] {
+  return [...scratch.matchAll(CHAIN)].flatMap((chain) => {
+    const groups = [...chain[0].matchAll(GROUP)];
+    for (const group of groups) group.index += chain.index;
+    const found: (Span & { value: string })[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const last = lastGroup(scratch, groups, i);
+      if (last === i) continue;
+      const parts = groups.slice(i, last + 1);
+      const value = parts.map((g) => g[0]).join("");
+      // Words such as `x x x` make no number.
+      if (/\d{2}/.test(value)) {
+        const end = groups[last].index + groups[last][0].length;
+        found.push({ value, start: groups[i].index, end });
+      }
+      i = last;
+    }
+    return found;
+  });
+}
+
+function kindOf(value: string, before: string): Kind {
+  if (NOT_ACCOUNT.test(before)) return "other";
+  if (ACCOUNT_LABEL.test(before)) return "account";
+  if (CUSTOMER_LABEL.test(before)) return "customer";
+  return PHONE_SHAPE.test(value) ? "other" : "plain";
+}
+
 /** The numbers in a line that may identify an account or a person. */
 export function numbersIn(line: string): FoundNumber[] {
   const scratch = withoutFigures(line);
-  const found: FoundNumber[] = [];
-  for (const match of scratch.matchAll(CANDIDATE)) {
-    const raw = match[0];
+  const grouped = groupedNumbers(scratch);
+  const single = [...scratch.matchAll(CANDIDATE)].flatMap((match) => {
     const start = match.index;
-    const end = start + raw.length;
-    if (/[0-9A-Za-z]/.test(scratch[end] ?? "")) continue;
-    const value = raw.replace(/[ -]/g, "");
-    if (value.length < MIN_LABELLED || value.length > MAX_NUMBER) continue;
-    if (!/\d{4}$/.test(value)) continue;
-    const before = scratch
-      .slice(Math.max(0, start - 200), start)
-      .replace(/\s+/g, " ")
-      .slice(-60);
-    const kind: Kind = NOT_ACCOUNT.test(before)
-      ? "other"
-      : ACCOUNT_LABEL.test(before)
-        ? "account"
-        : CUSTOMER_LABEL.test(before)
-          ? "customer"
-          : PHONE_SHAPE.test(value)
-            ? "other"
-            : "plain";
-    const least =
-      kind === "account" || kind === "customer"
-        ? MIN_LABELLED
-        : MASK.test(value)
-          ? MIN_MASKED
-          : MIN_PLAIN;
-    if (value.length >= least) found.push({ value, kind, start, end });
-  }
-  return found;
+    const end = start + match[0].length;
+    if (/[0-9A-Za-z]/.test(scratch[end] ?? "")) return [];
+    if (grouped.some((g) => start < g.end && end > g.start)) return [];
+    return [{ value: match[0].replace(/[ -]/g, ""), start, end }];
+  });
+  return [...grouped, ...single]
+    .sort((a, b) => a.start - b.start)
+    .flatMap((number) => {
+      const { value, start } = number;
+      if (value.length < MIN_LABELLED || value.length > MAX_NUMBER) return [];
+      if (!/\d{4}$/.test(value)) return [];
+      const kind = kindOf(value, wordsBefore(scratch, start));
+      const least =
+        kind === "account" || kind === "customer"
+          ? MIN_LABELLED
+          : MASK.test(value)
+            ? MIN_MASKED
+            : MIN_PLAIN;
+      return value.length >= least ? [{ ...number, kind }] : [];
+    });
 }
 
 /**
  * A number as a bank may print it again: each digit may be a mask, and spaces
- * or hyphens may fall between digits.
+ * dots or hyphens may fall between digits.
  */
 function numberPattern(value: string): RegExp {
   const body = [...value]
     .map((ch) => (/\d/.test(ch) ? `[${ch}Xx*\\u2022]` : "[Xx*\\u2022\\d]"))
-    .join("[ -]?");
+    .join("[ \\t.-]*");
   return new RegExp(`(?<![0-9A-Za-z])${body}(?![0-9A-Za-z])`, "g");
 }
 
@@ -132,22 +218,23 @@ function headerPatterns(header: string[]): RegExp[] {
   return [...new Set(values)].slice(0, MAX_HEADER_NUMBERS).map(numberPattern);
 }
 
+/** A number's parts may stand as far apart as Courier sets them: `NEAR`. */
 const SHAPES = [
   // Email addresses.
-  /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g,
+  /(?<![\w.+-])[\w.+-]+ {0,12}@ {0,12}[\w-]+(?: {0,12}\. {0,12}[\w-]+)+/g,
   // Indian mobiles, together or as 5 and 5.
-  /(?<!\d)(?:\+91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?!\d)/g,
+  /(?<!\d)(?:\+91[ \t.-]{0,12}|0)?[6-9]\d{4}[ \t.-]{0,12}\d{5}(?!\d)/g,
   // Mobiles grouped 4, 3 and 3.
-  /(?<!\d)[6-9]\d{3}[ -]\d{3}[ -]\d{3}(?!\d)/g,
+  /(?<!\d)[6-9]\d{3}[ \t.-]{1,12}\d{3}[ \t.-]{1,12}\d{3}(?!\d)/g,
   // A landline after +91, or with its area code in brackets or in two halves.
-  /\+91[ -]?\(?\d{2,4}\)?[ -]?\d{3,4}[ -]?\d{4}(?!\d)/g,
-  /(?<!\d)0\d{2,4}[ -]\d{3,4}[ -]\d{4}(?!\d)/g,
-  /\(0\d{2,4}\)[ -]?\d{3,4}[ -]?\d{3,4}(?!\d)/g,
+  /\+91[ \t.-]{0,12}\(?\d{2,4}\)?[ \t.-]{0,12}\d{3,4}[ \t.-]{0,12}\d{4}(?!\d)/g,
+  /(?<!\d)0\d{2,4}[ \t.-]{1,12}\d{3,4}[ \t.-]{1,12}\d{4}(?!\d)/g,
+  /\(0\d{2,4}\)[ \t.-]{0,12}\d{3,4}[ \t.-]{0,12}\d{3,4}(?!\d)/g,
   // Landlines with their area code, and toll-free numbers.
-  /(?<!\d)0\d{2,4}[ -]\d{6,8}(?!\d)/g,
-  /(?<!\d)1[ -]?8(?:00|60)[ -]?\d{3}[ -]?\d{3,4}(?!\d)/g,
+  /(?<!\d)0\d{2,4}[ \t.-]{1,12}\d{6,8}(?!\d)/g,
+  /(?<!\d)1[ \t.-]{0,12}8(?:00|60)[ \t.-]{0,12}\d{3}[ \t.-]{0,12}\d{3,4}(?!\d)/g,
   // PAN.
-  /(?<![A-Za-z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])[A-Z]{5}[ \t.-]{0,12}\d{4}[ \t.-]{0,12}[A-Z](?![A-Za-z0-9])/g,
 ];
 
 const escapeRe = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
@@ -185,8 +272,6 @@ function namePatterns(name: string): RegExp[] {
   }
   return patterns;
 }
-
-type Span = { start: number; end: number };
 
 /**
  * A short run of digits alone in its column is a whole-rupee amount, even when
@@ -271,6 +356,7 @@ export function masker(
           !isColumnFigure(line, n)),
     );
     return hide(line, [
+      ...groupedNumbers(scratch),
       ...own,
       ...matches(scratch, [...SHAPES, ...known]),
       ...matches(line, [...emails, ...names]),
