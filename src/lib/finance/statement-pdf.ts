@@ -29,14 +29,17 @@ const MAX_COLUMN = 1000;
  */
 const WORD_GAP = 0.15;
 const COLUMN_GAP = 0.7;
-/** Digits this close are one number drawn in two pieces. */
-const TOUCHING = 0.05;
+/** Pieces of one number are closer than any font's space. */
+const NUMBER_GAP = 0.2;
 /** How far text may slope and still be read; more is a watermark. */
 const MAX_SLANT = 0.1;
 
-/** `1,23,456.00`, `-250.00`, `2,000.00 Cr`: standing alone between spaces. */
+/**
+ * `1,23,456.00`, `-250.00`, `250.00-`, `2,000.00 Cr` or `(Dr)`, standing
+ * alone between spaces.
+ */
 const AMOUNTS =
-  /(?<=^| )[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?: ?(?:Cr|Dr)\.?)?(?= |$)/gi;
+  /(?<=^| )[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:-| ?(?:\((?:Cr|Dr)\)|(?:Cr|Dr)\.?))?(?= |$)/gi;
 
 export type PdfLine = { page: number; text: string };
 
@@ -64,22 +67,31 @@ type Item = {
 type Segment = { str: string; column: number };
 
 /**
- * What goes between two pieces of one run, or null if they are not one. It
- * sees only the run's last characters: looking through a long run for every
- * piece would take the square of its length.
+ * What goes between two pieces of one run, or null if they are not one.
+ * `spaced` says a blank was drawn between them. It sees only the run's last
+ * characters: looking through a long run for every piece would take the
+ * square of its length.
  */
-function joiner(tail: string, next: Item, gap: number): string | null {
+function joiner(
+  tail: string,
+  next: Item,
+  gap: number,
+  spaced: boolean,
+): string | null {
   const size = next.height;
   if (gap > size * COLUMN_GAP) return null;
-  if (/^(?:cr|dr)\.?$/i.test(next.str) && /\d$/.test(tail)) return " ";
+  if (/^(?:\((?:cr|dr)\)|(?:cr|dr)\.?)$/i.test(next.str) && /\d$/.test(tail))
+    return " ";
+  // One number in two pieces: nothing visible between them.
   const oneNumber =
-    (/\d$/.test(tail) && /^[.,]\d/.test(next.str)) ||
-    (/(?:\d[.,]|(?:^| )[+-])$/.test(tail) && /^\d/.test(next.str)) ||
-    (/\d$/.test(tail) && /^\d/.test(next.str) && gap <= size * TOUCHING);
+    !spaced &&
+    gap <= size * NUMBER_GAP &&
+    ((/\d$/.test(tail) && /^[.,]\d/.test(next.str)) ||
+      (/(?:\d[.,]|(?:^| )[+-])$/.test(tail) && /^\d/.test(next.str)));
   if (oneNumber) return "";
   // A number is placed by its own position, never glued to the text before.
   if (/^[+-]?\d/.test(next.str)) return null;
-  return gap > size * WORD_GAP ? " " : "";
+  return spaced || gap > size * WORD_GAP ? " " : "";
 }
 
 /**
@@ -116,9 +128,17 @@ function segments(run: { str: string; x: number; right: number }): Segment[] {
 
 function renderLine(items: Item[]): string {
   const runs: { str: string; tail: string; x: number; right: number }[] = [];
+  let spaced = false;
   for (const item of [...items].sort((a, b) => a.x - b.x)) {
+    if (!item.str.trim()) {
+      spaced = true;
+      continue;
+    }
     const run = runs.at(-1);
-    const join = run ? joiner(run.tail, item, item.x - run.right) : null;
+    const join = run
+      ? joiner(run.tail, item, item.x - run.right, spaced)
+      : null;
+    spaced = false;
     if (run && join !== null) {
       run.str += join + item.str;
       run.tail = (run.tail + join + item.str).slice(-3);
@@ -201,7 +221,6 @@ export async function readPdf(
             await reader.cancel(new Error("Too much text"));
             return { ok: false, reason: "too_large" };
           }
-          if (!item.str.trim()) continue;
           const [tx, ty, , , e, f] = item.transform;
           // The text's direction as seen on the page.
           const dx = a * tx + c * ty;
@@ -219,6 +238,8 @@ export async function readPdf(
       }
       for (const row of toRows(items)) {
         const text = renderLine(row);
+        // A row of nothing but blanks.
+        if (!text) continue;
         lineChars += text.length;
         if (lineChars > MAX_CHARS) return { ok: false, reason: "too_large" };
         lines.push({ page: number, text });

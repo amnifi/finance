@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { getDocumentProxy } from "unpdf";
 import { describe, expect, it } from "vitest";
 import { type PdfLine, readPdf } from "./statement-pdf";
 
@@ -225,7 +226,7 @@ describe("readPdf", () => {
       makePdf([
         [
           // Another font makes pdf.js hand over each piece by itself.
-          endingAt(475 - wide(".00") - 2, 700, "5,000"),
+          endingAt(475 - wide(".00"), 700, "5,000"),
           endingAt(475, 700, ".00", "F1"),
           endingAt(475 - wide("Cr") - 4, 680, "250.00"),
           endingAt(475, 680, "Cr", "F1"),
@@ -252,6 +253,116 @@ describe("readPdf", () => {
     expect(
       Math.abs(endOf(row, "250.00") - endOf(plain, "1.00")),
     ).toBeLessThanOrEqual(1);
+  });
+
+  /**
+   * Rows whose amounts must not take in what is printed before them. Each is
+   * its text, its amounts, and the edge the last one ends at.
+   */
+  const probes = [
+    ["UPI SAMPLE -", ["250.00"], 400],
+    ["DT 02.12,", ["250.00"], 400],
+    ["NO 1234.", ["250.00"], 400],
+    // Drawn from x = 40, where pdf.js splits the one-string row at the dash.
+    ["SHORT NARR -", ["5,000.00", "9,750.00"], 40 + 30 * 5.4],
+  ] as const;
+
+  /** The row as one string, or with each piece drawn by itself. */
+  function probe(
+    [text, amounts, edge]: (typeof probes)[number],
+    fonts: 1 | 2,
+  ): string {
+    const whole = [text, ...amounts].join(" ");
+    if (fonts === 1) return endingAt(edge, 700, whole);
+    let x = edge - wide(whole);
+    return [text, ...amounts]
+      .map((piece, i) => {
+        const drawn = at(x, 700, piece, i ? "F1" : "F0");
+        x += wide(`${piece} `);
+        return drawn;
+      })
+      .join("\n");
+  }
+
+  it.each(
+    probes.flatMap((row) => [
+      [row[0], 1, row],
+      [row[0], 2, row],
+    ]) as [string, 1 | 2, (typeof probes)[number]][],
+  )("keeps %s apart from the amount, in %d font(s)", async (_, fonts, row) => {
+    const [text, amounts, edge] = row;
+    const before = amounts.length > 1 ? edge - wide(` ${amounts[1]}`) : edge;
+    const edges = amounts.length > 1 ? [before, edge] : [edge];
+    const [found, ...reference] = await read(
+      makePdf([
+        [
+          probe(row, fonts),
+          ...edges.map((e, i) => endingAt(e, 680 - i * 20, "7.00")),
+        ].join("\n"),
+      ]),
+    );
+    expect(found.trim().replace(/\s+/g, " ")).toBe(
+      [text, ...amounts].join(" "),
+    );
+    amounts.forEach((amount, i) => {
+      expect(
+        Math.abs(endOf(found, amount) - endOf(reference[i], "7.00")),
+      ).toBeLessThanOrEqual(1);
+    });
+  });
+
+  it("right-aligns amounts marked (Cr), (Dr) or with a trailing minus", async () => {
+    const amounts = ["1,000.00 (Cr)", "250.00 (Dr)", "75.00-"];
+    const rows = await read(
+      makePdf([
+        [
+          ...amounts.map((amount, i) =>
+            endingAt(475, 700 - i * 20, `REF ${amount}`),
+          ),
+          // The mark as a piece of its own.
+          endingAt(475 - wide(" (Cr)"), 640, "9.00"),
+          endingAt(475, 640, "(Cr)", "F1"),
+          endingAt(475, 620, "7.00"),
+        ].join("\n"),
+      ]),
+    );
+    const end = endOf(rows[4], "7.00");
+    [...amounts, "9.00 (Cr)"].forEach((amount, i) => {
+      expect(endOf(rows[i], amount)).toBe(end);
+    });
+  });
+
+  it("never adds, drops or changes a character", async () => {
+    const squeeze = (texts: string[]) => texts.join("").replace(/\s/g, "");
+    const files: [Uint8Array, string | null][] = [
+      ...["bank-aes256", "bank-rc4", "card-aes128"].map(
+        (name): [Uint8Array, string] => [load(name), "SAMP0101"],
+      ),
+      ...probes.flatMap((row) =>
+        ([1, 2] as const).map((fonts): [Uint8Array, null] => [
+          makePdf([probe(row, fonts)]),
+          null,
+        ]),
+      ),
+    ];
+    for (const [bytes, password] of files) {
+      const result = await readPdf(bytes, password);
+      if (!result.ok) throw new Error(result.reason);
+      // What pdf.js says was drawn: these draw top to bottom, left to right.
+      const pdf = await getDocumentProxy(new Uint8Array(bytes), {
+        password: password ?? undefined,
+      });
+      const drawn: string[] = [];
+      for (let number = 1; number <= pdf.numPages; number++) {
+        const content = await (await pdf.getPage(number)).getTextContent();
+        for (const item of content.items)
+          if ("str" in item) drawn.push(item.str);
+      }
+      await pdf.loadingTask.destroy();
+      expect(squeeze(result.lines.map((line) => line.text))).toBe(
+        squeeze(drawn),
+      );
+    }
   });
 
   it("reads a rotated page in rows", async () => {
