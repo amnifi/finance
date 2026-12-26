@@ -39,6 +39,7 @@ import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
 import { SECRETS_HREF, STATEMENTS_HREF } from "./mail-tabs";
 import { type SecretOption, SecretPicker } from "./secret-form";
+import { DeleteStatement } from "./statement-delete";
 import { BooksOnlyRow, KeptEntries } from "./statement-entry-fix";
 import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
 import { StatementPages } from "./statement-pages";
@@ -49,6 +50,7 @@ import {
   BOOKS_ONLY_ID,
   balanceLabels,
   booksText,
+  canDelete,
   confirmMove,
   effectText,
   fixFor,
@@ -63,6 +65,7 @@ import {
   retryBlocked,
   reviewHref,
   sidedAmount,
+  statementNamed,
   statementTitle,
 } from "./statement-view";
 
@@ -179,6 +182,13 @@ export function StatementDetailView({
           type={accounts.find((a) => a.id === statement.accountId)?.type}
         />
         {checked ? <CheckAgain id={statement.id} /> : null}
+        {canDelete(statement) ? (
+          <DeleteStatement
+            statement={statement}
+            named={statementNamed(statement)}
+            onPage
+          />
+        ) : null}
       </section>
 
       {isReading(statement) ? (

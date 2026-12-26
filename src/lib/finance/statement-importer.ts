@@ -160,12 +160,11 @@ type Check = {
 const failureClass = (error: unknown) =>
   error instanceof Error ? error.name : "unknown";
 
-/** A row still to be checked: not the copy of another, and not skipped. */
-const unfinished = notInArray(financeStatements.status, [
-  "checked",
-  "duplicate",
-  "skipped",
-]);
+/** A row still to be checked: no copy of another, not skipped or deleted. */
+const unfinished = and(
+  notInArray(financeStatements.status, ["checked", "duplicate", "skipped"]),
+  isNull(financeStatements.deletedAt),
+);
 /** A row whose sender or mailbox was removed: nothing can read it. */
 const orphaned = or(
   isNull(financeStatements.mailboxId),
@@ -390,6 +389,7 @@ export async function checkSource(
           inArray(financeStatements.id, check.adopted),
         ),
         eq(financeStatements.status, "reading"),
+        isNull(financeStatements.deletedAt),
       ),
     );
   for (const { id } of waiting) await enqueueStatementRead(id);
@@ -408,11 +408,12 @@ export async function checkSource(
 
 // ----------------------------------------------------------------- reading
 
-/** A row that may still be read: every status but these two. */
+/** A row that may still be read: every status but these two, not deleted. */
 const readable = (statement: FinanceStatement) =>
   and(
     eq(financeStatements.id, statement.id),
     eq(financeStatements.userId, statement.userId),
+    isNull(financeStatements.deletedAt),
     notInArray(financeStatements.status, ["checked", "duplicate"]),
   );
 
@@ -463,7 +464,7 @@ export async function readStatement(
     .from(financeStatements)
     .where(eq(financeStatements.id, statementId))
     .limit(1);
-  if (!statement) return;
+  if (!statement || statement.deletedAt) return;
   if (["checked", "duplicate", "skipped"].includes(statement.status)) return;
   try {
     await read(statement);
@@ -652,6 +653,7 @@ async function addSections(
         eq(financeStatements.partId, partId),
         ne(financeStatements.section, 0),
         eq(financeStatements.status, "reading"),
+        isNull(financeStatements.deletedAt),
       ),
     );
   for (const { id } of waiting) await enqueueStatementRead(id);
@@ -706,6 +708,7 @@ async function claimFile(
       status: financeStatements.status,
       mailboxId: financeStatements.mailboxId,
       sourceId: financeStatements.sourceId,
+      deletedAt: financeStatements.deletedAt,
     })
     .from(financeStatements)
     .where(
@@ -718,8 +721,11 @@ async function claimFile(
     )
     .limit(1);
   if (other) {
+    // A copy of one the owner deleted mustn't bring it back.
     const stuck =
-      other.status !== "checked" && !(other.mailboxId && other.sourceId);
+      !other.deletedAt &&
+      other.status !== "checked" &&
+      !(other.mailboxId && other.sourceId);
     if (!stuck) return duplicate();
     // The kept copy can't be read any more, so this one takes its place.
     await db
@@ -1145,7 +1151,8 @@ async function resolveLines(
 
 /**
  * Locks the statement, then its accounts, so two statements of one account
- * can't both add a payment. Returns the status found under the lock.
+ * can't both add a payment. Returns the status found under the lock, or null
+ * when the statement is gone or deleted.
  */
 async function lock(
   tx: Tx,
@@ -1159,6 +1166,7 @@ async function lock(
       and(
         eq(financeStatements.id, statement.id),
         eq(financeStatements.userId, statement.userId),
+        isNull(financeStatements.deletedAt),
       ),
     )
     .for("update");
@@ -1274,6 +1282,7 @@ async function checkedStatement(ownerId: string, statementId: string) {
       and(
         eq(financeStatements.id, statementId),
         eq(financeStatements.userId, ownerId),
+        isNull(financeStatements.deletedAt),
       ),
     );
   if (statement?.status !== "checked") return null;

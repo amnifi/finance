@@ -2,11 +2,13 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   checkOlderStatements,
+  deleteStatements,
   fixStatementEntry,
   recheckStatementAction,
   removeSecret,
   removeStatementSource,
   resolveStatementLine,
+  restoreStatements,
   retryStatement,
   saveSecret,
   saveStatementSource,
@@ -271,6 +273,9 @@ function fitting<T>(rows: T[]): T[] {
   return end < 0 ? rows : rows.slice(0, end);
 }
 
+/** How many statements one call may name. */
+const IDS_MAX = 50;
+
 /**
  * The names an approval card puts for this module's ids: passwords, senders,
  * and the statement or line the call is about. Only the owner's own.
@@ -307,10 +312,13 @@ export async function statementCardNames(
       ]);
     }
   }
-  const statementId = input.statementId ?? input.id;
-  if (typeof statementId === "string") {
+  const statementIds = [
+    input.statementId ?? input.id,
+    ...(Array.isArray(input.ids) ? input.ids.slice(0, IDS_MAX) : []),
+  ].filter((value): value is string => typeof value === "string");
+  if (statementIds.length > 0) {
     const s = financeStatements;
-    const [statement] = await db
+    const statements = await db
       .select({
         id: s.id,
         fileName: s.fileName,
@@ -323,8 +331,8 @@ export async function statementCardNames(
       })
       .from(s)
       .leftJoin(financeAccounts, eq(financeAccounts.id, s.accountId))
-      .where(and(eq(s.userId, ownerId), eq(s.id, statementId)));
-    if (statement) {
+      .where(and(eq(s.userId, ownerId), inArray(s.id, statementIds)));
+    for (const statement of statements) {
       const { accountName, last4, periodStart, periodEnd } = statement;
       const account =
         accountName && (last4 ? `${accountName} ··${last4}` : accountName);
@@ -376,14 +384,19 @@ const listStatementsTool = tool({
   name: "list_statements",
   title: "Read statements",
   description:
-    "Bank statements read from mail, newest first, a page of at most 10. A PDF that holds several accounts is one statement per account, and accountHint is how the PDF names each (null for a PDF of one account). total counts them all: use offset to get the next page. Per statement: id, sourceId, sender, status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: the account isn't known, or the statement names another than its sender's, see error and retry_statement, or skip_statement when accountHint is set and the owner doesn't want that account; skipped: an account the owner chose to leave out; not_balanced: the lines as read don't add up and nothing was changed, though the AI may have misread them rather than the bank's statement being wrong; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision, including added or matched lines whose transaction was deleted: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines.",
+    "Bank statements read from mail, newest first, a page of at most 10. A PDF that holds several accounts is one statement per account, and accountHint is how the PDF names each (null for a PDF of one account). total counts them all: use offset to get the next page. Per statement: id, sourceId, sender, status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: the account isn't known, or the statement names another than its sender's, see error and retry_statement, or skip_statement when accountHint is set and the owner doesn't want that account; skipped: an account the owner chose to leave out; not_balanced: the lines as read don't add up and nothing was changed, though the AI may have misread them rather than the bank's statement being wrong; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision, including added or matched lines whose transaction was deleted: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines. Statements the owner deleted are left out; deleted true lists only those, for restore_statements (get_statement can't open one until it is restored, and its booksOnly is null).",
   input: z.object({
     limit: z.number().int().min(1).max(10).optional(),
     offset: z.number().int().min(0).optional(),
+    deleted: z
+      .boolean()
+      .optional()
+      .describe("True lists the statements the owner deleted instead."),
   }),
   write: false,
   run: async (input, { ownerId }) => {
     const page = await listStatements(ownerId, {
+      deleted: input.deleted,
       limit: input.limit ?? 10,
       offset: input.offset ?? 0,
     });
@@ -626,6 +639,57 @@ const skipStatementTool = tool({
     ),
 });
 
+const statementChoice = z.object({
+  ids: z
+    .array(id)
+    .min(1)
+    .max(IDS_MAX)
+    .optional()
+    .describe("Statement ids from list_statements."),
+  all: z.boolean().optional().describe("True for every one, instead of ids."),
+});
+
+/** The one choice the actions take; they refuse anything else. */
+const chosen = ({ ids, all }: z.infer<typeof statementChoice>) => {
+  if (Boolean(ids) === Boolean(all)) {
+    throw new ToolError("Pass either ids or all: true.");
+  }
+  return ids ? { ids } : { all: true as const };
+};
+
+const deleteStatementsTool = tool({
+  name: "delete_statements",
+  title: "Delete statements",
+  description:
+    "Delete statements from the list: pass ids (from list_statements, up to 50) or all true for every one, not both. Only the statements go: the transactions they added or matched stay, those waiting for review too, and no balance changes. To delete a transaction use delete_transactions. The same mail is not read again, so check_older_statements won't bring them back; restore_statements does. A statement still being read is left, and stillReading counts those. Ask the owner first unless they asked for this deletion.",
+  input: statementChoice,
+  write: true,
+  destructive: true,
+  run: async (input) => {
+    const answer = await deleteStatements(chosen(input));
+    if (!answer.ok) throw new ToolError(answer.error);
+    return {
+      ok: true,
+      deleted: answer.data?.ids.length ?? 0,
+      stillReading: answer.data?.stillReading ?? 0,
+    };
+  },
+});
+
+const restoreStatementsTool = tool({
+  name: "restore_statements",
+  title: "Restore statements",
+  description:
+    "Put deleted statements back in the list as they were: pass ids (from list_statements with deleted true, up to 50) or all true for every deleted one, not both. No transaction or balance changes.",
+  input: statementChoice,
+  write: true,
+  run: async (input) => {
+    const answer = await restoreStatements(chosen(input));
+    if (!answer.ok) throw new ToolError(answer.error);
+    return { ok: true, restored: answer.data?.ids.length ?? 0 };
+  },
+});
+
 const recheckStatementTool = tool({
   name: "recheck_statement",
   title: "Compare statement again",
@@ -781,6 +845,8 @@ export const STATEMENT_TOOLS: FinanceTool[] = [
   checkOlderStatementsTool,
   retryStatementTool,
   skipStatementTool,
+  deleteStatementsTool,
+  restoreStatementsTool,
   recheckStatementTool,
   resolveStatementLineTool,
   fixStatementEntryTool,

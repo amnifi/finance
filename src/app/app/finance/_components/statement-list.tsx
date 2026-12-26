@@ -24,10 +24,13 @@ import { formatDayWithYear } from "@/lib/finance/model";
 import type { StatementListItem } from "@/lib/finance/statement-queries";
 import { cn } from "@/lib/utils";
 import { STATEMENTS_HREF, statementHref } from "./mail-tabs";
+import { DeleteAllStatements, DeleteStatement } from "./statement-delete";
 import {
   BOOKS_ONLY_ID,
+  canDelete,
   countAction,
   emptySteps,
+  focusLost,
   isReading,
   type ListCount,
   listCounts,
@@ -36,6 +39,7 @@ import {
   readingNotice,
   reviewHref,
   STATUS,
+  statementNamed,
   statementTitle,
 } from "./statement-view";
 
@@ -153,11 +157,26 @@ export function StatementList({
   pageSize: number;
 }) {
   const pages = Math.ceil(total / pageSize);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const before = useRef(total);
+  // A deleted row takes its button away, so focus moves to the heading.
+  useEffect(() => {
+    if (total < before.current && focusLost()) heading.current?.focus();
+    before.current = total;
+  }, [total]);
   return (
     <section aria-labelledby="statement-list" className="space-y-2">
-      <h2 id="statement-list" className="text-base font-semibold">
-        Statements
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2
+          ref={heading}
+          tabIndex={-1}
+          id="statement-list"
+          className="text-base font-semibold outline-none"
+        >
+          Statements
+        </h2>
+        {total > 0 ? <DeleteAllStatements total={total} /> : null}
+      </div>
       {total === 0 ? (
         <EmptyState
           icon={FileText}
@@ -241,7 +260,7 @@ function StatementRow({
   const counts = checked ? listCounts(statement) : [];
   const period = periodText(statement.periodStart, statement.periodEnd);
   // What tells one row's "Review" from another's to a screen reader.
-  const named = `${statementTitle(statement)}, ${period ?? formatDayWithYear(statement.receivedDay)}`;
+  const named = statementNamed(statement);
   return (
     <li className="space-y-1 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -263,10 +282,15 @@ function StatementRow({
           mailboxRemoved={statement.mailboxRemoved}
         />
       </div>
-      <p className="text-xs text-muted-foreground wrap-anywhere">
-        {period ?? `Received ${formatDayWithYear(statement.receivedDay)}`}
-        {statement.sender ? ` · ${statement.sender}` : ""}
-      </p>
+      <div className="flex items-center justify-between gap-3">
+        <p className="min-w-0 text-xs text-muted-foreground wrap-anywhere">
+          {period ?? `Received ${formatDayWithYear(statement.receivedDay)}`}
+          {statement.sender ? ` · ${statement.sender}` : ""}
+        </p>
+        {canDelete(statement) ? (
+          <DeleteStatement statement={statement} named={named} />
+        ) : null}
+      </div>
       {checked && counts.length === 0 && statement.counts.dismissed === 0 ? (
         <p className="text-sm text-muted-foreground">No transactions.</p>
       ) : checked ? (

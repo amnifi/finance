@@ -12,6 +12,7 @@ import {
   eq,
   inArray,
   isNotNull,
+  isNull,
   ne,
   type SQL,
   sql,
@@ -219,28 +220,41 @@ function listItem({
   };
 }
 
-/** A duplicate is the same file as a statement already shown. */
-const shownTo = (ownerId: string) =>
+/**
+ * A duplicate is the same file as a statement already shown. One the owner
+ * deleted shows only in the list of those.
+ */
+const shownTo = (ownerId: string, deleted = false) =>
   and(
     eq(financeStatements.userId, ownerId),
     ne(financeStatements.status, "duplicate"),
+    deleted
+      ? isNotNull(financeStatements.deletedAt)
+      : isNull(financeStatements.deletedAt),
   );
 
-/** Newest first. `total` counts every statement the pages of this list hold. */
+/**
+ * Newest first. `total` counts every statement the pages of this list hold.
+ * `deleted` lists the ones the owner deleted instead.
+ */
 export async function listStatements(
   ownerId: string,
-  { limit, offset }: { limit: number; offset: number },
+  {
+    limit,
+    offset,
+    deleted = false,
+  }: { limit: number; offset: number; deleted?: boolean },
 ): Promise<{ statements: StatementListItem[]; total: number }> {
   const [rows, [{ total }]] = await Promise.all([
     statementRows(
-      shownTo(ownerId),
+      shownTo(ownerId, deleted),
       Math.min(Math.max(Math.trunc(limit) || 0, 1), LIST_MAX),
       Math.max(Math.trunc(offset) || 0, 0),
     ),
     db
       .select({ total: count() })
       .from(financeStatements)
-      .where(shownTo(ownerId)),
+      .where(shownTo(ownerId, deleted)),
   ]);
   const statements = await Promise.all(
     rows.map(async (row) => {
@@ -375,7 +389,7 @@ async function shortTransactions(
   return find;
 }
 
-/** Null when the owner has no such statement, or it is a duplicate. */
+/** Null when the owner has no such statement, deleted it, or it is a duplicate. */
 export async function getStatement(
   ownerId: string,
   id: string,
@@ -528,6 +542,7 @@ export async function statementProblems(
     .where(
       and(
         eq(s.userId, ownerId),
+        isNull(s.deletedAt),
         isNotNull(s.mailboxId),
         inArray(s.status, Object.keys(FIXES) as (keyof typeof FIXES)[]),
       ),

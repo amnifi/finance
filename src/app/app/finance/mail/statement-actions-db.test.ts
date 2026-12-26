@@ -36,11 +36,13 @@ import {
 } from "@/lib/ids";
 import {
   checkOlderStatements,
+  deleteStatements,
   fixStatementEntry,
   recheckStatementAction,
   removeSecret,
   removeStatementSource,
   resolveStatementLine,
+  restoreStatements,
   retryStatement,
   saveSecret,
   saveStatementSource,
@@ -737,6 +739,107 @@ describe("checking older statements", () => {
   });
 });
 
+describe("deleting statements", () => {
+  const list = (person: Person, deleted = false) =>
+    listStatements(person.id, { limit: 10, offset: 0, deleted });
+  const gone = { ok: false, error: "That statement is gone." };
+
+  it("hides one everywhere, keeps its lines and transactions, and undoes it", async () => {
+    const person = await seedPerson();
+    const { id, line } = await seedChecked(person);
+    const lineId = await line();
+    const other = await seedStatement(person, null, "failed");
+    const books = () =>
+      db
+        .select()
+        .from(financeTransactions)
+        .where(eq(financeTransactions.userId, person.id));
+    const before = await books();
+
+    expect(await as(person, () => deleteStatements({ ids: [id] }))).toEqual({
+      ok: true,
+      data: { ids: [id], stillReading: 0 },
+    });
+    expect(await list(person)).toMatchObject({
+      total: 1,
+      statements: [{ id: other }],
+    });
+    expect(await list(person, true)).toMatchObject({
+      total: 1,
+      statements: [{ id }],
+    });
+    expect(await getStatement(person.id, id)).toBeNull();
+    expect(await as(person, () => recheckStatementAction(id))).toEqual(gone);
+    expect(
+      await as(person, () =>
+        resolveStatementLine({ lineId, action: "dismiss" }),
+      ),
+    ).toEqual(gone);
+    expect(await as(person, () => deleteStatements({ ids: [id] }))).toEqual(
+      gone,
+    );
+    expect(await books()).toEqual(before);
+    const lines = await db
+      .select()
+      .from(financeStatementLines)
+      .where(eq(financeStatementLines.statementId, id));
+    expect(lines.map((l) => l.id)).toEqual([lineId]);
+
+    expect(await as(person, () => restoreStatements({ ids: [id] }))).toEqual({
+      ok: true,
+      data: { ids: [id] },
+    });
+    expect((await list(person)).total).toBe(2);
+    expect(await getStatement(person.id, id)).not.toBeNull();
+    expect((await audits(person)).map((a) => a.action)).toEqual([
+      "finance.statement.deleted",
+      "finance.statement.restored",
+    ]);
+  });
+
+  it("deletes all but one still being read, and nobody else's", async () => {
+    const person = await seedPerson();
+    const stranger = await seedPerson();
+    const source = await seedSource(person);
+    const reading = await seedStatement(person, source, "reading");
+    const waiting = await seedStatement(person, source, "needs_password");
+    // Its mailbox was removed, so nothing will ever read it.
+    const stuck = await seedStatement(person, source, "reading", {
+      mailboxId: null,
+    });
+    const theirs = await seedStatement(stranger, null, "failed");
+
+    expect(
+      await as(person, () => deleteStatements({ ids: [reading] })),
+    ).toEqual({
+      ok: false,
+      error: "Still being read. Delete it once that finishes.",
+    });
+    expect(await as(person, () => deleteStatements({ ids: [theirs] }))).toEqual(
+      gone,
+    );
+    const result = await as(person, () => deleteStatements({ all: true }));
+    expect(result).toMatchObject({ ok: true, data: { stillReading: 1 } });
+    expect(result.ok && result.data?.ids.sort()).toEqual(
+      [waiting, stuck].sort(),
+    );
+    expect((await list(person)).statements.map((s) => s.id)).toEqual([reading]);
+    expect((await list(stranger)).total).toBe(1);
+    expect(await statementProblems(person.id)).toEqual([]);
+  });
+
+  it("isn't read again when its sender gets a password", async () => {
+    const person = await seedPerson();
+    const source = await seedSource(person);
+    const id = await seedStatement(person, source, "needs_password");
+    await as(person, () => deleteStatements({ ids: [id] }));
+    const secretId = await seedSecret(person);
+    await as(person, () => saveStatementSource({ id: source, secretId }));
+    expect(reads()).toEqual([]);
+    expect(await as(person, () => retryStatement({ id }))).toEqual(gone);
+  });
+});
+
 describe("retrying a statement", () => {
   it.each([
     "reading",
@@ -991,6 +1094,8 @@ describe("a request of the wrong shape", () => {
     ["removeStatementSource", removeStatementSource],
     ["checkOlderStatements", checkOlderStatements],
     ["retryStatement", retryStatement],
+    ["deleteStatements", deleteStatements],
+    ["restoreStatements", restoreStatements],
     ["recheckStatementAction", recheckStatementAction],
     ["resolveStatementLine", resolveStatementLine],
   ] as [string, (input: never) => Promise<unknown>][])(

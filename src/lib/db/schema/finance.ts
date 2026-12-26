@@ -870,6 +870,12 @@ export const financeStatements = pgTable(
       .default([])
       .notNull(),
     checkedAt: timestamp("checked_at", { withTimezone: true }),
+    /**
+     * When the owner deleted it. The row and its lines stay, hidden: the row
+     * keeps its mail from being read again, and balance checks and mail
+     * imports still go by what the bank's lines prove.
+     */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

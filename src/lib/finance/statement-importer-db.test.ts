@@ -2085,6 +2085,53 @@ describe("statements that can be read again", () => {
   });
 });
 
+describe("statements the owner deleted", () => {
+  const remove = (id: string) =>
+    db
+      .update(financeStatements)
+      .set({ deletedAt: new Date() })
+      .where(eq(financeStatements.id, id));
+
+  it("aren't recorded, adopted or read again by a later check", async () => {
+    const s = await setup("not-it");
+    mail();
+    await checkSource(s.source, null);
+    const [{ id }] = await db.select().from(financeStatements);
+    await readStatement(id);
+    await remove(id);
+    // Without its sender it would be taken over, were it not deleted.
+    await db
+      .delete(financeStatementSources)
+      .where(eq(financeStatementSources.id, s.source));
+    const added = await seedSource(s.owner, { secretId: s.secret });
+    queue.jobs.length = 0;
+
+    await checkSource(added, null);
+    await readStatement(id);
+
+    expect(jobsNamed("statement-read")).toEqual([]);
+    const rows = await db.select().from(financeStatements);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id, status: "needs_password" });
+    expect(rows[0].deletedAt).not.toBeNull();
+  });
+
+  it("aren't brought back by a copy of the same file", async () => {
+    const s = await setup("not-it");
+    const first = await readOne(s);
+    await remove(first);
+    // Its mailbox gone, a copy would otherwise take its place.
+    const other = { ...s, mailbox: await seedMailbox(s.owner) };
+    await db.delete(financeMailboxes).where(eq(financeMailboxes.id, s.mailbox));
+    await updateSecret(s.owner, s.secret, { value: PASSWORD });
+
+    const copy = await readOne(other);
+
+    expect((await statement(copy)).status).toBe("duplicate");
+    expect(await booksOf(s.owner)).toHaveLength(0);
+  });
+});
+
 describe("the hourly AI limit", () => {
   it("is waited out, not counted as a failure", async () => {
     const s = await setup();

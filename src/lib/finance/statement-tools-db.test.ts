@@ -75,6 +75,8 @@ const STATEMENT_TOOLS = [
   "check_older_statements",
   "retry_statement",
   "skip_statement",
+  "delete_statements",
+  "restore_statements",
   "recheck_statement",
   "resolve_statement_line",
   "fix_statement_entry",
@@ -1178,6 +1180,44 @@ describe("statement tools: writes reach their actions", () => {
     expect(await auditActions(person)).toContain("finance.statement.rechecked");
   });
 
+  it("deletes statements, lists them as deleted and restores them", async () => {
+    const person = await seedPerson();
+    const { statementId } = await seedChecked(person);
+    const other = await seedStatement(person, "failed");
+    expect(findTool("delete_statements")).toMatchObject({ destructive: true });
+    for (const input of [{}, { ids: [other], all: true }]) {
+      const refused = await call(person, "delete_statements", input);
+      expect(refused).toMatchObject({ error: true });
+    }
+
+    const card = await describeCall(
+      "delete_statements",
+      { ids: [statementId, other] },
+      person.id,
+    );
+    expect(card.details[0].value).toBe(
+      "Sample savings ··1234 · 2026-12-01 to 2026-12-31\nstatement.pdf · received 2026-12-02",
+    );
+
+    const read = async (name: string, input: Record<string, unknown>) =>
+      JSON.parse((await call(person, name, input)).content);
+    expect(await read("delete_statements", { ids: [other] })).toEqual({
+      ok: true,
+      deleted: 1,
+      stillReading: 0,
+    });
+    expect(await read("delete_statements", { all: true })).toMatchObject({
+      deleted: 1,
+    });
+    expect((await read("list_statements", {})).total).toBe(0);
+    expect((await read("list_statements", { deleted: true })).total).toBe(2);
+    expect(await read("restore_statements", { ids: [other] })).toEqual({
+      ok: true,
+      restored: 1,
+    });
+    expect((await read("list_statements", {})).statements[0].id).toBe(other);
+  });
+
   it("refuses another owner's ids in every tool", async () => {
     const owner = await seedPerson();
     const other = await seedPerson();
@@ -1197,6 +1237,8 @@ describe("statement tools: writes reach their actions", () => {
       ["delete_statement_source", { id: sourceId }],
       ["check_older_statements", { sourceId, sinceMonth: monthsAgo(3) }],
       ["retry_statement", { id: unreadId }],
+      ["delete_statements", { ids: [statementId] }],
+      ["delete_statements", { all: true }],
       ["recheck_statement", { id: statementId }],
       ["resolve_statement_line", { lineId, action: "dismiss" }],
     ] as const;

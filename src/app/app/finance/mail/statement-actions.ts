@@ -1,6 +1,15 @@
 "use server";
 
-import { and, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  or,
+} from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { AiUnavailableError } from "@/lib/ai/chat";
@@ -66,6 +75,8 @@ const SUBJECT_MAX = 100;
 const SENDER_MAX = 254;
 /** How far back "check older statements" goes. */
 const MONTHS_MAX = 24;
+/** How many statements one request may name; "all" has no limit. */
+const CHOICE_MAX = 5_000;
 
 const BAD_REQUEST =
   "That request wasn't understood. Reload the page and try again.";
@@ -134,6 +145,7 @@ async function markWaiting(
       and(
         eq(financeStatements.userId, ownerId),
         eq(financeStatements.status, status),
+        isNull(financeStatements.deletedAt),
         inArray(financeStatements.sourceId, sourceIds),
       ),
     )
@@ -156,12 +168,17 @@ async function findSource(ownerId: string, id: string) {
   return row;
 }
 
+/** One of the owner's statements, unless they deleted it. */
 async function findStatement(ownerId: string, id: string) {
   const [row] = await db
     .select()
     .from(financeStatements)
     .where(
-      and(eq(financeStatements.userId, ownerId), eq(financeStatements.id, id)),
+      and(
+        eq(financeStatements.userId, ownerId),
+        eq(financeStatements.id, id),
+        isNull(financeStatements.deletedAt),
+      ),
     );
   return row;
 }
@@ -565,6 +582,7 @@ export async function retryStatement(input: {
         and(
           eq(financeStatements.userId, ctx.ownerId),
           eq(financeStatements.id, statement.id),
+          isNull(financeStatements.deletedAt),
           notInArray(financeStatements.status, ["checked", "duplicate"]),
         ),
       )
@@ -657,6 +675,108 @@ export async function skipStatement(id: string): Promise<ActionResult> {
     );
   }
   return done();
+}
+
+/** Statements to delete or put back: these, or every one there is. */
+type StatementChoice = { ids: string[] } | { all: true };
+
+/** The choice as a filter on the owner's rows, or null if it isn't one. */
+function chosenStatements(ownerId: string, input: StatementChoice) {
+  if (!isObject(input)) return null;
+  const { ids, all } = input as { ids?: unknown; all?: unknown };
+  const mine = and(
+    eq(financeStatements.userId, ownerId),
+    ne(financeStatements.status, "duplicate"),
+  );
+  if (all === true && ids === undefined) return mine;
+  if (all !== undefined && all !== false) return null;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > CHOICE_MAX) {
+    return null;
+  }
+  return ids.every(isText)
+    ? and(mine, inArray(financeStatements.id, ids))
+    : null;
+}
+
+/**
+ * Takes statements off every screen. Their rows and lines stay, hidden, so the
+ * same mail isn't read again; no transaction or balance changes. One being
+ * read is left, and counted in `stillReading`.
+ */
+export async function deleteStatements(
+  input: StatementChoice,
+): Promise<ActionResult<{ ids: string[]; stillReading: number }>> {
+  const ctx = await authorize("finance.statement.delete");
+  if (!ctx) return refuse(ACCESS_DENIED_ERROR);
+  const chosen = chosenStatements(ctx.ownerId, input);
+  if (!chosen) return refuse(BAD_REQUEST);
+  const shown = and(chosen, isNull(financeStatements.deletedAt));
+  const deleted = await db
+    .update(financeStatements)
+    .set({ deletedAt: new Date() })
+    .where(
+      and(
+        shown,
+        // Nothing reads one whose mailbox or sender was removed.
+        or(
+          ne(financeStatements.status, "reading"),
+          isNull(financeStatements.mailboxId),
+          isNull(financeStatements.sourceId),
+        ),
+      ),
+    )
+    .returning({ id: financeStatements.id });
+  const left = await db
+    .select({ id: financeStatements.id })
+    .from(financeStatements)
+    .where(and(shown, eq(financeStatements.status, "reading")));
+  if (deleted.length === 0) {
+    return refuse(
+      left.length > 0
+        ? "Still being read. Delete it once that finishes."
+        : STATEMENT_GONE,
+    );
+  }
+  const ids = deleted.map((row) => row.id);
+  for (const id of ids) {
+    await audit(
+      ctx.user.id,
+      ctx.ownerId,
+      "finance.statement.deleted",
+      "finance_statement",
+      id,
+    );
+  }
+  revalidatePath("/app/finance", "layout");
+  return { ok: true, data: { ids, stillReading: left.length } };
+}
+
+/** Puts deleted statements back in the list, as they were. */
+export async function restoreStatements(
+  input: StatementChoice,
+): Promise<ActionResult<{ ids: string[] }>> {
+  const ctx = await authorize("finance.statement.restore");
+  if (!ctx) return refuse(ACCESS_DENIED_ERROR);
+  const chosen = chosenStatements(ctx.ownerId, input);
+  if (!chosen) return refuse(BAD_REQUEST);
+  const restored = await db
+    .update(financeStatements)
+    .set({ deletedAt: null })
+    .where(and(chosen, isNotNull(financeStatements.deletedAt)))
+    .returning({ id: financeStatements.id });
+  if (restored.length === 0) return refuse("No deleted statement to restore.");
+  const ids = restored.map((row) => row.id);
+  for (const id of ids) {
+    await audit(
+      ctx.user.id,
+      ctx.ownerId,
+      "finance.statement.restored",
+      "finance_statement",
+      id,
+    );
+  }
+  revalidatePath("/app/finance", "layout");
+  return { ok: true, data: { ids } };
 }
 
 /** Compares a checked statement's open lines with today's books. */
@@ -853,6 +973,9 @@ export async function resolveStatementLine(
   if (!isText(input.lineId)) return refuse(LINE_GONE);
   const line = await findLine(ctx.ownerId, input.lineId);
   if (!line) return refuse(LINE_GONE);
+  if (!(await findStatement(ctx.ownerId, line.statementId))) {
+    return refuse(STATEMENT_GONE);
+  }
 
   const action = "action" in input ? (input.action ?? null) : null;
   let transactionId: string | undefined;

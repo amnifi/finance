@@ -518,6 +518,34 @@ export function isReading({
   return status === "reading" && !mailboxRemoved;
 }
 
+/** Whether it can be deleted: not while something may still be reading it. */
+export function canDelete(
+  statement: Pick<StatementListItem, "status" | "mailboxRemoved" | "sourceId">,
+): boolean {
+  return !isReading(statement) || !statement.sourceId;
+}
+
+export const statementsText = (n: number) =>
+  n === 1 ? "1 statement" : `${n} statements`;
+
+/** What the toast says once statements are deleted. */
+export function deletedNotice(deleted: number, stillReading: number) {
+  return {
+    title:
+      deleted === 1 ? "Statement deleted" : `${deleted} statements deleted`,
+    ...(stillReading > 0 && {
+      description: `${statementsText(stillReading)} still being read ${stillReading === 1 ? "was" : "were"} left.`,
+    }),
+  };
+}
+
+/** One statement in words, to tell it from another of its account. */
+export const statementNamed = (
+  statement: Parameters<typeof statementTitle>[0] &
+    Pick<StatementListItem, "periodStart" | "periodEnd" | "receivedDay">,
+) =>
+  `${statementTitle(statement)}, ${periodText(statement.periodStart, statement.periodEnd) ?? `received ${formatDayWithYear(statement.receivedDay)}`}`;
+
 /** The words under a statement's name on Mail's Overview. */
 export function overviewDetail(
   problem: Pick<StatementProblem, "status" | "error" | "fix" | "sender"> & {
