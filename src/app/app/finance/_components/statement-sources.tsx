@@ -2,41 +2,36 @@
 
 import {
   CalendarSearch,
-  Mail,
   Pencil,
   Plus,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useId, useState, useTransition } from "react";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
+import { describeMailGroup, parseMailGroup } from "@/lib/finance/mail-query";
 import type {
   StatementListItem,
   StatementSourceView,
 } from "@/lib/finance/statement-queries";
+import { cn } from "@/lib/utils";
 import {
   checkOlderStatements,
   removeStatementSource,
   saveStatementSource,
 } from "../mail/statement-actions";
-import type { AccountChoice } from "./account-select";
-import {
-  AccountField,
-  FormDialog,
-  SelectField,
-  TextField,
-} from "./form-dialog";
-import { NEW_SECRET, type SecretOption, SecretPicker } from "./secret-form";
+import { FormDialog, SelectField } from "./form-dialog";
+import { NEW_STATEMENT_RULE_HREF, statementRuleHref } from "./mail-tabs";
 import { RefreshWhileReading } from "./statement-list";
 import {
   attempt,
   isReading,
   lastCheckedText,
   monthOptions,
-  sourceChanges,
   startNotice,
   watchAfterSave,
 } from "./statement-view";
@@ -45,31 +40,30 @@ import { useNeighbourFocus } from "./use-neighbour-focus";
 /** How long to look for a started check's first statement. */
 const WATCH_MS = 60_000;
 
-/** A sender as its row shows it. */
+/** A rule as its row shows it. */
 export type StatementSourceRow = Omit<StatementSourceView, "lastCheckedAt"> & {
   /** Formatted on the server, in the finance zone. */
   lastChecked: string | null;
 };
 
-type Choices = { accounts: AccountChoice[]; secrets: SecretOption[] };
-
-/** Who sends statements, which account each is for and what opens them. */
+/** Which mail carries statements, whose they are and what opens them. */
 export function StatementSources({
   sources,
-  accounts,
-  secrets,
   today,
   statements,
-}: Choices & {
+  checking,
+}: {
   sources: StatementSourceRow[];
   /** The statements listed below, to refresh while one is being read. */
   statements: Pick<StatementListItem, "id" | "status" | "mailboxRemoved">[];
   /** Today in India, `YYYY-MM-DD`. */
   today: string;
+  /** A rule was just saved, and its check has started. */
+  checking: boolean;
 }) {
   const { root, removing } = useNeighbourFocus(sources.map((s) => s.id));
   // A check just started has no row yet, so look for one for a while.
-  const [checks, setChecks] = useState(0);
+  const [checks, setChecks] = useState(checking ? 1 : 0);
   const [watching, setWatching] = useState(false);
   useEffect(() => {
     if (checks === 0) return;
@@ -85,31 +79,27 @@ export function StatementSources({
   }, [reading]);
 
   return (
-    <section
-      ref={root}
-      aria-labelledby="statement-senders"
-      className="space-y-2"
-    >
+    <section ref={root} aria-labelledby="statement-rules" className="space-y-2">
       <RefreshWhileReading statements={statements} watching={watching} />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="statement-senders" className="text-base font-semibold">
-          Senders
+        <h2 id="statement-rules" className="text-base font-semibold">
+          Statement rules
         </h2>
-        <SourceDialog
-          accounts={accounts}
-          secrets={secrets}
-          onChecking={watch}
-          trigger={
-            <Button data-fallback="" variant="outline" className="gap-1.5">
-              <Plus />
-              Add sender
-            </Button>
-          }
-        />
+        <Link
+          href={NEW_STATEMENT_RULE_HREF}
+          data-fallback=""
+          className={cn(
+            buttonVariants({ variant: "outline" }),
+            "gap-1.5 pointer-coarse:min-h-11",
+          )}
+        >
+          <Plus />
+          New rule
+        </Link>
       </div>
       {sources.length === 0 ? (
         <p className="text-sm text-muted-foreground text-pretty">
-          No senders yet. Add the address your bank sends statements from.
+          No rules yet. A rule says which bank emails carry your statement PDFs.
         </p>
       ) : (
         <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
@@ -117,8 +107,6 @@ export function StatementSources({
             <SourceRow
               key={source.id}
               source={source}
-              accounts={accounts}
-              secrets={secrets}
               today={today}
               onChecked={watch}
               onRemove={() => removing(source.id)}
@@ -132,19 +120,18 @@ export function StatementSources({
 
 function SourceRow({
   source,
-  accounts,
-  secrets,
   today,
   onChecked,
   onRemove,
-}: Choices & {
+}: {
   source: StatementSourceRow;
   today: string;
   onChecked: () => void;
   onRemove: () => void;
 }) {
   const [pending, startTransition] = useTransition();
-  const { sender } = source;
+  const { name } = source;
+  const group = parseMailGroup(source.conditions);
 
   function toggle(enabled: boolean) {
     startTransition(async () => {
@@ -156,10 +143,10 @@ function SourceRow({
         return;
       }
       if (watchAfterSave(enabled, result.data.started)) onChecked();
-      const notice = startNotice("sender", result.data.started, enabled);
+      const notice = startNotice("rule", result.data.started, enabled);
       toast.add({
         type: notice ? "info" : "success",
-        title: enabled ? "Sender turned on" : "Sender turned off",
+        title: enabled ? "Rule turned on" : "Rule turned off",
         description: notice ?? undefined,
         timeout: notice ? 10_000 : undefined,
       });
@@ -170,7 +157,12 @@ function SourceRow({
     <li data-row={source.id} className="space-y-2 px-4 py-3">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="text-sm font-semibold wrap-anywhere">{sender}</p>
+          <p className="text-sm font-semibold wrap-anywhere">{name}</p>
+          {group ? (
+            <p className="line-clamp-3 text-xs text-muted-foreground wrap-anywhere">
+              {describeMailGroup(group)}
+            </p>
+          ) : null}
           <p className="text-xs text-muted-foreground wrap-anywhere">
             {[
               source.accountName
@@ -184,7 +176,6 @@ function SourceRow({
               source.secretName
                 ? `Secret: ${source.secretName}`
                 : "No password",
-              source.subjectWords && `Subject has “${source.subjectWords}”`,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -209,7 +200,7 @@ function SourceRow({
         <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground pointer-coarse:min-h-11">
           {source.enabled ? "On" : "Off"}
           <Switch
-            aria-label={`Read statements from ${sender}`}
+            aria-label={`Read statements for ${name}`}
             checked={source.enabled}
             disabled={pending}
             onCheckedChange={toggle}
@@ -224,29 +215,23 @@ function SourceRow({
             onChecked={onChecked}
           />
         ) : null}
-        <SourceDialog
-          onChecking={onChecked}
-          source={source}
-          accounts={accounts}
-          secrets={secrets}
-          trigger={
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label={`Edit ${sender}`}
-              className="gap-1.5"
-            >
-              <Pencil />
-              Edit
-            </Button>
-          }
-        />
+        <Link
+          href={statementRuleHref(source.id)}
+          aria-label={`Edit ${name}`}
+          className={cn(
+            buttonVariants({ variant: "ghost", size: "sm" }),
+            "gap-1.5 pointer-coarse:min-h-11",
+          )}
+        >
+          <Pencil />
+          Edit
+        </Link>
         <ConfirmDialog
           trigger={
             <Button
               variant="ghost"
               size="sm"
-              aria-label={`Delete ${sender}`}
+              aria-label={`Delete ${name}`}
               className="gap-1.5 text-destructive"
             >
               <Trash2 />
@@ -254,10 +239,10 @@ function SourceRow({
             </Button>
           }
           tone="destructive"
-          title={<span className="wrap-anywhere">Delete {sender}?</span>}
-          description="Finance stops reading its statements. The statements already read stay."
+          title={<span className="wrap-anywhere">Delete “{name}”?</span>}
+          description="Finance stops reading statements for this rule. The statements already read stay."
           confirmLabel="Delete"
-          successMessage="Sender deleted"
+          successMessage="Rule deleted"
           action={() => {
             onRemove();
             return attempt(() => removeStatementSource(source.id));
@@ -265,109 +250,6 @@ function SourceRow({
         />
       </div>
     </li>
-  );
-}
-
-function SourceDialog({
-  trigger,
-  source,
-  accounts,
-  secrets,
-  onChecking,
-}: Choices & {
-  trigger: React.ReactElement;
-  source?: StatementSourceRow;
-  /** A save started a check, whose results are still to come. */
-  onChecking: () => void;
-}) {
-  const enabled = source?.enabled ?? true;
-  return (
-    <FormDialog
-      trigger={trigger}
-      icon={Mail}
-      tone="indigo"
-      title={source ? "Edit sender" : "Add a sender"}
-      description={
-        enabled
-          ? "The bank email that carries your statement PDF. Saving looks at the last 5 days only."
-          : "The bank email that carries your statement PDF."
-      }
-      submitLabel={source ? "Save" : "Add sender"}
-      successMessage={source ? "Sender saved" : "Sender added"}
-      action={async (formData) => {
-        const field = (name: string) => String(formData.get(name) ?? "");
-        if (field("secretId") === NEW_SECRET) {
-          return {
-            ok: false,
-            error: "Add the new secret first, or choose another.",
-          };
-        }
-        const changes = sourceChanges(source ?? null, {
-          sender: field("sender"),
-          subjectWords: field("subjectWords"),
-          accountId: field("accountId"),
-          secretId: field("secretId"),
-        });
-        if (!changes) return { ok: true };
-        const result = await attempt(() => saveStatementSource(changes));
-        if (!result.ok) return result;
-        const { started } = result.data;
-        if (watchAfterSave(enabled, started)) onChecking();
-        const notice = startNotice("sender", started, enabled);
-        // One message: a second toast would sit behind the first.
-        return { ok: true, notice: notice ?? undefined };
-      }}
-    >
-      <SourceFields source={source} accounts={accounts} secrets={secrets} />
-    </FormDialog>
-  );
-}
-
-/** Mounted while the dialog is open, so each opening starts from the saved. */
-function SourceFields({
-  source,
-  accounts,
-  secrets,
-}: Choices & { source?: StatementSourceRow }) {
-  const id = useId();
-  const [secretId, setSecretId] = useState(source?.secretId ?? "");
-  return (
-    <>
-      <TextField
-        id={`${id}-sender`}
-        name="sender"
-        label="From address or domain"
-        placeholder="statements@example.com"
-        defaultValue={source?.sender}
-        inputMode="email"
-        autoCapitalize="none"
-        maxLength={254}
-        required
-      />
-      <TextField
-        id={`${id}-subject`}
-        name="subjectWords"
-        label="Subject words (optional)"
-        hint="Only emails whose subject has these words."
-        placeholder="statement"
-        defaultValue={source?.subjectWords ?? ""}
-        maxLength={100}
-      />
-      <AccountField
-        id={`${id}-account`}
-        name="accountId"
-        label="Account"
-        accounts={accounts}
-        extra={[{ value: "", label: "Find it from the statement" }]}
-        defaultValue={source?.accountId ?? ""}
-      />
-      <SecretPicker
-        secrets={secrets}
-        value={secretId}
-        onChange={setSecretId}
-        emptyLabel="No password"
-      />
-    </>
   );
 }
 
@@ -388,7 +270,7 @@ function CheckOlderDialog({
         <Button
           variant="outline"
           size="sm"
-          aria-label={`Check older statements from ${source.sender}`}
+          aria-label={`Check older statements for ${source.name}`}
           className="gap-1.5"
         >
           <CalendarSearch />

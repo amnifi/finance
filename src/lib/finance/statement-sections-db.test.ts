@@ -154,9 +154,16 @@ async function setup() {
   await db.insert(appAccess).values({ userId: owner, app: "finance" });
   const savings = await account(owner, "1234", "savings");
   const source = newFinanceStatementSourceId();
-  await db
-    .insert(financeStatementSources)
-    .values({ id: source, userId: owner, sender: SENDER, accountId: savings });
+  await db.insert(financeStatementSources).values({
+    id: source,
+    userId: owner,
+    name: SENDER,
+    conditions: {
+      combinator: "and",
+      conditions: [{ field: "from", value: SENDER }],
+    },
+    accountId: savings,
+  });
   return { owner, person: row as Person, savings, source };
 }
 

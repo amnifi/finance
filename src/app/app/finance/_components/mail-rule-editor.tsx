@@ -1,34 +1,12 @@
 "use client";
 
-import {
-  ArrowLeft,
-  ChevronDown,
-  ExternalLink,
-  Search,
-  Trash2,
-} from "lucide-react";
+import { ArrowLeft, Search, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useMemo, useState, useTransition } from "react";
 import { StatusPill } from "@/components/brand/primitives";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { CopyButton } from "@/components/ui/copy-button";
 import { InlineAlert } from "@/components/ui/inline-alert";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,8 +19,6 @@ import type { MailImportState } from "@/lib/finance/mail-queries";
 import {
   buildGmailQuery,
   type MailGroup,
-  newRule,
-  parseMailGroup,
   ruleSenders,
   toAiShape,
 } from "@/lib/finance/mail-query";
@@ -65,6 +41,7 @@ import { MailAiPrompt } from "./mail-ai-prompt";
 import { MailMessageSheet } from "./mail-message-sheet";
 import { MailQueryBuilder } from "./mail-query-builder";
 import { describeImport, MailResults, REVIEW_HREF } from "./mail-results";
+import { Advanced, Ask, Step, startingQuery } from "./mail-rule-parts";
 import { type MailRuleOption, MODE_LABEL } from "./mail-rules-list";
 import { RULES_HREF } from "./mail-tabs";
 
@@ -85,13 +62,6 @@ const MODES: { mode: RuleMode; detail: string }[] = [
 const NEEDS_SENDER =
   "To add automatically, step 1 needs a From condition with your bank’s address or domain, such as hdfcbank.net. Without one, anyone’s email could change your balances.";
 
-function startingQuery(rule: MailRuleOption | null): MailGroup {
-  const group = rule ? parseMailGroup(rule.conditions) : null;
-  return group
-    ? { ...group, id: "root" }
-    : { type: "group", id: "root", combinator: "and", children: [newRule()] };
-}
-
 /**
  * A whole rule on one page: its name, which emails it takes, a look at what
  * that matches, and what happens to new ones. One Save stores all of it.
@@ -109,14 +79,16 @@ export function MailRuleEditor({
   const router = useRouter();
   const nameId = useId();
   const [name, setName] = useState(rule?.name ?? "");
-  const [query, setQuery] = useState<MailGroup>(() => startingQuery(rule));
+  const [query, setQuery] = useState<MailGroup>(() =>
+    startingQuery(rule?.conditions),
+  );
   const [mode, setMode] = useState<RuleMode>(rule ? modeOf(rule) : "review");
   const gmailQuery = useMemo(() => buildGmailQuery(query), [query]);
   /** What is stored, to tell what a save still has to write. */
   const [saved, setSaved] = useState(() => ({
     id: rule?.id ?? null,
     name: rule?.name ?? "",
-    gmailQuery: rule ? buildGmailQuery(startingQuery(rule)) : "",
+    gmailQuery: rule ? buildGmailQuery(startingQuery(rule?.conditions)) : "",
     mode: rule ? modeOf(rule) : ("off" as RuleMode),
   }));
   const [saving, startSave] = useTransition();
@@ -356,114 +328,6 @@ export function MailRuleEditor({
         onConfirm={() => router.push(RULES_HREF)}
       />
     </div>
-  );
-}
-
-function Step({
-  number,
-  title,
-  children,
-}: {
-  number: number;
-  title: string;
-  children: React.ReactNode;
-}) {
-  const id = `rule-step-${number}`;
-  return (
-    <section aria-labelledby={id} className="surface rounded-2xl p-4 sm:p-5">
-      <h2 id={id} className="mb-4 text-base font-semibold tracking-tight">
-        {number}. {title}
-      </h2>
-      <div className="space-y-4">{children}</div>
-    </section>
-  );
-}
-
-function Ask({
-  open,
-  onOpenChange,
-  title,
-  body,
-  cancel,
-  action,
-  onConfirm,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  title: string;
-  body: string;
-  cancel: string;
-  action: string;
-  onConfirm: () => void;
-}) {
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{body}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{cancel}</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={() => {
-              onOpenChange(false);
-              onConfirm();
-            }}
-          >
-            {action}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
-
-/** The Gmail search the conditions become, for people who know its syntax. */
-function Advanced({
-  gmailQuery,
-  mailboxes,
-}: {
-  gmailQuery: string;
-  mailboxes: MailboxOption[];
-}) {
-  const account = mailboxes.find((m) => m.status === "active");
-  return (
-    <Collapsible>
-      <CollapsibleTrigger className="group/adv inline-flex min-h-9 items-center gap-1 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none pointer-coarse:min-h-11">
-        Advanced
-        <ChevronDown className="size-3.5 transition-transform group-data-[panel-open]/adv:rotate-180" />
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="mt-1 space-y-2 rounded-xl bg-muted/50 p-3">
-          <p className="text-xs text-muted-foreground">
-            These conditions as a Gmail search:
-          </p>
-          <code className="block font-mono text-xs/relaxed whitespace-pre-wrap break-all">
-            {gmailQuery || "(no conditions yet)"}
-          </code>
-          {gmailQuery ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <CopyButton value={gmailQuery} label="Copy" />
-              {account ? (
-                <a
-                  href={`https://mail.google.com/mail/u/${encodeURIComponent(account.email)}/#search/${encodeURIComponent(gmailQuery)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={cn(
-                    buttonVariants({ variant: "ghost", size: "sm" }),
-                    "gap-1.5 pointer-coarse:min-h-11",
-                  )}
-                >
-                  Open in Gmail
-                  <ExternalLink />
-                </a>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
   );
 }
 

@@ -86,9 +86,16 @@ async function seed(
     ? (await createSecret(owner, { name: "Bank", value: password })).id
     : null;
   const sourceId = newFinanceStatementSourceId();
-  await db
-    .insert(financeStatementSources)
-    .values({ id: sourceId, userId: owner, sender: SENDER, secretId });
+  await db.insert(financeStatementSources).values({
+    id: sourceId,
+    userId: owner,
+    name: SENDER,
+    conditions: {
+      combinator: "and",
+      conditions: [{ field: "from", value: SENDER }],
+    },
+    secretId,
+  });
   const id = newFinanceStatementId();
   await db.insert(financeStatements).values({
     id,

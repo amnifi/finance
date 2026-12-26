@@ -101,6 +101,7 @@ import {
 } from "@/lib/finance/cycle";
 import { semanticMatches } from "@/lib/finance/embedding-store";
 import { listFailedMail, listMailQueries } from "@/lib/finance/mail-queries";
+import { describeMailGroup, parseMailGroup } from "@/lib/finance/mail-query";
 import {
   listMailSyncRuns,
   mailAutomationStatus,
@@ -2390,7 +2391,7 @@ export async function describeCall(
     }
   }
   if (name.includes("secret") || name.includes("statement")) {
-    // The approval card names passwords, senders, statements and lines.
+    // The approval card names passwords, rules, statements and lines.
     for (const [key, value] of await statementCardNames(ownerId, input)) {
       names.set(key, value);
     }
@@ -2434,6 +2435,10 @@ export async function describeCall(
   const named = (value: string) => names.get(value) ?? (path(value) || value);
   const show = (key: string, value: unknown): string => {
     if (value === null) return "none";
+    if (key === "conditions" && name === "save_statement_source") {
+      const group = parseMailGroup(value);
+      return group ? describeMailGroup(group) : "none that can be used";
+    }
     if (Array.isArray(value)) return value.map((v) => show(key, v)).join("\n");
     if (typeof value === "string" && (key === "id" || /Id$|^ids$/.test(key))) {
       // A statement tool's card never shows a bare id.

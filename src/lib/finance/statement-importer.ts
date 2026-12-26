@@ -1,5 +1,5 @@
 /**
- * Statement mail to compared lines: finds the PDFs a sender's mail carries,
+ * Statement mail to compared lines: finds the PDFs a rule's mail carries,
  * reads each one, and writes what it says beside the books. Runs in the
  * worker. A line the books lack becomes a `needs_review` transaction, which
  * moves no balance until the owner confirms it.
@@ -56,7 +56,7 @@ import {
   type ImportDraft,
   loadDraftContext,
 } from "./import-draft";
-import { ruleToGmail, senderNamed } from "./mail-query";
+import { senderNamed } from "./mail-query";
 import { enqueueStatementRead } from "./mail-queue";
 import { MailboxNeedsReauthError, mailboxAccessToken } from "./mailboxes";
 import { financeDayKey } from "./model";
@@ -78,11 +78,15 @@ import {
   filePassword,
   gmailProblem,
   pdfProblem,
-  senderOf,
   statementFile,
 } from "./statement-file";
 import type { BookRow, LineMatch } from "./statement-match";
 import { readPdf } from "./statement-pdf";
+import {
+  parseStatementRule,
+  statementSearch,
+  statementSenders,
+} from "./statement-rule";
 import {
   quietStatement,
   type StatementSection,
@@ -114,18 +118,13 @@ const MASKED = /[*\u2022]|x{4,}|xx+\d|\dxx+/i;
 
 // ---------------------------------------------------------------- checking
 
-/**
- * The Gmail search for a sender's statement mail. What the owner typed goes
- * through `ruleToGmail`, so it stays a value and never becomes an operator.
- */
+/** The Gmail search for a rule's statement mail; null if it isn't valid. */
 function statementQuery(
   source: FinanceStatementSource,
   since: string | null,
 ): string | null {
-  const term = (field: "from" | "subject", value: string) =>
-    ruleToGmail({ type: "rule", id: "", field, negate: false, value });
-  const from = term("from", senderOf(source));
-  if (!from) return null;
+  const rule = parseStatementRule(source.conditions);
+  if (!rule.ok) return null;
 
   let window = "newer_than:5d";
   if (since !== null) {
@@ -135,23 +134,16 @@ function statementQuery(
     // Seconds, not a date: Gmail reads a date in its own zone, not India's.
     window = `after:${start.getTime() / 1000}`;
   }
-  return [
-    from,
-    "has:attachment filename:pdf",
-    ...(source.subjectWords ?? "")
-      .split(/\s+/)
-      .flatMap((word) => term("subject", word) ?? []),
-    window,
-  ].join(" ");
+  return `${statementSearch(rule.group)} ${window}`;
 }
 
-/** What one check of a sender has done, across mailboxes. */
+/** What one check of a rule has done, across mailboxes. */
 type Check = {
   source: FinanceStatementSource;
   query: string;
   /** How many more statements this run may record. */
   room: number;
-  /** Rows taken over from a removed sender or mailbox. */
+  /** Rows taken over from a removed rule or mailbox. */
   adopted: string[];
   /** The class of the last failure, or null. */
   failure: string | null;
@@ -160,13 +152,12 @@ type Check = {
 const failureClass = (error: unknown) =>
   error instanceof Error ? error.name : "unknown";
 
-/** A row still to be checked: not the copy of another, and not skipped. */
-const unfinished = notInArray(financeStatements.status, [
-  "checked",
-  "duplicate",
-  "skipped",
-]);
-/** A row whose sender or mailbox was removed: nothing can read it. */
+/** A row still to be checked: no copy of another, not skipped or deleted. */
+const unfinished = and(
+  notInArray(financeStatements.status, ["checked", "duplicate", "skipped"]),
+  isNull(financeStatements.deletedAt),
+);
+/** A row whose rule or mailbox was removed: nothing can read it. */
 const orphaned = or(
   isNull(financeStatements.mailboxId),
   isNull(financeStatements.sourceId),
@@ -231,7 +222,10 @@ async function record(
   const { source } = check;
   const message = await getGmailMessage(token, messageId);
   const from = message.verifiedFrom;
-  if (!from || !senderNamed(from, [senderOf(source)])) return true;
+  // Whatever else the rule matched, only the addresses it names are trusted.
+  if (!from || !senderNamed(from, statementSenders(source.conditions))) {
+    return true;
+  }
   const pdfs = message.attachments.filter(
     (a) =>
       a.mimeType === "application/pdf" || /\.pdf$/i.test(a.filename.trim()),
@@ -301,7 +295,7 @@ async function collect(check: Check, mailbox: FinanceMailbox): Promise<void> {
   }
 }
 
-/** Says on the sender how its check went, leaving `updatedAt` alone. */
+/** Says on the rule how its check went, leaving `updatedAt` alone. */
 async function checkFinished(
   source: FinanceStatementSource,
   problem: string | null,
@@ -327,7 +321,7 @@ const CHECK_FAILED =
   "Some statement mail couldn't be checked. Check again later; if it keeps happening, reconnect the Gmail account.";
 
 /**
- * Searches every connected mailbox for a sender's statements and queues each
+ * Searches every connected mailbox for a rule's statements and queues each
  * new one. `since` is a start day (or month) in India; null looks at the last
  * few days.
  */
@@ -345,7 +339,7 @@ export async function checkSource(
   if (!query) {
     return checkFinished(
       source,
-      "This sender can't be searched for. Edit its address.",
+      "This rule can't be searched for. Edit its conditions.",
     );
   }
 
@@ -384,12 +378,13 @@ export async function checkSource(
     .where(
       and(
         eq(financeStatements.userId, source.userId),
-        // An adopted row's sender may not be the one being checked.
+        // An adopted row's rule may not be the one being checked.
         or(
           eq(financeStatements.sourceId, source.id),
           inArray(financeStatements.id, check.adopted),
         ),
         eq(financeStatements.status, "reading"),
+        isNull(financeStatements.deletedAt),
       ),
     );
   for (const { id } of waiting) await enqueueStatementRead(id);
@@ -408,11 +403,12 @@ export async function checkSource(
 
 // ----------------------------------------------------------------- reading
 
-/** A row that may still be read: every status but these two. */
+/** A row that may still be read: every status but these two, not deleted. */
 const readable = (statement: FinanceStatement) =>
   and(
     eq(financeStatements.id, statement.id),
     eq(financeStatements.userId, statement.userId),
+    isNull(financeStatements.deletedAt),
     notInArray(financeStatements.status, ["checked", "duplicate"]),
   );
 
@@ -423,7 +419,7 @@ async function settle(
   reading: StatementReading | null = null,
 ): Promise<void> {
   // The account is left alone: until a statement is checked, the one on it is
-  // the owner's answer, and it outranks the sender's.
+  // the owner's answer, and it outranks the rule's.
   await db
     .update(financeStatements)
     .set({ status, error, reading })
@@ -463,7 +459,7 @@ export async function readStatement(
     .from(financeStatements)
     .where(eq(financeStatements.id, statementId))
     .limit(1);
-  if (!statement) return;
+  if (!statement || statement.deletedAt) return;
   if (["checked", "duplicate", "skipped"].includes(statement.status)) return;
   try {
     await read(statement);
@@ -525,12 +521,12 @@ async function read(statement: FinanceStatement): Promise<void> {
         eq(financeAccounts.currency, "INR"),
       ),
     );
-  // One the owner chose for this statement, the sender's account, or the one
+  // One the owner chose for this statement, the rule's account, or the one
   // the statement names. Looked up among the owner's own.
   const named = several
     ? onlyAccount(accounts, section.last4)
     : findStatementAccount(pdf.lines, accounts);
-  // The sender's account says nothing of which part of the PDF is its own.
+  // The rule's account says nothing of which part of the PDF is its own.
   const accountId =
     statement.accountId ?? (several ? named : (source.accountId ?? named));
   const account = accounts.find((a) => a.id === accountId);
@@ -548,10 +544,10 @@ async function read(statement: FinanceStatement): Promise<void> {
     return settle(
       statement,
       "needs_account",
-      "Couldn't tell which account this statement is for. Choose the account for this sender.",
+      "Couldn't tell which account this statement is for. Choose the account for this rule.",
     );
   }
-  // Two accounts at one bank mail from one address: the sender's choice must
+  // Two accounts at one bank mail from one address: the rule's choice must
   // not put one account's statement on the other. Cards on one bill are one.
   const other = accounts.find((a) => a.id === named);
   if (
@@ -564,7 +560,7 @@ async function read(statement: FinanceStatement): Promise<void> {
     return settle(
       statement,
       "needs_account",
-      `This statement is for ${say(other)}, but its sender is set to ${say(account)}. Choose the account for this statement, or change it on the sender.`,
+      `This statement is for ${say(other)}, but its rule is set to ${say(account)}. Choose the account for this statement, or change it on the rule.`,
     );
   }
 
@@ -652,12 +648,13 @@ async function addSections(
         eq(financeStatements.partId, partId),
         ne(financeStatements.section, 0),
         eq(financeStatements.status, "reading"),
+        isNull(financeStatements.deletedAt),
       ),
     );
   for (const { id } of waiting) await enqueueStatementRead(id);
 }
 
-/** Whether the owner skipped this account in another PDF of the sender. */
+/** Whether the owner skipped this account in another PDF of the rule. */
 async function skippedBefore(
   statement: FinanceStatement,
   label: string | null,
@@ -706,6 +703,7 @@ async function claimFile(
       status: financeStatements.status,
       mailboxId: financeStatements.mailboxId,
       sourceId: financeStatements.sourceId,
+      deletedAt: financeStatements.deletedAt,
     })
     .from(financeStatements)
     .where(
@@ -718,8 +716,11 @@ async function claimFile(
     )
     .limit(1);
   if (other) {
+    // A copy of one the owner deleted mustn't bring it back.
     const stuck =
-      other.status !== "checked" && !(other.mailboxId && other.sourceId);
+      !other.deletedAt &&
+      other.status !== "checked" &&
+      !(other.mailboxId && other.sourceId);
     if (!stuck) return duplicate();
     // The kept copy can't be read any more, so this one takes its place.
     await db
@@ -1145,7 +1146,8 @@ async function resolveLines(
 
 /**
  * Locks the statement, then its accounts, so two statements of one account
- * can't both add a payment. Returns the status found under the lock.
+ * can't both add a payment. Returns the status found under the lock, or null
+ * when the statement is gone or deleted.
  */
 async function lock(
   tx: Tx,
@@ -1159,6 +1161,7 @@ async function lock(
       and(
         eq(financeStatements.id, statement.id),
         eq(financeStatements.userId, statement.userId),
+        isNull(financeStatements.deletedAt),
       ),
     )
     .for("update");
@@ -1274,6 +1277,7 @@ async function checkedStatement(ownerId: string, statementId: string) {
       and(
         eq(financeStatements.id, statementId),
         eq(financeStatements.userId, ownerId),
+        isNull(financeStatements.deletedAt),
       ),
     );
   if (statement?.status !== "checked") return null;

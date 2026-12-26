@@ -782,9 +782,9 @@ export const financeStatementSources = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    sender: text("sender").notNull(),
-    /** Words the subject must contain, when one sender sends other mail too. */
-    subjectWords: text("subject_words"),
+    name: text("name").notNull(),
+    /** Which mail it takes, as a mail rule stores it (`parseStatementRule`). */
+    conditions: jsonb("conditions").$type<AiMailCondition>().notNull(),
     accountId: text("account_id").references(() => financeAccounts.id, {
       onDelete: "cascade",
     }),
@@ -870,6 +870,12 @@ export const financeStatements = pgTable(
       .default([])
       .notNull(),
     checkedAt: timestamp("checked_at", { withTimezone: true }),
+    /**
+     * When the owner deleted it. The row and its lines stay, hidden: the row
+     * keeps its mail from being read again, and balance checks and mail
+     * imports still go by what the bank's lines prove.
+     */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

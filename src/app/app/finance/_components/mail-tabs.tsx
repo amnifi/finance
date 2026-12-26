@@ -10,6 +10,8 @@ export const MAIL_HREF = "/app/finance/mail" as Route;
 export const RULES_HREF = "/app/finance/mail/rules" as Route;
 export const NEW_RULE_HREF = "/app/finance/mail/rules/new" as Route;
 export const STATEMENTS_HREF = "/app/finance/mail/statements" as Route;
+export const NEW_STATEMENT_RULE_HREF =
+  "/app/finance/mail/statements/rules/new" as Route;
 export const SECRETS_HREF = "/app/finance/mail/secrets" as Route;
 export const HISTORY_HREF = "/app/finance/mail/history" as Route;
 export const PROBLEMS_HREF = "/app/finance/mail/history?show=problems" as Route;
@@ -20,6 +22,10 @@ export function ruleHref(id: string): Route {
 
 export function statementHref(id: string): Route {
   return `${STATEMENTS_HREF}/${encodeURIComponent(id)}` as Route;
+}
+
+export function statementRuleHref(id: string): Route {
+  return `${STATEMENTS_HREF}/rules/${encodeURIComponent(id)}` as Route;
 }
 
 const TABS = [

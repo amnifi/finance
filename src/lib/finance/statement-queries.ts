@@ -1,5 +1,5 @@
 /**
- * What the pages and tools read about statement senders and statements. No
+ * What the pages and tools read about statement rules and statements. No
  * read here returns a password, or anything about one but its name. Amounts
  * are minor units.
  */
@@ -12,6 +12,7 @@ import {
   eq,
   inArray,
   isNotNull,
+  isNull,
   ne,
   type SQL,
   sql,
@@ -30,6 +31,7 @@ import {
 } from "@/lib/db/schema/finance";
 import { loadCoverView } from "./balance-check";
 import type { CoverView } from "./balance-cover";
+import type { AiMailCondition } from "./mail-query";
 import { financeDayKey } from "./model";
 import { poolMembersOf } from "./settlement-link";
 import { asFixLine, type FixSuggestion, suggestFixes } from "./statement-fix";
@@ -44,8 +46,9 @@ const PROBLEMS_MAX = 50;
 
 export type StatementSourceView = {
   id: string;
-  sender: string;
-  subjectWords: string | null;
+  name: string;
+  /** Which mail it takes (`parseStatementRule`). */
+  conditions: AiMailCondition;
   /** Null: the account is found from each statement. */
   accountId: string | null;
   accountName: string | null;
@@ -53,7 +56,7 @@ export type StatementSourceView = {
   secretId: string | null;
   secretName: string | null;
   enabled: boolean;
-  /** When a check of this sender's mail last finished. */
+  /** When a check of this rule's mail last finished. */
   lastCheckedAt: Date | null;
   /** What that check couldn't do, in words for the owner. */
   lastError: string | null;
@@ -66,8 +69,8 @@ export async function listStatementSources(
   return db
     .select({
       id: s.id,
-      sender: s.sender,
-      subjectWords: s.subjectWords,
+      name: s.name,
+      conditions: s.conditions,
       accountId: s.accountId,
       accountName: financeAccounts.name,
       accountLast4: financeAccounts.last4,
@@ -81,7 +84,7 @@ export async function listStatementSources(
     .leftJoin(financeAccounts, eq(financeAccounts.id, s.accountId))
     .leftJoin(financeSecrets, eq(financeSecrets.id, s.secretId))
     .where(eq(s.userId, ownerId))
-    .orderBy(asc(s.sender), asc(s.createdAt));
+    .orderBy(asc(s.name), asc(s.createdAt));
 }
 
 /** How many of a statement's lines came out each way. */
@@ -98,9 +101,9 @@ export type StatementCounts = Record<
 
 export type StatementListItem = {
   id: string;
-  /** Null once the sender was removed. */
+  /** Null once the rule was removed. */
   sourceId: string | null;
-  sender: string | null;
+  ruleName: string | null;
   status: FinanceStatementStatus;
   error: string | null;
   fileName: string;
@@ -148,7 +151,7 @@ function statementRows(where: SQL | undefined, limit: number, offset: number) {
       id: s.id,
       sourceId: s.sourceId,
       mailboxId: s.mailboxId,
-      sender: financeStatementSources.sender,
+      ruleName: financeStatementSources.name,
       status: s.status,
       error: s.error,
       fileName: s.fileName,
@@ -219,28 +222,41 @@ function listItem({
   };
 }
 
-/** A duplicate is the same file as a statement already shown. */
-const shownTo = (ownerId: string) =>
+/**
+ * A duplicate is the same file as a statement already shown. One the owner
+ * deleted shows only in the list of those.
+ */
+const shownTo = (ownerId: string, deleted = false) =>
   and(
     eq(financeStatements.userId, ownerId),
     ne(financeStatements.status, "duplicate"),
+    deleted
+      ? isNotNull(financeStatements.deletedAt)
+      : isNull(financeStatements.deletedAt),
   );
 
-/** Newest first. `total` counts every statement the pages of this list hold. */
+/**
+ * Newest first. `total` counts every statement the pages of this list hold.
+ * `deleted` lists the ones the owner deleted instead.
+ */
 export async function listStatements(
   ownerId: string,
-  { limit, offset }: { limit: number; offset: number },
+  {
+    limit,
+    offset,
+    deleted = false,
+  }: { limit: number; offset: number; deleted?: boolean },
 ): Promise<{ statements: StatementListItem[]; total: number }> {
   const [rows, [{ total }]] = await Promise.all([
     statementRows(
-      shownTo(ownerId),
+      shownTo(ownerId, deleted),
       Math.min(Math.max(Math.trunc(limit) || 0, 1), LIST_MAX),
       Math.max(Math.trunc(offset) || 0, 0),
     ),
     db
       .select({ total: count() })
       .from(financeStatements)
-      .where(shownTo(ownerId)),
+      .where(shownTo(ownerId, deleted)),
   ]);
   const statements = await Promise.all(
     rows.map(async (row) => {
@@ -375,7 +391,7 @@ async function shortTransactions(
   return find;
 }
 
-/** Null when the owner has no such statement, or it is a duplicate. */
+/** Null when the owner has no such statement, deleted it, or it is a duplicate. */
 export async function getStatement(
   ownerId: string,
   id: string,
@@ -474,7 +490,7 @@ export async function getStatement(
 
 /** What to do about each status that waits on the owner. */
 const FIXES = {
-  needs_password: "Choose or update the saved password for this sender.",
+  needs_password: "Choose or update the saved password for this rule.",
   needs_account: "Choose which account this statement is for.",
   unreadable: "Try reading it again, or check this statement by hand.",
   not_balanced:
@@ -485,7 +501,7 @@ const FIXES = {
 export type StatementProblem = {
   id: string;
   sourceId: string;
-  sender: string;
+  ruleName: string;
   status: keyof typeof FIXES;
   /** What went wrong. */
   error: string | null;
@@ -499,7 +515,7 @@ export type StatementProblem = {
 };
 
 /**
- * Statements waiting on the owner, newest first. One whose sender or mailbox
+ * Statements waiting on the owner, newest first. One whose rule or mailbox
  * was removed has no fix here: only a later check of its mail can take it over.
  */
 export async function statementProblems(
@@ -510,7 +526,7 @@ export async function statementProblems(
     .select({
       id: s.id,
       sourceId: financeStatementSources.id,
-      sender: financeStatementSources.sender,
+      ruleName: financeStatementSources.name,
       status: s.status,
       error: s.error,
       fileName: s.fileName,
@@ -528,6 +544,7 @@ export async function statementProblems(
     .where(
       and(
         eq(s.userId, ownerId),
+        isNull(s.deletedAt),
         isNotNull(s.mailboxId),
         inArray(s.status, Object.keys(FIXES) as (keyof typeof FIXES)[]),
       ),

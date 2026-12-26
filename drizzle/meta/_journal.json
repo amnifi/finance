@@ -505,6 +505,20 @@
       "when": 1798222246432,
       "tag": "0071_check_adjustments",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1798280902526,
+      "tag": "0072_statement_deleted",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1798282008858,
+      "tag": "0073_statement_rules",
+      "breakpoints": true
     }
   ]
 }

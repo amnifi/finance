@@ -6,7 +6,7 @@
  * Nothing here logs a caught error or passes one on: it could quote the file.
  */
 
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { financeStatements } from "@/lib/db/schema/finance";
 import {
@@ -65,6 +65,7 @@ export async function statementPage(
         eq(financeStatements.id, statementId),
         eq(financeStatements.userId, ownerId),
         ne(financeStatements.status, "duplicate"),
+        isNull(financeStatements.deletedAt),
       ),
     );
   if (!statement) return refuse(404, "This statement wasn't found.");

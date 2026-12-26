@@ -39,6 +39,7 @@ import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
 import { SECRETS_HREF, STATEMENTS_HREF } from "./mail-tabs";
 import { type SecretOption, SecretPicker } from "./secret-form";
+import { DeleteStatement } from "./statement-delete";
 import { BooksOnlyRow, KeptEntries } from "./statement-entry-fix";
 import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
 import { StatementPages } from "./statement-pages";
@@ -49,6 +50,7 @@ import {
   BOOKS_ONLY_ID,
   balanceLabels,
   booksText,
+  canDelete,
   confirmMove,
   effectText,
   fixFor,
@@ -63,6 +65,7 @@ import {
   retryBlocked,
   reviewHref,
   sidedAmount,
+  statementNamed,
   statementTitle,
 } from "./statement-view";
 
@@ -80,7 +83,7 @@ export function StatementDetailView({
 }: {
   aiReady: boolean;
   statement: StatementDetail;
-  /** Null once the sender was removed. */
+  /** Null once the rule was removed. */
   source: StatementSourceView | null;
   accounts: AccountChoice[];
   secrets: SecretOption[];
@@ -168,7 +171,7 @@ export function StatementDetailView({
           {[
             periodText(statement.periodStart, statement.periodEnd),
             statement.fileName,
-            statement.sender,
+            statement.ruleName,
             `Received ${formatDayWithYear(statement.receivedDay)}`,
           ]
             .filter(Boolean)
@@ -179,6 +182,13 @@ export function StatementDetailView({
           type={accounts.find((a) => a.id === statement.accountId)?.type}
         />
         {checked ? <CheckAgain id={statement.id} /> : null}
+        {canDelete(statement) ? (
+          <DeleteStatement
+            statement={statement}
+            named={statementNamed(statement)}
+            onPage
+          />
+        ) : null}
       </section>
 
       {isReading(statement) ? (
@@ -466,7 +476,7 @@ function Problem({
         <p className="text-xs text-muted-foreground text-pretty">
           This choice counts for this statement only.
           {unknown
-            ? " Skipping also skips this account in the sender’s other statements."
+            ? " Skipping also skips this account in the rule’s other statements."
             : ""}
         </p>
       ) : null}
@@ -480,7 +490,7 @@ function Problem({
               retryBlocked(fix, {
                 secretId,
                 accountId,
-                senderSecretId: source?.secretId ?? null,
+                ruleSecretId: source?.secretId ?? null,
               })
             }
             onClick={() =>

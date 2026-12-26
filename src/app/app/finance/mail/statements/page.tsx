@@ -9,13 +9,7 @@ import { MailTabs } from "../../_components/mail-tabs";
 import { StatementList } from "../../_components/statement-list";
 import { StatementSources } from "../../_components/statement-sources";
 import { pageNumber } from "../../_components/statement-view";
-import {
-  loadMailboxes,
-  loadSecrets,
-  loadStatementAccounts,
-  loadStatementSources,
-  requireMailOwner,
-} from "../data";
+import { loadMailboxes, loadStatementSources, requireMailOwner } from "../data";
 
 export const metadata: Metadata = { title: "Statements" };
 
@@ -27,18 +21,16 @@ export default async function FinanceMailStatementsPage({
   searchParams,
 }: PageProps<"/app/finance/mail/statements">) {
   const ownerId = await requireMailOwner();
-  const page = pageNumber((await searchParams).page);
-  const [sources, { statements, total }, secrets, accounts, { mailboxes }] =
-    await Promise.all([
-      loadStatementSources(ownerId),
-      listStatements(ownerId, {
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
-      }),
-      loadSecrets(ownerId),
-      loadStatementAccounts(ownerId),
-      loadMailboxes(ownerId),
-    ]);
+  const query = await searchParams;
+  const page = pageNumber(query.page);
+  const [sources, { statements, total }, { mailboxes }] = await Promise.all([
+    loadStatementSources(ownerId),
+    listStatements(ownerId, {
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    }),
+    loadMailboxes(ownerId),
+  ]);
   const hasGmail = mailboxes.some((m) => m.status === "active");
   const last = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (page > last) redirect(`/app/finance/mail/statements?page=${last}`);
@@ -65,10 +57,9 @@ export default async function FinanceMailStatementsPage({
       )}
       <StatementSources
         sources={sources}
-        accounts={accounts}
-        secrets={secrets.map(({ id, name }) => ({ id, name }))}
         today={financeDayKey(new Date())}
         statements={statements}
+        checking={query.checking === "1"}
       />
       <StatementList
         statements={statements}

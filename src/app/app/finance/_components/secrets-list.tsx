@@ -40,7 +40,7 @@ export function SecretsList({ secrets }: { secrets: SecretRow[] }) {
         <EmptyState
           icon={KeyRound}
           title="No secrets yet"
-          description="Save the password your bank puts on its statement PDFs, then choose it for that sender under Statements."
+          description="Save the password your bank puts on its statement PDFs, then choose it for that bank’s rule under Statements."
         />
       ) : (
         <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
@@ -58,7 +58,7 @@ export function SecretsList({ secrets }: { secrets: SecretRow[] }) {
                 <p className="text-xs text-muted-foreground wrap-anywhere">
                   {secret.usedBy.length > 0
                     ? `Used by ${secret.usedBy.join(", ")}`
-                    : "Not used by any sender"}
+                    : "Not used by any rule"}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {secret.lastUsed

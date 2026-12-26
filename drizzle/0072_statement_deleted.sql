@@ -1,0 +1,1 @@
+ALTER TABLE "finance_statements" ADD COLUMN "deleted_at" timestamp with time zone;
