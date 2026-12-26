@@ -44,6 +44,9 @@ export const READ_TOOL_NAMES: readonly string[] = [
   "admin_list_families",
   "admin_list_user_apps",
   "admin_get_signup",
+  "admin_get_ai_settings",
+  "admin_list_ai_models",
+  "admin_test_ai_connection",
 ];
 
 /** What a change the owner turned down reports back to the model. */

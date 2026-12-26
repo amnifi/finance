@@ -23,9 +23,10 @@ import {
  * runs for real against Postgres with answers the test can predict.
  */
 const calls: string[][] = [];
+let provider = "openrouter";
 vi.mock("@/lib/ai/embed", () => ({
   embeddingTarget: async () => ({
-    provider: "openrouter",
+    provider,
     baseUrl: "http://embeddings.invalid",
     apiKey: "test",
     model: "test-embed",
@@ -72,6 +73,7 @@ async function txn(counterparty: string, categoryId: string | null) {
 
 beforeEach(async () => {
   calls.length = 0;
+  provider = "openrouter";
   owner = randomUUID();
   await db
     .insert(user)
@@ -108,6 +110,15 @@ describe("syncFinanceEmbeddings", () => {
     const third = await syncFinanceEmbeddings();
     expect(third.embedded).toBe(1);
     expect(calls.at(-1)?.[0]).toContain("Notes: Airport cab");
+  });
+
+  it("re-embeds when another provider uses the same model ID", async () => {
+    provider = `custom-${randomUUID()}`;
+    await txn("Swiggy", food);
+    expect((await syncFinanceEmbeddings()).embedded).toBe(3);
+    expect((await syncFinanceEmbeddings()).embedded).toBe(0);
+    provider = `custom-${randomUUID()}`;
+    expect((await syncFinanceEmbeddings()).embedded).toBe(3);
   });
 
   it("drops a vector with its row", async () => {

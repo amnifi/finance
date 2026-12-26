@@ -12,9 +12,9 @@ export const SCOPE_LABELS: Record<string, string> = {
   "family:write":
     "Manage your family (people, invitations, roles). Recording or approving family spending also needs Finance access",
   "admin:read":
-    "Site administrators only: see every family and who can open which app",
+    "Site administrators only: see families, app access, AI settings and available models",
   "admin:write":
-    "Site administrators only: change families and who can open which app",
+    "Site administrators only: change families, app access and site-wide AI providers and models, including removal of keys",
   "web:search": "Search the web through Finance's search server",
 };
 

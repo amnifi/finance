@@ -1,7 +1,6 @@
 /**
- * The install-wide AI setup. Two providers: `openrouter`, any endpoint that
- * speaks the OpenAI API (OpenRouter by default), and `anthropic`, Claude
- * through Anthropic's own API. Each holds only its endpoint and key. Every
+ * The install-wide AI setup. OpenAI and Anthropic use their own APIs.
+ * Admins can add named OpenAI-compatible endpoints. Every
  * job (text, vision, embeddings) then names its own provider and model, so
  * text can run on OpenRouter while vision runs on Claude. Pure: the stored
  * jsonb goes through `parseAiSettings`, so a missing row or a hand-edited
@@ -15,25 +14,63 @@
 export const AI_SETTINGS_KEY = "ai.provider";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+export const OPENAI_BASE_URL = "https://api.openai.com/v1";
 export const ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 
-export const AI_PROVIDERS = ["openrouter", "anthropic"] as const;
-export type AiProvider = (typeof AI_PROVIDERS)[number];
+export const AI_PROVIDERS = ["openrouter", "openai", "anthropic"] as const;
+type BuiltinProvider = (typeof AI_PROVIDERS)[number];
+export type CustomProvider = `custom-${string}`;
+export type AiProvider = BuiltinProvider | CustomProvider;
+
+export function isCustomProvider(value: unknown): value is CustomProvider {
+  return (
+    typeof value === "string" &&
+    /^custom-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value)
+  );
+}
+
+export function providerIds(
+  providers: AiSettings["providers"] | AiSettingsView["providers"],
+) {
+  return Object.keys(providers) as AiProvider[];
+}
+
+export function providerLabel(
+  provider: AiProvider,
+  settings: Pick<AiProviderSettings, "name">,
+) {
+  return isCustomProvider(provider)
+    ? (settings.name ?? provider)
+    : PROVIDER_LABELS[provider];
+}
+
+export const PROVIDER_LABELS: Record<BuiltinProvider, string> = {
+  openrouter: "OpenRouter",
+  openai: "OpenAI",
+  anthropic: "Claude",
+};
 
 export const AI_MODEL_KINDS = ["text", "vision", "embedding"] as const;
 export type AiModelKind = (typeof AI_MODEL_KINDS)[number];
 
 /** Anthropic has no embeddings API, so Claude can't serve that job. */
-export const AI_PROVIDER_KINDS: Record<AiProvider, readonly AiModelKind[]> = {
+export const AI_PROVIDER_KINDS: Record<
+  BuiltinProvider,
+  readonly AiModelKind[]
+> = {
   openrouter: AI_MODEL_KINDS,
+  openai: AI_MODEL_KINDS,
   anthropic: ["text", "vision"],
 };
 
 export function providerServes(provider: AiProvider, kind: AiModelKind) {
-  return AI_PROVIDER_KINDS[provider].includes(kind);
+  return (
+    isCustomProvider(provider) || AI_PROVIDER_KINDS[provider].includes(kind)
+  );
 }
 
 export type AiProviderSettings = {
+  name?: string;
   /** API root, without a trailing slash, e.g. `.../api/v1`. */
   baseUrl: string;
   /** secretbox envelope of the API key, or null when none is set. */
@@ -65,6 +102,11 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   providers: {
     openrouter: {
       baseUrl: OPENROUTER_BASE_URL,
+      apiKeyEncrypted: null,
+      apiKeyHint: null,
+    },
+    openai: {
+      baseUrl: OPENAI_BASE_URL,
       apiKeyEncrypted: null,
       apiKeyHint: null,
     },
@@ -112,17 +154,16 @@ export function normalizeModelId(value: unknown): string | null {
 
 function parseProviderSettings(
   value: unknown,
-  provider: AiProvider,
+  provider: BuiltinProvider,
 ): AiProviderSettings {
   const raw = (value ?? {}) as Partial<
     Record<keyof AiProviderSettings, unknown>
   >;
   const fallback = DEFAULT_AI_SETTINGS.providers[provider];
   return {
-    // Claude is always Anthropic's own endpoint: the key is never sent
-    // anywhere else.
+    // Of the built-ins, only OpenRouter has an editable endpoint.
     baseUrl:
-      provider === "anthropic"
+      provider !== "openrouter"
         ? fallback.baseUrl
         : (normalizeBaseUrl(raw.baseUrl) ?? fallback.baseUrl),
     apiKeyEncrypted: optionalString(raw.apiKeyEncrypted, 4096),
@@ -131,14 +172,19 @@ function parseProviderSettings(
 }
 
 export function parseAiProvider(value: unknown): AiProvider | null {
+  if (isCustomProvider(value)) return value;
   return AI_PROVIDERS.find((p) => p === value) ?? null;
 }
 
 /** An unknown provider, or one that can't serve the job, drops the choice. */
-function parseChoice(value: unknown, kind: AiModelKind): AiModelChoice {
+function parseChoice(
+  value: unknown,
+  kind: AiModelKind,
+  providers = DEFAULT_AI_SETTINGS.providers,
+): AiModelChoice {
   const raw = (value ?? {}) as { provider?: unknown; model?: unknown };
   const provider = parseAiProvider(raw.provider);
-  return provider && providerServes(provider, kind)
+  return provider && providers[provider] && providerServes(provider, kind)
     ? { provider, model: optionalString(raw.model) }
     : DEFAULT_AI_SETTINGS.models[kind];
 }
@@ -150,8 +196,8 @@ export function parseAiSettings(value: unknown): AiSettings {
   if (!("providers" in raw)) {
     return {
       providers: {
+        ...DEFAULT_AI_SETTINGS.providers,
         openrouter: parseProviderSettings(raw, "openrouter"),
-        anthropic: DEFAULT_AI_SETTINGS.providers.anthropic,
       },
       models: {
         text: parseChoice(
@@ -169,17 +215,32 @@ export function parseAiSettings(value: unknown): AiSettings {
       },
     };
   }
-  const providers = (raw.providers ?? {}) as Record<string, unknown>;
+  const entries = (raw.providers ?? {}) as Record<string, unknown>;
+  const providers: AiSettings["providers"] = {
+    openrouter: parseProviderSettings(entries.openrouter, "openrouter"),
+    openai: parseProviderSettings(entries.openai, "openai"),
+    anthropic: parseProviderSettings(entries.anthropic, "anthropic"),
+  };
+  for (const [id, entry] of Object.entries(entries)) {
+    if (!isCustomProvider(id) || !entry || typeof entry !== "object") continue;
+    const raw = entry as Record<string, unknown>;
+    const name = optionalString(raw.name, 60);
+    const baseUrl = normalizeBaseUrl(raw.baseUrl);
+    if (!name || !baseUrl) continue;
+    providers[id] = {
+      name,
+      baseUrl,
+      apiKeyEncrypted: optionalString(raw.apiKeyEncrypted, 4096),
+      apiKeyHint: optionalString(raw.apiKeyHint, 8),
+    };
+  }
   const models = (raw.models ?? {}) as Record<string, unknown>;
   return {
-    providers: {
-      openrouter: parseProviderSettings(providers.openrouter, "openrouter"),
-      anthropic: parseProviderSettings(providers.anthropic, "anthropic"),
-    },
+    providers,
     models: {
-      text: parseChoice(models.text, "text"),
-      vision: parseChoice(models.vision, "vision"),
-      embedding: parseChoice(models.embedding, "embedding"),
+      text: parseChoice(models.text, "text", providers),
+      vision: parseChoice(models.vision, "vision", providers),
+      embedding: parseChoice(models.embedding, "embedding", providers),
     },
   };
 }
@@ -190,13 +251,11 @@ function toProviderView(settings: AiProviderSettings): AiProviderSettingsView {
 }
 
 export function toAiSettingsView(settings: AiSettings): AiSettingsView {
-  return {
-    providers: {
-      openrouter: toProviderView(settings.providers.openrouter),
-      anthropic: toProviderView(settings.providers.anthropic),
-    },
-    models: settings.models,
-  };
+  const providers = {} as AiSettingsView["providers"];
+  for (const id of providerIds(settings.providers)) {
+    providers[id] = toProviderView(settings.providers[id]);
+  }
+  return { providers, models: settings.models };
 }
 
 export function apiKeyHint(apiKey: string): string {

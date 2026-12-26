@@ -1,10 +1,11 @@
 import { AiModelsError, listProviderModels } from "@/lib/ai/models";
-import type { AiProvider } from "@/lib/settings/ai";
+import { type AiProvider, providerLabel } from "@/lib/settings/ai";
 import {
   type AiProviderAccess,
   type AiTarget,
   getAiProviderAccess,
   getAiSettings,
+  providerAccess,
 } from "@/lib/settings/store";
 
 /**
@@ -13,11 +14,6 @@ import {
  * without them). A conversation names one of these, or none to follow the
  * install's text model. Server-only.
  */
-
-export const PROVIDER_LABEL: Record<AiProvider, string> = {
-  openrouter: "OpenRouter",
-  anthropic: "Claude",
-};
 
 export type AssistantModel = { id: string; name: string | null };
 
@@ -69,14 +65,12 @@ export async function listAssistantModels(): Promise<{
   fallback: AssistantModelChoice | null;
   providers: AssistantProviderModels[];
 }> {
-  const [settings, access] = await Promise.all([
-    getAiSettings(),
-    getAiProviderAccess(),
-  ]);
+  const settings = await getAiSettings();
+  const access = providerAccess(settings);
   const text = settings.models.text;
   const providers = await Promise.all(
     access.map(async (a): Promise<AssistantProviderModels> => {
-      const label = PROVIDER_LABEL[a.provider];
+      const label = providerLabel(a.provider, settings.providers[a.provider]);
       try {
         return { provider: a.provider, label, models: await toolModels(a) };
       } catch (error) {

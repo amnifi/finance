@@ -1,3 +1,4 @@
+import { providerServes } from "@/lib/settings/ai";
 import { type AiTarget, getAiConfig } from "@/lib/settings/store";
 import { AiUnavailableError, failure, retryDelay } from "./chat";
 
@@ -17,7 +18,7 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 /** The embedding job, ready to call, or null when none is set up. */
 export async function embeddingTarget(): Promise<AiTarget | null> {
   const target = (await getAiConfig())?.models.embedding ?? null;
-  return target?.provider === "openrouter" ? target : null;
+  return target && providerServes(target.provider, "embedding") ? target : null;
 }
 
 /**

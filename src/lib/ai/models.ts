@@ -4,16 +4,15 @@ import {
   type AiProvider,
   classifyClaudeModels,
   classifyModels,
+  OPENAI_BASE_URL,
+  OPENROUTER_BASE_URL,
 } from "@/lib/settings/ai";
 
 const TIMEOUT_MS = 15_000;
 
 export class AiModelsError extends Error {}
 
-async function getList(
-  url: string,
-  apiKey: string | null,
-): Promise<unknown[] | null> {
+async function getData(url: string, apiKey: string | null): Promise<unknown> {
   const response = await fetch(url, {
     headers: {
       Accept: "application/json",
@@ -26,12 +25,40 @@ async function getList(
     if (response.status === 401 || response.status === 403) {
       throw new AiModelsError("The provider rejected the API key.");
     }
+    if (response.status === 429)
+      throw new AiModelsError(
+        "The provider is rate limiting requests. Try again shortly.",
+      );
     return null;
   }
   const body = (await response.json().catch(() => null)) as {
     data?: unknown;
   } | null;
-  return Array.isArray(body?.data) ? body.data : null;
+  return body?.data;
+}
+
+async function getList(
+  url: string,
+  apiKey: string | null,
+): Promise<unknown[] | null> {
+  const data = await getData(url, apiKey);
+  return Array.isArray(data) ? data : null;
+}
+
+/** OpenRouter publishes its model list even to callers with invalid keys. */
+export async function checkProviderConnection(
+  provider: AiProvider,
+  baseUrl: string,
+  apiKey: string,
+) {
+  if (baseUrl === OPENROUTER_BASE_URL) {
+    const data = await getData(`${baseUrl}/key`, apiKey);
+    if (!data || typeof data !== "object" || Array.isArray(data))
+      throw new AiModelsError("OpenRouter did not return key information.");
+    return "Connected. OpenRouter accepted the API key.";
+  }
+  await listProviderModels(provider, baseUrl, apiKey);
+  return "Connected. The provider returned its model list.";
 }
 
 /** Anthropic's models, newest first, as the API lists them. */
@@ -72,6 +99,27 @@ export async function listProviderModels(
     }
     return listClaudeModels(apiKey);
   }
+  if (provider === "openai" || baseUrl === OPENAI_BASE_URL) {
+    if (!apiKey)
+      throw new AiModelsError("Enter an OpenAI API key to list models.");
+    let models: unknown[] | null;
+    try {
+      models = await getList(`${OPENAI_BASE_URL}/models`, apiKey);
+    } catch (error) {
+      if (error instanceof AiModelsError) throw error;
+      throw new AiModelsError("Couldn't reach OpenAI.");
+    }
+    if (!models) throw new AiModelsError("OpenAI didn't return a model list.");
+    // OpenAI lists bare ids across all APIs. Offer known Chat Completions
+    // families and embeddings. Admins can still enter other ids manually.
+    return classifyModels(models).filter(({ id }) => {
+      if (id.startsWith("text-embedding-")) return true;
+      const family = id.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+      return /^(gpt-(4o|4\.1|5(\.\d+)?)(-mini|-nano)?|o1|o3|o4-mini)$/.test(
+        family,
+      );
+    });
+  }
   return listCompatibleModels(baseUrl, apiKey);
 }
 
@@ -90,7 +138,9 @@ async function listCompatibleModels(
   try {
     const [chat, embeddings] = await Promise.all([
       getList(`${baseUrl}/models`, apiKey),
-      getList(`${baseUrl}/embeddings/models`, apiKey).catch(() => null),
+      baseUrl === OPENROUTER_BASE_URL
+        ? getList(`${baseUrl}/embeddings/models`, apiKey).catch(() => null)
+        : null,
     ]);
     models = chat ? [...chat, ...(embeddings ?? [])] : null;
   } catch (error) {
