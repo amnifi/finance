@@ -114,12 +114,12 @@ export function StatementStatusPill({
   const stuck = mailboxRemoved
     ? "Gmail disconnected"
     : !sourceId && status !== "checked" && status !== "reading"
-      ? "Sender removed"
+      ? "Rule removed"
       : null;
   if (stuck) {
     return (
       <StatusPill tone="slate" icon={CircleAlert}>
-        {sourceId ? stuck : "Sender removed"}
+        {sourceId ? stuck : "Rule removed"}
       </StatusPill>
     );
   }
@@ -149,7 +149,7 @@ export function StatementList({
   offSources,
 }: {
   hasGmail: boolean;
-  /** Ids of the senders turned off. */
+  /** Ids of the rules turned off. */
   offSources: string[];
   statements: StatementListItem[];
   total: number;
@@ -196,7 +196,7 @@ export function StatementList({
             <StatementRow
               key={statement.id}
               statement={statement}
-              senderOff={offSources.includes(statement.sourceId ?? "")}
+              ruleOff={offSources.includes(statement.sourceId ?? "")}
             />
           ))}
         </ul>
@@ -249,10 +249,10 @@ function PageLink({
 
 function StatementRow({
   statement,
-  senderOff,
+  ruleOff,
 }: {
   statement: StatementListItem;
-  senderOff: boolean;
+  ruleOff: boolean;
 }) {
   const href = statementHref(statement.id);
   const checked = statement.status === "checked";
@@ -285,7 +285,7 @@ function StatementRow({
       <div className="flex items-center justify-between gap-3">
         <p className="min-w-0 text-xs text-muted-foreground wrap-anywhere">
           {period ?? `Received ${formatDayWithYear(statement.receivedDay)}`}
-          {statement.sender ? ` · ${statement.sender}` : ""}
+          {statement.ruleName ? ` · ${statement.ruleName}` : ""}
         </p>
         {canDelete(statement) ? (
           <DeleteStatement statement={statement} named={named} />
@@ -343,7 +343,7 @@ function StatementRow({
         <p className="text-sm text-pretty wrap-anywhere">
           {isReading(statement)
             ? "Reading it now. This page updates by itself."
-            : problemText(statement, undefined, senderOff)}{" "}
+            : problemText(statement, undefined, ruleOff)}{" "}
           {!isReading(statement) &&
           !skipped &&
           statement.sourceId &&

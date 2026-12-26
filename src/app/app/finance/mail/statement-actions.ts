@@ -27,6 +27,7 @@ import {
 import { audit, authorize, done } from "@/lib/finance/action-context";
 import { aiLimitReached } from "@/lib/finance/ai-limit";
 import { daysBetween } from "@/lib/finance/cycle";
+import { type AiMailCondition, toAiShape } from "@/lib/finance/mail-query";
 import {
   enqueueStatementCheck,
   enqueueStatementRead,
@@ -58,12 +59,13 @@ import {
 import { type AiPick, leftoversOf } from "@/lib/finance/statement-leftovers";
 import { WINDOW_DAYS } from "@/lib/finance/statement-match";
 import { getStatement } from "@/lib/finance/statement-queries";
+import { parseStatementRule } from "@/lib/finance/statement-rule";
 import { aiPickLeftovers, SUGGEST_MAX } from "@/lib/finance/statement-suggest";
 import { newFinanceStatementSourceId } from "@/lib/ids";
 import { deleteTransaction } from "../actions";
 
 /**
- * Everything a person can do to statement senders, statements and saved
+ * Everything a person can do to statement rules, statements and saved
  * passwords. A password goes in and never comes out: no result, audit entry
  * or log line here holds one. Database errors quote the row, so none is
  * passed on or logged.
@@ -71,8 +73,6 @@ import { deleteTransaction } from "../actions";
 
 const NAME_MAX = 60;
 const VALUE_MAX = 128;
-const SUBJECT_MAX = 100;
-const SENDER_MAX = 254;
 /** How far back "check older statements" goes. */
 const MONTHS_MAX = 24;
 /** How many statements one request may name; "all" has no limit. */
@@ -81,7 +81,7 @@ const CHOICE_MAX = 5_000;
 const BAD_REQUEST =
   "That request wasn't understood. Reload the page and try again.";
 const SECRET_GONE = "That password is gone.";
-const SOURCE_GONE = "That sender is gone.";
+const SOURCE_GONE = "That rule is gone.";
 const STATEMENT_GONE = "That statement is gone.";
 const LINE_GONE = "That statement line is gone.";
 const IN_BOOKS = "This line is already in your books.";
@@ -124,8 +124,8 @@ async function queued(jobs: Promise<void>[]): Promise<boolean> {
 
 /**
  * Queues statements already marked `reading`; false when the queue didn't take
- * them all. The change is saved by then. A later check of the sender picks up
- * its marked rows, but only while the sender is on; otherwise a row stays
+ * them all. The change is saved by then. A later check of the rule picks up
+ * its marked rows, but only while the rule is on; otherwise a row stays
  * `reading` until the owner retries it.
  */
 const queueReads = (statementIds: string[]) =>
@@ -313,51 +313,18 @@ export async function removeSecret(id: string): Promise<ActionResult> {
   return done();
 }
 
-// ------------------------------------------------------------------ senders
-
-const LOCAL_PART = /^[a-z0-9._%+-]+$/;
-const DOMAIN =
-  /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/;
-/** Endings anyone can register under: naming one would trust them all. */
-const SHARED_SUFFIXES = new Set([
-  "ac.in",
-  "bank.in",
-  "co.in",
-  "co.uk",
-  "com.au",
-  "edu.in",
-  "fin.in",
-  "firm.in",
-  "gen.in",
-  "gov.in",
-  "ind.in",
-  "mil.in",
-  "net.in",
-  "nic.in",
-  "org.in",
-  "res.in",
-]);
-
-/** An address or a domain as `senderNamed` compares it, or null. */
-function parseSender(input: string): string | null {
-  const sender = input.trim().toLowerCase();
-  if (sender.length > SENDER_MAX) return null;
-  const at = sender.indexOf("@");
-  if (at >= 0 && !LOCAL_PART.test(sender.slice(0, at))) return null;
-  const host = sender.slice(at + 1);
-  if (!DOMAIN.test(host) || SHARED_SUFFIXES.has(host)) return null;
-  return sender;
-}
+// ------------------------------------------------------------------ rules
 
 /**
- * Adds a sender, or with `id` changes only the fields passed; null clears
- * `subjectWords`, `accountId` or `secretId`. An enabled one is checked now.
+ * Adds a rule, or with `id` changes only the fields passed; null clears
+ * `accountId` or `secretId`. An enabled one is checked now.
  * `started` is false when a check or a read couldn't be queued.
  */
 export async function saveStatementSource(input: {
   id?: string | null;
-  sender?: string;
-  subjectWords?: string | null;
+  name?: string;
+  /** What the condition builder makes (`toAiShape`). */
+  conditions?: unknown;
   accountId?: string | null;
   secretId?: string | null;
   enabled?: boolean;
@@ -366,8 +333,8 @@ export async function saveStatementSource(input: {
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
   if (!isObject(input)) return refuse(BAD_REQUEST);
   if (!isOptionalText(input.id)) return refuse(SOURCE_GONE);
-  const { sender, subjectWords, accountId, secretId, enabled } = input;
-  if (![sender, subjectWords, accountId, secretId].every(isOptionalText)) {
+  const { name, conditions, accountId, secretId, enabled } = input;
+  if (![name, accountId, secretId].every(isOptionalText)) {
     return refuse(BAD_REQUEST);
   }
   // Anything else would read as "off" and stop the checks unasked.
@@ -379,21 +346,21 @@ export async function saveStatementSource(input: {
   if (id && !current) return refuse(SOURCE_GONE);
 
   const changes: Partial<typeof financeStatementSources.$inferInsert> = {};
-  if (sender !== undefined || !id) {
-    const parsed = parseSender(sender ?? "");
-    if (!parsed) {
-      return refuse(
-        "Enter the bank's email address or domain, like alerts@example.com or example.com.",
-      );
+  if (name !== undefined || !id) {
+    const trimmed = (name ?? "").replace(/\s+/g, " ").trim();
+    if (!trimmed) return refuse("Give the rule a name.");
+    if (trimmed.length > NAME_MAX) {
+      return refuse(`Keep the name under ${NAME_MAX} characters.`);
     }
-    changes.sender = parsed;
+    changes.name = trimmed;
   }
-  if (subjectWords !== undefined) {
-    const words = (subjectWords ?? "").replace(/\s+/g, " ").trim();
-    if (words.length > SUBJECT_MAX) {
-      return refuse(`Keep the subject words under ${SUBJECT_MAX} characters.`);
-    }
-    changes.subjectWords = words || null;
+  if (conditions !== undefined || !id) {
+    const rule = parseStatementRule(conditions);
+    if (!rule.ok) return refuse(rule.error);
+    const stored = toAiShape(rule.group);
+    // Postgres refuses a NUL byte, in JSON too.
+    if (JSON.stringify(stored).includes("\\u0000")) return refuse(BAD_REQUEST);
+    changes.conditions = stored;
   }
   if (accountId !== undefined) {
     changes.accountId = accountId || null;
@@ -416,7 +383,8 @@ export async function saveStatementSource(input: {
       ...changes,
       id: savedId,
       userId: ctx.ownerId,
-      sender: changes.sender as string,
+      name: changes.name as string,
+      conditions: changes.conditions as AiMailCondition,
     });
   } else if (Object.keys(changes).length > 0) {
     await db
@@ -457,7 +425,7 @@ export async function saveStatementSource(input: {
   return { ok: true, data: { id: savedId, started } };
 }
 
-/** Stops reading a sender's mail. Its statements stay. */
+/** Stops reading a rule's mail. Its statements stay. */
 export async function removeStatementSource(id: string): Promise<ActionResult> {
   const ctx = await authorize("finance.statement_source.delete");
   if (!ctx) return refuse(ACCESS_DENIED_ERROR);
@@ -482,7 +450,7 @@ export async function removeStatementSource(id: string): Promise<ActionResult> {
   return done();
 }
 
-/** Looks for a sender's statements from the start of a month. */
+/** Looks for a rule's statements from the start of a month. */
 export async function checkOlderStatements(input: {
   sourceId: string;
   sinceMonth: string;
@@ -504,7 +472,7 @@ export async function checkOlderStatements(input: {
   if (!isText(input.sourceId)) return refuse(SOURCE_GONE);
   const source = await findSource(ctx.ownerId, input.sourceId);
   if (!source) return refuse(SOURCE_GONE);
-  if (!source.enabled) return refuse("Turn this sender on first.");
+  if (!source.enabled) return refuse("Turn this rule on first.");
 
   try {
     await enqueueStatementCheck(source.id, since);
@@ -526,7 +494,7 @@ export async function checkOlderStatements(input: {
 
 /**
  * Reads a statement again. A chosen account is kept on the statement; a
- * chosen password on its sender, so later statements use it too.
+ * chosen password on its rule, so later statements use it too.
  */
 export async function retryStatement(input: {
   id: string;
@@ -549,17 +517,17 @@ export async function retryStatement(input: {
   const source = statement.sourceId
     ? await findSource(ctx.ownerId, statement.sourceId)
     : undefined;
-  // A check of the mail takes over a row whose sender or mailbox was removed.
+  // A check of the mail takes over a row whose rule or mailbox was removed.
   if (!source) {
     return refuse(
       statement.mailboxId
-        ? "The sender this statement was read for was removed. Add the sender again, then check its older statements."
-        : "The sender and the Gmail account for this statement were removed. Connect the account and add the sender again, then check its older statements.",
+        ? "The rule this statement was read for was removed. Add the rule again, then check its older statements."
+        : "The rule and the Gmail account for this statement were removed. Connect the account and add the rule again, then check its older statements.",
     );
   }
   if (!statement.mailboxId) {
     return refuse(
-      "The Gmail account this statement came from was disconnected. Connect it again, then check this sender's older statements.",
+      "The Gmail account this statement came from was disconnected. Connect it again, then check this rule's older statements.",
     );
   }
   const accountId = input.accountId || undefined;
@@ -634,7 +602,7 @@ export async function retryStatement(input: {
 
 /**
  * Leaves out one account of a PDF that holds several, here and in every other
- * statement of the sender still asking about it. Later ones follow it.
+ * statement of the rule still asking about it. Later ones follow it.
  */
 export async function skipStatement(id: string): Promise<ActionResult> {
   const ctx = await authorize("finance.statement.skip");
@@ -717,7 +685,7 @@ export async function deleteStatements(
     .where(
       and(
         shown,
-        // Nothing reads one whose mailbox or sender was removed.
+        // Nothing reads one whose mailbox or rule was removed.
         or(
           ne(financeStatements.status, "reading"),
           isNull(financeStatements.mailboxId),

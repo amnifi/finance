@@ -83,7 +83,7 @@ export function StatementDetailView({
 }: {
   aiReady: boolean;
   statement: StatementDetail;
-  /** Null once the sender was removed. */
+  /** Null once the rule was removed. */
   source: StatementSourceView | null;
   accounts: AccountChoice[];
   secrets: SecretOption[];
@@ -171,7 +171,7 @@ export function StatementDetailView({
           {[
             periodText(statement.periodStart, statement.periodEnd),
             statement.fileName,
-            statement.sender,
+            statement.ruleName,
             `Received ${formatDayWithYear(statement.receivedDay)}`,
           ]
             .filter(Boolean)
@@ -476,7 +476,7 @@ function Problem({
         <p className="text-xs text-muted-foreground text-pretty">
           This choice counts for this statement only.
           {unknown
-            ? " Skipping also skips this account in the sender’s other statements."
+            ? " Skipping also skips this account in the rule’s other statements."
             : ""}
         </p>
       ) : null}
@@ -490,7 +490,7 @@ function Problem({
               retryBlocked(fix, {
                 secretId,
                 accountId,
-                senderSecretId: source?.secretId ?? null,
+                ruleSecretId: source?.secretId ?? null,
               })
             }
             onClick={() =>

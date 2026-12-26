@@ -782,9 +782,9 @@ export const financeStatementSources = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    sender: text("sender").notNull(),
-    /** Words the subject must contain, when one sender sends other mail too. */
-    subjectWords: text("subject_words"),
+    name: text("name").notNull(),
+    /** Which mail it takes, as a mail rule stores it (`parseStatementRule`). */
+    conditions: jsonb("conditions").$type<AiMailCondition>().notNull(),
     accountId: text("account_id").references(() => financeAccounts.id, {
       onDelete: "cascade",
     }),

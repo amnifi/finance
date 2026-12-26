@@ -23,7 +23,7 @@ export type SecretView = {
   id: string;
   name: string;
   lastUsedAt: Date | null;
-  usedBy: { id: string; sender: string }[];
+  usedBy: { id: string; name: string }[];
 };
 
 export async function listSecrets(ownerId: string): Promise<SecretView[]> {
@@ -39,7 +39,7 @@ export async function listSecrets(ownerId: string): Promise<SecretView[]> {
   const sources = await db
     .select({
       id: financeStatementSources.id,
-      sender: financeStatementSources.sender,
+      name: financeStatementSources.name,
       secretId: financeStatementSources.secretId,
     })
     .from(financeStatementSources)
@@ -53,7 +53,7 @@ export async function listSecrets(ownerId: string): Promise<SecretView[]> {
     ...secret,
     usedBy: sources
       .filter((source) => source.secretId === secret.id)
-      .map(({ id, sender }) => ({ id, sender })),
+      .map(({ id, name }) => ({ id, name })),
   }));
 }
 
@@ -92,7 +92,7 @@ export async function updateSecret(
 
 /**
  * Refuses while a statement source reads its PDFs with the secret, naming
- * the senders so the owner knows what to unlink first. The check is not
+ * the rules so the owner knows what to unlink first. The check is not
  * atomic, so a source added in a race is caught by the foreign key (no
  * action) and reported the same way.
  */
@@ -100,7 +100,7 @@ export async function deleteSecret(
   ownerId: string,
   id: string,
 ): Promise<{ deleted: boolean; usedBy: string[] }> {
-  const usedBy = await sourceSenders(ownerId, id);
+  const usedBy = await sourceNames(ownerId, id);
   if (usedBy.length > 0) return { deleted: false, usedBy };
   try {
     const rows = await db
@@ -110,7 +110,7 @@ export async function deleteSecret(
     return { deleted: rows.length > 0, usedBy: [] };
   } catch (error) {
     if (!isForeignKeyViolation(error)) throw error;
-    return { deleted: false, usedBy: await sourceSenders(ownerId, id) };
+    return { deleted: false, usedBy: await sourceNames(ownerId, id) };
   }
 }
 
@@ -147,13 +147,13 @@ export async function openSecret(
   return value;
 }
 
-/** Distinct, so two sources from one sender name it once. */
-async function sourceSenders(
+/** Distinct, so two rules of one name are said once. */
+async function sourceNames(
   ownerId: string,
   secretId: string,
 ): Promise<string[]> {
   const rows = await db
-    .selectDistinct({ sender: financeStatementSources.sender })
+    .selectDistinct({ name: financeStatementSources.name })
     .from(financeStatementSources)
     .where(
       and(
@@ -161,8 +161,8 @@ async function sourceSenders(
         eq(financeStatementSources.secretId, secretId),
       ),
     )
-    .orderBy(asc(financeStatementSources.sender));
-  return rows.map((row) => row.sender);
+    .orderBy(asc(financeStatementSources.name));
+  return rows.map((row) => row.name);
 }
 
 /** A source row pointing at the secret was added while it was being deleted. */

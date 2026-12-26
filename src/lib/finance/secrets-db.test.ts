@@ -35,11 +35,15 @@ beforeEach(async () => {
 });
 
 /** A statement source for `ownerId` that reads its PDFs with `secretId`. */
-async function useSecret(ownerId: string, secretId: string, sender: string) {
+async function useSecret(ownerId: string, secretId: string, name: string) {
   await db.insert(financeStatementSources).values({
     id: newFinanceStatementSourceId(),
     userId: ownerId,
-    sender,
+    name,
+    conditions: {
+      combinator: "and",
+      conditions: [{ field: "from", value: "example.com" }],
+    },
     secretId,
   });
 }
@@ -62,7 +66,7 @@ describe("secrets", () => {
     );
   });
 
-  it("refuses to delete a secret in use and names the senders", async () => {
+  it("refuses to delete a secret in use and names the rules", async () => {
     const { id: usedId } = await createSecret(owner, {
       name: "HDFC",
       value: "pw",
@@ -75,7 +79,7 @@ describe("secrets", () => {
     expect(await openSecret(owner, usedId)).toBe("pw");
   });
 
-  it("names each sender once, in order, when several sources use the secret", async () => {
+  it("names each rule once, in order, when several sources use the secret", async () => {
     const { id } = await createSecret(owner, { name: "HDFC", value: "pw" });
     await useSecret(owner, id, "hdfcbank.net");
     await useSecret(owner, id, "axis.example.in");

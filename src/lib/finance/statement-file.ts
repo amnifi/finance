@@ -1,5 +1,5 @@
 /**
- * A statement's PDF, fetched from its email and opened with its sender's
+ * A statement's PDF, fetched from its email and opened with its rule's
  * saved password. Reading a statement and showing its pages both start here,
  * so both make the same checks of who sent it. The file stays in memory.
  */
@@ -23,6 +23,7 @@ import { senderNamed } from "./mail-query";
 import { MailboxNeedsReauthError, mailboxAccessToken } from "./mailboxes";
 import { openSecret } from "./secrets";
 import { MAX_BYTES, type PdfRead } from "./statement-pdf";
+import { statementSenders } from "./statement-rule";
 
 const TOO_LARGE =
   "This PDF is larger than 10 MB or 100 pages, so it wasn't read.";
@@ -33,7 +34,7 @@ export type FileProblem = [status: FinanceStatementStatus, reason: string];
 const PDF_PROBLEMS: Record<PdfRefusal, FileProblem> = {
   password_needed: [
     "needs_password",
-    "This PDF needs a password. Choose a saved password for this sender.",
+    "This PDF needs a password. Choose a saved password for this rule.",
   ],
   password_wrong: [
     "needs_password",
@@ -59,9 +60,6 @@ export const pdfProblem = (
         "The saved password can't be opened any more. Under Secrets, enter it again.",
       ]
     : PDF_PROBLEMS[reason];
-
-export const senderOf = (source: FinanceStatementSource): string =>
-  source.sender.trim().toLowerCase().replace(/^\*?@/, "");
 
 /** What Gmail's trouble means to the owner; null when it means nothing. */
 export function gmailProblem(error: unknown): string | null {
@@ -103,7 +101,7 @@ export async function statementFile(statement: FinanceStatement): Promise<
   if (!source) {
     return refuse(
       "failed",
-      "The sender this statement was read for was removed.",
+      "The rule this statement was read for was removed.",
     );
   }
   const [mailbox] = statement.mailboxId
@@ -127,10 +125,10 @@ export async function statementFile(statement: FinanceStatement): Promise<
   const token = await mailboxAccessToken(mailbox);
   const message = await getGmailMessage(token, statement.gmailMessageId);
   const from = message.verifiedFrom;
-  if (!from || !senderNamed(from, [senderOf(source)])) {
+  if (!from || !senderNamed(from, statementSenders(source.conditions))) {
     return refuse(
       "failed",
-      "Gmail couldn't verify that this email came from the sender, so it wasn't read.",
+      "Gmail couldn't verify that this email came from an address its rule names, so it wasn't read.",
     );
   }
   // By part: Gmail's attachment ids change from one fetch to the next.
@@ -148,6 +146,6 @@ export async function statementFile(statement: FinanceStatement): Promise<
   return { ok: true, bytes, source, mailbox };
 }
 
-/** The sender's saved password; null when it has none that opens. */
+/** The rule's saved password; null when it has none that opens. */
 export const filePassword = (source: FinanceStatementSource) =>
   source.secretId ? openSecret(source.userId, source.secretId) : null;

@@ -128,6 +128,14 @@ async function seedSecret(person: Person, name = "Sample bank") {
   return (await createSecret(person.id, { name, value: VALUE })).id;
 }
 
+const conditionsFrom = (value: string, ...subjects: string[]) => ({
+  combinator: "and" as const,
+  conditions: [
+    { field: "from", value },
+    ...subjects.map((subject) => ({ field: "subject", value: subject })),
+  ],
+});
+
 async function seedSource(
   person: Person,
   values: Partial<typeof financeStatementSources.$inferInsert> = {},
@@ -136,7 +144,8 @@ async function seedSource(
   await db.insert(financeStatementSources).values({
     id,
     userId: person.id,
-    sender: "bank.example.com",
+    name: "bank.example.com",
+    conditions: conditionsFrom("bank.example.com"),
     ...values,
   });
   return id;
@@ -340,8 +349,8 @@ describe("statement tools: registration", () => {
     expect(Object.keys(shapeOf("rename_secret"))).toEqual(["id", "name"]);
     expect(Object.keys(shapeOf("save_statement_source"))).toEqual([
       "id",
-      "sender",
-      "subjectWords",
+      "name",
+      "conditions",
       "accountId",
       "secretId",
       "enabled",
@@ -401,7 +410,9 @@ describe("statement tools: sources", () => {
     const [source] = JSON.parse(result.content);
     expect(source).toMatchObject({
       id: sourceId,
-      sender: "bank.example.com",
+      name: "bank.example.com",
+      conditions: conditionsFrom("bank.example.com"),
+      matches: "From bank.example.com",
       accountId,
       accountName: "Sample savings",
       accountLast4: "1234",
@@ -414,11 +425,11 @@ describe("statement tools: sources", () => {
   it("says when a sender was last checked and why a check failed", async () => {
     const person = await seedPerson();
     await seedSource(person, {
-      sender: "a.example.com",
+      name: "a",
       lastCheckedAt: new Date("2026-12-01T20:00:00Z"),
       lastError: "Connect Gmail again.",
     });
-    await seedSource(person, { sender: "b.example.com" });
+    await seedSource(person, { name: "b" });
     const [checked, never] = JSON.parse(
       (await call(person, "list_statement_sources", {})).content,
     );
@@ -438,7 +449,7 @@ describe("statement tools: sources", () => {
     const accountId = await seedAccount(person);
     const secretId = await seedSecret(person);
     const sourceId = await seedSource(person, {
-      subjectWords: "statement",
+      conditions: conditionsFrom("bank.example.com", "statement"),
       accountId,
       secretId,
     });
@@ -449,8 +460,8 @@ describe("statement tools: sources", () => {
     });
     expect(toggled.error).toBeFalsy();
     expect(await sourceRow(sourceId)).toMatchObject({
-      sender: "bank.example.com",
-      subjectWords: "statement",
+      name: "bank.example.com",
+      conditions: conditionsFrom("bank.example.com", "statement"),
       accountId,
       secretId,
       enabled: false,
@@ -458,11 +469,12 @@ describe("statement tools: sources", () => {
 
     await call(person, "save_statement_source", {
       id: sourceId,
-      subjectWords: null,
+      name: "Card",
       secretId: null,
     });
     expect(await sourceRow(sourceId)).toMatchObject({
-      subjectWords: null,
+      name: "Card",
+      conditions: conditionsFrom("bank.example.com", "statement"),
       accountId,
       secretId: null,
       enabled: false,
@@ -473,7 +485,7 @@ describe("statement tools: sources", () => {
       accountId: null,
     });
     expect(await sourceRow(sourceId)).toMatchObject({
-      sender: "bank.example.com",
+      name: "Card",
       accountId: null,
       enabled: false,
     });
@@ -482,12 +494,14 @@ describe("statement tools: sources", () => {
   it("adds a sender and deletes one", async () => {
     const person = await seedPerson();
     const added = await call(person, "save_statement_source", {
-      sender: "alerts.example.com",
+      name: "Alerts",
+      conditions: conditionsFrom("alerts.example.com"),
     });
     expect(added.error).toBeFalsy();
     const { id } = JSON.parse(added.content).data;
     expect(await sourceRow(id)).toMatchObject({
-      sender: "alerts.example.com",
+      name: "Alerts",
+      conditions: conditionsFrom("alerts.example.com"),
       enabled: true,
     });
 
@@ -496,11 +510,47 @@ describe("statement tools: sources", () => {
     expect(await sourceRow(id)).toBeUndefined();
   });
 
+  it("takes nested conditions, and refuses a rule that trusts nobody", async () => {
+    const person = await seedPerson();
+    const either = {
+      combinator: "or",
+      conditions: [
+        { field: "from", value: "a.example.com" },
+        { field: "from", value: "b.example.com" },
+      ],
+    };
+    const promo = { field: "subject", value: "offer", not: true };
+    const added = await call(person, "save_statement_source", {
+      name: "Two banks",
+      conditions: { combinator: "and", conditions: [either, promo] },
+    });
+    expect(added.error).toBeFalsy();
+    const [rule] = JSON.parse(
+      (await call(person, "list_statement_sources", {})).content,
+    );
+    expect(rule.conditions).toEqual({
+      combinator: "and",
+      conditions: [either, promo],
+    });
+
+    const refused = await call(person, "save_statement_source", {
+      id: rule.id,
+      conditions: {
+        combinator: "and",
+        conditions: [{ field: "subject", value: "statement" }],
+      },
+    });
+    expect(refused).toMatchObject({ error: true });
+    expect(refused.content).toMatch(/From condition/);
+    expect((await sourceRow(rule.id)).conditions).toEqual(rule.conditions);
+  });
+
   it("says when a sender is saved but its check could not start", async () => {
     const person = await seedPerson();
     queue.down = true;
     const added = await call(person, "save_statement_source", {
-      sender: "alerts.example.com",
+      name: "Alerts",
+      conditions: conditionsFrom("alerts.example.com"),
     });
     expect(added.error).toBeFalsy();
     const { message, data } = JSON.parse(added.content);
@@ -511,9 +561,9 @@ describe("statement tools: sources", () => {
     queue.down = false;
     const changed = await call(person, "save_statement_source", {
       id: data.id,
-      subjectWords: "statement",
+      conditions: conditionsFrom("alerts.example.com", "statement"),
     });
-    expect(JSON.parse(changed.content).message).toBe("Sender updated.");
+    expect(JSON.parse(changed.content).message).toBe("Rule updated.");
 
     const secretId = await seedSecret(person);
     const renamed = await call(person, "rename_secret", {
@@ -545,7 +595,7 @@ describe("statement tools: sources", () => {
       sinceMonth: monthsAgo(4),
     });
     expect(off).toMatchObject({ error: true });
-    expect(off.content).toMatch(/Turn this sender on first/);
+    expect(off.content).toMatch(/Turn this rule on first/);
   });
 });
 
@@ -610,7 +660,7 @@ describe("statement tools: statements", () => {
       "balanceCheckInPeriod",
       "balance",
       "sourceId",
-      "sender",
+      "ruleName",
       "accountHint",
       "fileName",
       "receivedDay",
@@ -911,7 +961,7 @@ describe("statement tools: statements", () => {
       /needs_account.*this statement only/,
     );
     expect(findTool("retry_statement")?.description).not.toMatch(
-      /refused when the sender already has another/,
+      /refused when the rule already has another/,
     );
   });
 
@@ -1034,7 +1084,7 @@ describe("statement tools: statements", () => {
     expect(Object.keys(rows[0])).toEqual([
       "id",
       "sourceId",
-      "sender",
+      "ruleName",
       "status",
       "error",
       "accountHint",
@@ -1233,7 +1283,14 @@ describe("statement tools: writes reach their actions", () => {
       ["rename_secret", { id: secretId, name: "Stolen" }],
       ["delete_secret", { id: secretId }],
       ["save_statement_source", { id: sourceId, enabled: false }],
-      ["save_statement_source", { sender: "x.example.com", secretId }],
+      [
+        "save_statement_source",
+        {
+          name: "x",
+          conditions: conditionsFrom("x.example.com"),
+          secretId,
+        },
+      ],
       ["delete_statement_source", { id: sourceId }],
       ["check_older_statements", { sourceId, sinceMonth: monthsAgo(3) }],
       ["retry_statement", { id: unreadId }],
@@ -1272,6 +1329,19 @@ describe("statement tools: approval cards", () => {
       { label: "Name", value: "Renamed" },
     ]);
     expect(rename.destructive).toBe(false);
+
+    const saved = await describeCall(
+      "save_statement_source",
+      { id: sourceId, conditions: conditionsFrom("a.example.com", "card") },
+      person.id,
+    );
+    expect(saved.details).toEqual([
+      { label: "Id", value: "bank.example.com" },
+      {
+        label: "Conditions",
+        value: "From a.example.com and subject has “card”",
+      },
+    ]);
 
     const deleted = await describeCall(
       "delete_statement_source",

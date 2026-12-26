@@ -19,7 +19,7 @@ export function useNeighbourFocus(ids: string[]) {
       if (!focusLost()) return;
       root.current
         ?.querySelector<HTMLElement>(
-          next ? `[data-row="${next}"] button` : "[data-fallback]",
+          next ? `[data-row="${next}"] :is(button, a)` : "[data-fallback]",
         )
         ?.focus();
     });

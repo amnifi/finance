@@ -12,7 +12,12 @@
 const host = process.env.TEST_POSTGRES_HOST ?? "localhost";
 const port = process.env.TEST_POSTGRES_PORT ?? "5432";
 
-export const TEST_DB_NAME = "finance_test";
+/** Set to run parts of the suite at once, each in a database of its own. */
+export const TEST_DB_NAME = process.env.TEST_POSTGRES_DB ?? "finance_test";
+
+if (!/^finance_test\w*$/.test(TEST_DB_NAME)) {
+  throw new Error("TEST_POSTGRES_DB must start with finance_test.");
+}
 
 /** Connects to the built-in `postgres` database, only to CREATE the test one. */
 export const ADMIN_DATABASE_URL = `postgres://postgres:postgres@${host}:${port}/postgres`;

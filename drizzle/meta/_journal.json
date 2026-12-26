@@ -512,6 +512,13 @@
       "when": 1798280902526,
       "tag": "0072_statement_deleted",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1798282008858,
+      "tag": "0073_statement_rules",
+      "breakpoints": true
     }
   ]
 }

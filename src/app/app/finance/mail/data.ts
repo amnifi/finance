@@ -127,7 +127,7 @@ export async function loadSecrets(ownerId: string): Promise<SecretRow[]> {
     id: secret.id,
     name: secret.name,
     lastUsed: secret.lastUsedAt ? when(secret.lastUsedAt, now) : null,
-    usedBy: [...new Set(secret.usedBy.map((source) => source.sender))],
+    usedBy: [...new Set(secret.usedBy.map((source) => source.name))],
   }));
 }
 
@@ -143,7 +143,7 @@ export async function loadStatementAccounts(
   );
 }
 
-/** Statement senders, with when each was last checked. */
+/** Statement rules, with when each was last checked. */
 export async function loadStatementSources(
   ownerId: string,
 ): Promise<StatementSourceRow[]> {

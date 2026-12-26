@@ -31,7 +31,7 @@ export const timeFormat = new Intl.DateTimeFormat("en-IN", {
  * Today's mail by its time, older mail by its date — in the finance locale
  * and zone like every other Finance date, never the runtime's.
  */
-function formatDate(iso: string): string {
+export function formatDate(iso: string): string {
   const date = new Date(iso);
   return financeDayKey(date) === financeDayKey(new Date())
     ? timeFormat.format(date)

@@ -13,6 +13,11 @@ import {
   coverOf,
 } from "@/lib/finance/balance-cover";
 import {
+  type AiMailCondition,
+  buildGmailQuery,
+  parseMailGroup,
+} from "@/lib/finance/mail-query";
+import {
   amountInputValue,
   formatDayWithYear,
   formatMoney,
@@ -114,7 +119,7 @@ export function fixFor(
   // The file is read from the mail, so without it nothing can be tried.
   if (!source || mailboxRemoved) return null;
   if (status === "needs_password") return "password";
-  // Also when the sender sets one: the statement may name another.
+  // Also when the rule sets one: the statement may name another.
   // A skipped one can still be read for an account.
   if (status === "needs_account" || status === "skipped") return "account";
   // `reading` too: one whose read never queued waits for this.
@@ -138,33 +143,41 @@ export function secretInput(
   return id && value === "" ? { id, name } : { id, name, value };
 }
 
-type SourceFields = {
-  sender: string;
-  subjectWords: string;
+type RuleFields = {
+  name: string;
+  conditions: AiMailCondition;
   accountId: string;
   secretId: string;
 };
 
-type SourceBefore = {
+type RuleBefore = {
   id: string;
-  sender: string;
-  subjectWords: string | null;
+  name: string;
+  conditions: AiMailCondition;
   accountId: string | null;
   secretId: string | null;
 };
 
-/** The fields a sender save passes: all of a new one, else only the changed. */
-export function sourceChanges(before: SourceBefore | null, form: SourceFields) {
+/** What the conditions search for: how two trees are told apart. */
+const searchOf = (conditions: AiMailCondition): string => {
+  const group = parseMailGroup(conditions);
+  return group ? buildGmailQuery(group) : "";
+};
+
+/** The fields a rule save passes: all of a new one, else only the changed. */
+export function ruleChanges(before: RuleBefore | null, form: RuleFields) {
   const next = {
-    sender: form.sender.trim().toLowerCase(),
-    subjectWords: form.subjectWords.replace(/\s+/g, " ").trim() || null,
+    name: form.name.replace(/\s+/g, " ").trim(),
+    conditions: form.conditions,
     accountId: form.accountId || null,
     secretId: form.secretId || null,
   };
   if (!before) return next;
   const changed = Object.fromEntries(
-    Object.entries(next).filter(
-      ([key, value]) => value !== before[key as keyof typeof next],
+    Object.entries(next).filter(([key, value]) =>
+      key === "conditions"
+        ? searchOf(next.conditions) !== searchOf(before.conditions)
+        : value !== before[key as keyof typeof next],
     ),
   ) as Partial<typeof next>;
   return Object.keys(changed).length > 0 ? { id: before.id, ...changed } : null;
@@ -236,13 +249,13 @@ export function entryHref({
 }
 
 export const DISCONNECTED =
-  "The Gmail account this came from was disconnected. Connect it again, then check this sender’s older statements.";
+  "The Gmail account this came from was disconnected. Connect it again, then check this rule’s older statements.";
 const DISCONNECTED_OFF =
-  "The Gmail account this came from was disconnected. Connect it again and turn this sender on, then check its older statements.";
+  "The Gmail account this came from was disconnected. Connect it again and turn this rule on, then check its older statements.";
 export const REMOVED_SENDER =
-  "The sender was removed. Add it again, then check its older statements.";
+  "The rule was removed. Add one like it, then check its older statements.";
 const REMOVED_BOTH =
-  "The sender and the Gmail account for this were removed. Connect the account and add the sender again, then check its older statements.";
+  "The rule and the Gmail account for this were removed. Connect the account and add the rule again, then check its older statements.";
 const SKIPPED =
   "You skipped this account, so it isn’t compared with your books. To read it after all, choose its account.";
 const THREW = "That didn’t work. Check your connection and try again.";
@@ -253,14 +266,14 @@ export function problemText(
     mailboxRemoved?: boolean;
   },
   fix?: string,
-  senderOff = false,
+  ruleOff = false,
 ): string {
   if (statement.status === "skipped") return SKIPPED;
   if (!statement.sourceId) {
     return statement.mailboxRemoved ? REMOVED_BOTH : REMOVED_SENDER;
   }
   if (statement.mailboxRemoved) {
-    return senderOff ? DISCONNECTED_OFF : DISCONNECTED;
+    return ruleOff ? DISCONNECTED_OFF : DISCONNECTED;
   }
   return statement.error ?? fix ?? "No reason was recorded.";
 }
@@ -271,15 +284,13 @@ export function retryBlocked(
   chosen: {
     secretId: string;
     accountId: string;
-    senderSecretId: string | null;
+    ruleSecretId: string | null;
   },
 ): boolean {
   if (fix === "account") return !chosen.accountId;
   if (fix === "retry") return false;
   // "new" is a secret still being typed.
-  return (
-    chosen.secretId === "new" || !(chosen.secretId || chosen.senderSecretId)
-  );
+  return chosen.secretId === "new" || !(chosen.secretId || chosen.ruleSecretId);
 }
 
 /**
@@ -325,8 +336,8 @@ export function emptySteps(hasGmail: boolean): string[] {
   return [
     ...(hasGmail ? [] : ["Connect Gmail."]),
     "Save the statement’s password under Secrets.",
-    "Add the sender above.",
-    "Choose “Check older statements” on that sender.",
+    "Add the rule above.",
+    "Choose “Check older statements” on that rule.",
   ];
 }
 
@@ -548,7 +559,7 @@ export const statementNamed = (
 
 /** The words under a statement's name on Mail's Overview. */
 export function overviewDetail(
-  problem: Pick<StatementProblem, "status" | "error" | "fix" | "sender"> & {
+  problem: Pick<StatementProblem, "status" | "error" | "fix" | "ruleName"> & {
     sourceId: string;
   },
 ): string {
@@ -556,7 +567,7 @@ export function overviewDetail(
   if (problem.status === "not_balanced" && !/nothing was changed/i.test(text)) {
     text = `${text} Nothing was changed.`;
   }
-  return `${text} From ${problem.sender}.`;
+  return `${text} From ${problem.ruleName}.`;
 }
 
 /** Where focus was when a choice on a line was made. */
@@ -596,12 +607,12 @@ export function lastCheckedText(when: string | null): string {
 
 /** For a change that was saved while its check or read couldn't be queued. */
 export function startNotice(
-  kind: "sender" | "secret",
+  kind: "rule" | "secret",
   started: boolean,
-  senderOn = true,
+  ruleOn = true,
 ): string | null {
   if (started) return null;
-  return kind === "sender" && senderOn
+  return kind === "rule" && ruleOn
     ? "Saved, but the check couldn’t start. Run “Check older statements” in a few minutes."
     : "Saved, but the check couldn’t start. Use “Try again” on the statement.";
 }
@@ -619,7 +630,7 @@ export function problemShown(
   return isReading(statement) ? fix !== null && slow : true;
 }
 
-/** Whether to look for results after a sender was saved: only if checked. */
+/** Whether to look for results after a rule was saved: only if checked. */
 export function watchAfterSave(enabled: boolean, started: boolean): boolean {
   return enabled && started;
 }

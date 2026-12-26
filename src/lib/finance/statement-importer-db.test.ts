@@ -314,9 +314,16 @@ async function seedSource(
   extra: Partial<typeof financeStatementSources.$inferInsert> = {},
 ) {
   const id = newFinanceStatementSourceId();
-  await db
-    .insert(financeStatementSources)
-    .values({ id, userId: owner, sender: SENDER, ...extra });
+  await db.insert(financeStatementSources).values({
+    id,
+    userId: owner,
+    name: SENDER,
+    conditions: {
+      combinator: "and",
+      conditions: [{ field: "from", value: SENDER }],
+    },
+    ...extra,
+  });
   return id;
 }
 
@@ -621,7 +628,7 @@ describe("reading a statement", () => {
     expect(await statement(id)).toMatchObject({
       status: "needs_account",
       error:
-        "This statement is for Salary ··1234, but its sender is set to Household ··9999. Choose the account for this statement, or change it on the sender.",
+        "This statement is for Salary ··1234, but its rule is set to Household ··9999. Choose the account for this statement, or change it on the rule.",
       accountId: null,
     });
     expect(await linesOf(id)).toEqual([]);
@@ -2264,7 +2271,7 @@ describe("checking a source", () => {
       },
     });
     expect(vi.mocked(listGmailMessageIds).mock.calls[0][1].query).toBe(
-      `from:${SENDER} has:attachment filename:pdf newer_than:5d`,
+      `(from:${SENDER}) has:attachment filename:pdf newer_than:5d`,
     );
 
     vi.mocked(getGmailMessage).mockClear();
@@ -2285,13 +2292,18 @@ describe("checking a source", () => {
     ]);
   });
 
-  it("keeps a sender's quotes and operators as plain words", async () => {
+  it("keeps quotes and operators as plain words, and an OR in brackets", async () => {
     const s = await setup();
     await db
       .update(financeStatementSources)
       .set({
-        sender: 'Statements@Bank.example" OR from:x',
-        subjectWords: 'card" OR from:x {a} -b',
+        conditions: {
+          combinator: "or",
+          conditions: [
+            { field: "from", value: SENDER },
+            { field: "subject", value: 'card" OR from:x {a} -b' },
+          ],
+        },
       })
       .where(eq(financeStatementSources.id, s.source));
 
@@ -2299,12 +2311,69 @@ describe("checking a source", () => {
 
     expect(vi.mocked(listGmailMessageIds).mock.calls[0][1].query).toBe(
       [
-        'from:"statements@bank.example or from:x"',
+        `(from:${SENDER} OR subject:"card OR from:x {a} -b")`,
         "has:attachment filename:pdf",
-        'subject:card subject:"OR" subject:"from:x" subject:"{a}" subject:"-b"',
         // Midnight in India.
         `after:${Date.parse("2025-12-31T18:30:00Z") / 1000}`,
       ].join(" "),
+    );
+  });
+
+  it("reads mail from any address the rule names, and from no other it matches", async () => {
+    const s = await setup();
+    const recorded = () =>
+      db
+        .select()
+        .from(financeStatements)
+        .where(eq(financeStatements.userId, s.owner));
+    await db
+      .update(financeStatementSources)
+      .set({
+        conditions: {
+          combinator: "or",
+          conditions: [
+            { field: "from", value: "other.example" },
+            { field: "from", value: "bank.example" },
+            { field: "subject", value: "statement" },
+          ],
+        },
+      })
+      .where(eq(financeStatementSources.id, s.source));
+    mail();
+    await checkSource(s.source, null);
+    expect(await recorded()).toHaveLength(1);
+
+    await db
+      .update(financeStatementSources)
+      .set({
+        conditions: {
+          combinator: "or",
+          conditions: [
+            { field: "from", value: "other.example" },
+            { field: "subject", value: "statement" },
+          ],
+        },
+      })
+      .where(eq(financeStatementSources.id, s.source));
+    mail();
+    await checkSource(s.source, null);
+    expect(await recorded()).toHaveLength(1);
+  });
+
+  it("says so when the stored conditions can't be searched for", async () => {
+    const s = await setup();
+    await db
+      .update(financeStatementSources)
+      .set({ conditions: { combinator: "and", conditions: [] } })
+      .where(eq(financeStatementSources.id, s.source));
+    await checkSource(s.source, null);
+    expect(listGmailMessageIds).not.toHaveBeenCalled();
+    const [row] = await db
+      .select()
+      .from(financeStatementSources)
+      .where(eq(financeStatementSources.id, s.source));
+    expect(row.lastError).toBe(
+      "This rule can't be searched for. Edit its conditions.",
     );
   });
 

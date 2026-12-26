@@ -29,10 +29,10 @@ import {
   readingNotice,
   readingShown,
   retryBlocked,
+  ruleChanges,
   runningText,
   secretInput,
   sidedAmount,
-  sourceChanges,
   startNotice,
   statementTitle,
   watchAfterSave,
@@ -108,12 +108,12 @@ describe("fixFor", () => {
     expect(fixFor("reading", source)).toBe("retry");
   });
 
-  it("offers an account even when the sender sets one", () => {
+  it("offers an account even when the rule sets one", () => {
     // The statement may name a different one; the choice is for it alone.
     expect(fixFor("needs_account", { accountId: "a" })).toBe("account");
   });
 
-  it("offers nothing once the sender is gone", () => {
+  it("offers nothing once the rule is gone", () => {
     expect(fixFor("needs_password", null)).toBeNull();
   });
 });
@@ -136,46 +136,55 @@ describe("secretInput", () => {
   });
 });
 
-describe("sourceChanges", () => {
+describe("ruleChanges", () => {
+  const conditions = {
+    combinator: "and",
+    conditions: [{ field: "from", value: "bank.example.com" }],
+  };
   const before = {
     id: "x",
-    sender: "bank.example.com",
-    subjectWords: "statement",
+    name: "Bank",
+    conditions,
     accountId: "a1",
     secretId: null,
   };
-  const same = {
-    sender: "bank.example.com",
-    subjectWords: "statement",
-    accountId: "a1",
-    secretId: "",
-  };
+  const same = { name: "Bank", conditions, accountId: "a1", secretId: "" };
 
-  it("is null when nothing changed", () => {
-    expect(sourceChanges(before, same)).toBeNull();
+  it("is null when nothing changed, a blank row or key order included", () => {
+    expect(ruleChanges(before, same)).toBeNull();
     expect(
-      sourceChanges(before, {
+      ruleChanges(before, {
         ...same,
-        sender: " Bank.Example.com ",
-        subjectWords: " statement ",
+        name: " Bank ",
+        conditions: {
+          conditions: [
+            { value: "bank.example.com", field: "from" },
+            { field: "subject", value: "" },
+          ],
+          combinator: "and",
+        },
       }),
     ).toBeNull();
   });
 
   it("passes only what changed, clearing with null", () => {
     expect(
-      sourceChanges(before, { ...same, accountId: "", secretId: "s1" }),
+      ruleChanges(before, { ...same, accountId: "", secretId: "s1" }),
     ).toStrictEqual({ id: "x", accountId: null, secretId: "s1" });
-    expect(sourceChanges(before, { ...same, subjectWords: "" })).toStrictEqual({
+    const other = {
+      combinator: "and",
+      conditions: [{ field: "from", value: "other.example.com" }],
+    };
+    expect(ruleChanges(before, { ...same, conditions: other })).toStrictEqual({
       id: "x",
-      subjectWords: null,
+      conditions: other,
     });
   });
 
-  it("passes every field of a new sender", () => {
-    expect(sourceChanges(null, { ...same, accountId: "" })).toStrictEqual({
-      sender: "bank.example.com",
-      subjectWords: "statement",
+  it("passes every field of a new rule", () => {
+    expect(ruleChanges(null, { ...same, accountId: "" })).toStrictEqual({
+      name: "Bank",
+      conditions,
       accountId: null,
       secretId: null,
     });
@@ -231,7 +240,7 @@ describe("problemText", () => {
     expect(problemText({ ...at, error: null })).toBe("No reason was recorded.");
   });
 
-  it("doesn't ask for a password once the sender is gone", () => {
+  it("doesn't ask for a password once the rule is gone", () => {
     expect(problemText({ ...removed, error: "Choose a password." })).toBe(
       REMOVED_SENDER,
     );
@@ -239,12 +248,12 @@ describe("problemText", () => {
 });
 
 describe("retryBlocked", () => {
-  const blank = { secretId: "", accountId: "", senderSecretId: null };
+  const blank = { secretId: "", accountId: "", ruleSecretId: null };
 
-  it("waits for a secret when the sender has none", () => {
+  it("waits for a secret when the rule has none", () => {
     expect(retryBlocked("password", blank)).toBe(true);
     expect(retryBlocked("password", { ...blank, secretId: "s" })).toBe(false);
-    expect(retryBlocked("password", { ...blank, senderSecretId: "s" })).toBe(
+    expect(retryBlocked("password", { ...blank, ruleSecretId: "s" })).toBe(
       false,
     );
   });
@@ -254,7 +263,7 @@ describe("retryBlocked", () => {
       retryBlocked("password", {
         ...blank,
         secretId: "new",
-        senderSecretId: "s",
+        ruleSecretId: "s",
       }),
     ).toBe(true);
   });
@@ -537,8 +546,8 @@ describe("focusAfter", () => {
   });
 });
 
-describe("a disconnected statement of a sender that is off", () => {
-  it("says to turn the sender on too", () => {
+describe("a disconnected statement of a rule that is off", () => {
+  it("says to turn the rule on too", () => {
     const statement = {
       status: "failed" as const,
       sourceId: "s",
@@ -546,7 +555,7 @@ describe("a disconnected statement of a sender that is off", () => {
       mailboxRemoved: true,
     };
     expect(problemText(statement, undefined, true)).toContain(
-      "turn this sender on",
+      "turn this rule on",
     );
     expect(problemText(statement)).toBe(DISCONNECTED);
   });
@@ -555,7 +564,7 @@ describe("a disconnected statement of a sender that is off", () => {
 describe("overviewDetail", () => {
   const problem = {
     sourceId: "s",
-    sender: "a@example.com",
+    ruleName: "a@example.com",
     error: "The lines don’t add up.",
     fix: "Nothing was changed. Try reading it again.",
   };
@@ -587,12 +596,12 @@ describe("lastCheckedText", () => {
 
 describe("startNotice", () => {
   it("says nothing when the work was queued", () => {
-    expect(startNotice("sender", true)).toBeNull();
+    expect(startNotice("rule", true)).toBeNull();
     expect(startNotice("secret", true)).toBeNull();
   });
 
   it("says what to do when it wasn't", () => {
-    expect(startNotice("sender", false)).toContain(
+    expect(startNotice("rule", false)).toContain(
       "Run “Check older statements” in a few minutes.",
     );
     expect(startNotice("secret", false)).toContain(
@@ -600,23 +609,23 @@ describe("startNotice", () => {
     );
   });
 
-  it("doesn't point a sender that is off at a button it hasn't got", () => {
-    expect(startNotice("sender", false, false)).toContain("“Try again”");
+  it("doesn't point a rule that is off at a button it hasn't got", () => {
+    expect(startNotice("rule", false, false)).toContain("“Try again”");
   });
 });
 
-describe("a removed sender", () => {
+describe("a removed rule", () => {
   const statement = { status: "failed" as const, sourceId: null, error: null };
 
   it("says how to get the statement read", () => {
     expect(problemText(statement)).toBe(
-      "The sender was removed. Add it again, then check its older statements.",
+      "The rule was removed. Add one like it, then check its older statements.",
     );
   });
 
   it("names the Gmail account too when that is gone as well", () => {
     expect(problemText({ ...statement, mailboxRemoved: true })).toContain(
-      "Connect the account and add the sender again",
+      "Connect the account and add the rule again",
     );
   });
 });
