@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type AgentMessage,
+  agentTurn,
   parseArguments,
   toClaudeMessages,
   toCompatibleMessages,
@@ -115,4 +116,59 @@ describe("parseArguments", () => {
     expect(parseArguments("[1]")).toEqual({});
     expect(parseArguments(null)).toEqual({});
   });
+});
+
+it("sends tools and a reasoning-compatible token limit to OpenAI", async () => {
+  const request = vi.fn().mockResolvedValue(
+    Response.json({
+      choices: [
+        {
+          message: {
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: { name: "list_accounts", arguments: "{}" },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+  );
+  vi.stubGlobal("fetch", request);
+  try {
+    const turn = await agentTurn(
+      "Help",
+      [{ role: "user", text: "Accounts?" }],
+      [
+        {
+          name: "list_accounts",
+          description: "List accounts",
+          parameters: { type: "object" },
+        },
+      ],
+      {
+        provider: "openai",
+        apiKey: "test",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-5-mini",
+      },
+    );
+    const [url, options] = request.mock.calls[0];
+    expect(url).toBe("https://api.openai.com/v1/chat/completions");
+    const body = JSON.parse(options.body);
+    expect(body).toMatchObject({
+      model: "gpt-5-mini",
+      max_completion_tokens: 16000,
+      tools: [{ type: "function", function: { name: "list_accounts" } }],
+    });
+    expect(body).not.toHaveProperty("temperature");
+    expect(body).not.toHaveProperty("max_tokens");
+    expect(turn.calls).toEqual([
+      { id: "call_1", name: "list_accounts", input: {} },
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

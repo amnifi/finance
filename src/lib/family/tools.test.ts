@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
+import {
+  addAiProvider,
+  editAiProvider,
+  listAiModels,
+  saveAiKey,
+  saveAiSettings,
+  testAiConnection,
+} from "@/app/app/(hub)/admin/settings-actions";
 import { actAs } from "@/lib/actions";
+import { embeddingTarget } from "@/lib/ai/embed";
 import { db } from "@/lib/db";
 import { appAccess, userCapability } from "@/lib/db/schema/access";
 import { auditLogs } from "@/lib/db/schema/audit";
@@ -21,6 +30,8 @@ import {
   FINANCE_READ,
   FINANCE_WRITE,
 } from "@/lib/oauth-scopes";
+import { OPENAI_BASE_URL, OPENROUTER_BASE_URL } from "@/lib/settings/ai";
+import { getAiConfig } from "@/lib/settings/store";
 import {
   assistantToolSpecs,
   describeAssistantCall,
@@ -148,6 +159,8 @@ describe("family tool definitions", () => {
         "admin_remove_family_member",
         "admin_transfer_family_ownership",
         "admin_delete_family",
+        "admin_remove_ai_key",
+        "admin_remove_ai_provider",
       ].sort(),
     );
     for (const t of FAMILY_TOOLS.filter((t) => !t.write)) {
@@ -672,5 +685,345 @@ describe("the sign-up switch tools", () => {
     expect(parsed(await call(admin, "admin_get_signup"))).toMatchObject({
       enabled: false,
     });
+  });
+});
+
+describe("site AI settings", () => {
+  it("keeps compatible providers separate even when model IDs match", async () => {
+    const admin = await seedUser("admin");
+    vi.stubEnv("BACKUP_ENCRYPTION_KEY", Buffer.alloc(32, 2).toString("base64"));
+    const request = vi.fn(async () =>
+      Response.json({ data: [{ id: "shared" }] }),
+    );
+    vi.stubGlobal("fetch", request);
+    try {
+      const first = new FormData();
+      first.set("name", "First");
+      first.set("baseUrl", "https://first.example/v1/");
+      first.set("apiKey", "sk-first-1111");
+      expect(await actAs(admin, () => addAiProvider(first))).toEqual({
+        ok: true,
+      });
+      const second = {
+        name: "Second",
+        baseUrl: "https://second.example/api/v1",
+      };
+      expect((await call(admin, "admin_add_ai_provider", second)).error).toBe(
+        false,
+      );
+      expect((await call(admin, "admin_add_ai_provider", second)).error).toBe(
+        true,
+      );
+      const view = parsed(await call(admin, "admin_get_ai_settings"));
+      const findId = (name: string) =>
+        Object.keys(view.providers).find(
+          (id) => view.providers[id].name === name,
+        ) as string;
+      const one = findId("First"),
+        two = findId("Second");
+      expect(one).not.toEqual(two);
+      expect(view.providers[one]).toEqual({
+        name: "First",
+        baseUrl: "https://first.example/v1",
+        hasApiKey: true,
+        apiKeyHint: "1111",
+      });
+      const key = new FormData();
+      key.set("provider", two);
+      key.set("baseUrl", second.baseUrl);
+      key.set("apiKey", "sk-second-2222");
+      expect(await actAs(admin, () => saveAiKey(key))).toEqual({ ok: true });
+      expect(
+        (
+          await actAs(admin, () =>
+            listAiModels({
+              provider: one,
+              baseUrl: second.baseUrl,
+              apiKey: "",
+            }),
+          )
+        ).ok,
+      ).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+      for (const [kind, provider] of [
+        ["text", one],
+        ["vision", two],
+      ]) {
+        expect(
+          (await call(admin, "admin_list_ai_models", { provider })).error,
+        ).toBe(false);
+        expect(
+          (
+            await call(admin, "admin_set_ai_model", {
+              kind,
+              provider,
+              model: "shared",
+            })
+          ).error,
+        ).toBe(false);
+      }
+      expect(request).toHaveBeenNthCalledWith(
+        1,
+        "https://first.example/v1/models",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer sk-first-1111",
+          }),
+        }),
+      );
+      expect(request).toHaveBeenNthCalledWith(
+        2,
+        "https://second.example/api/v1/models",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer sk-second-2222",
+          }),
+        }),
+      );
+      expect((await getAiConfig())?.models).toMatchObject({
+        text: { provider: one, apiKey: "sk-first-1111" },
+        vision: { provider: two, apiKey: "sk-second-2222" },
+      });
+      const edit = (provider: string, changes: Record<string, string>) =>
+        call(admin, "admin_edit_ai_provider", { provider, ...changes });
+      expect((await edit("openai", { name: "Renamed" })).error).toBe(true);
+      expect((await edit(one, { name: "second" })).error).toBe(true);
+      expect((await edit(one, { name: "Renamed" })).error).toBe(false);
+      expect(
+        (await edit(one, { baseUrl: "https://changed.example/v1" })).error,
+      ).toBe(true);
+      expect((await getAiConfig())?.models.text).toMatchObject({
+        provider: one,
+        baseUrl: "https://first.example/v1",
+        apiKey: "sk-first-1111",
+        model: "shared",
+      });
+      const change = new FormData();
+      change.set("provider", one);
+      change.set("baseUrl", "https://changed.example/v1/");
+      change.set("apiKey", "sk-new-3333");
+      expect(await actAs(admin, () => editAiProvider(change))).toEqual({
+        ok: true,
+      });
+      expect((await getAiConfig())?.models.text).toMatchObject({
+        provider: one,
+        baseUrl: "https://changed.example/v1",
+        apiKey: "sk-new-3333",
+        model: "shared",
+      });
+      expect(
+        parsed(await call(admin, "admin_get_ai_settings")).providers[one],
+      ).toMatchObject({ name: "Renamed", apiKeyHint: "3333" });
+      const remove = (provider: string) =>
+        call(admin, "admin_remove_ai_provider", { provider });
+      expect((await remove("openai")).error).toBe(true);
+      expect((await remove(one)).error).toBe(true);
+      await call(admin, "admin_set_ai_model", {
+        kind: "text",
+        provider: one,
+        model: null,
+      });
+      expect((await remove(one)).error).toBe(false);
+      const after = parsed(await call(admin, "admin_get_ai_settings"));
+      expect(after.providers[one]).toBeUndefined();
+      expect(after.providers[two]).toMatchObject({
+        name: "Second",
+        hasApiKey: true,
+      });
+      expect(
+        (await call(admin, "admin_list_ai_models", { provider: one })).error,
+      ).toBe(true);
+      expect(await auditFor("settings.ai.updated", admin.id)).toContainEqual(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            change: "provider_removed",
+            provider: one,
+          }),
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses the saved OpenAI key without revealing it and edits only the chosen job", async () => {
+    const admin = await seedUser("admin");
+    const other = await seedUser();
+    vi.stubEnv("BACKUP_ENCRYPTION_KEY", Buffer.alloc(32, 1).toString("base64"));
+    const fetchModels = vi.fn().mockResolvedValue(
+      Response.json({
+        data: [
+          { id: "gpt-4.1-mini" },
+          { id: "text-embedding-3-small" },
+          { id: "whisper-1" },
+          { id: "gpt-4o-realtime-preview" },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchModels);
+    try {
+      const save = (provider: string, key: string) => {
+        const card = new FormData();
+        card.set("provider", provider);
+        card.set(
+          "baseUrl",
+          provider === "openrouter"
+            ? OPENROUTER_BASE_URL
+            : "https://wrong.example",
+        );
+        card.set("apiKey", key);
+        return actAs(admin, () => saveAiKey(card));
+      };
+      expect(
+        await Promise.all([
+          save("openai", "sk-fake-secret-1234"),
+          save("openrouter", "sk-other-5678"),
+        ]),
+      ).toEqual([{ ok: true }, { ok: true }]);
+      const data = new FormData();
+      data.set("openai.apiKey", "ignored");
+      data.set("text.provider", "openai");
+      data.set("text.model", "gpt-4.1-mini");
+      data.set("vision.provider", "anthropic");
+      data.set("embedding.provider", "openrouter");
+      expect(await actAs(admin, () => saveAiSettings(data))).toMatchObject({
+        ok: true,
+      });
+      expect((await call(other, "admin_get_ai_settings")).error).toBe(true);
+      const view = await call(admin, "admin_get_ai_settings");
+      expect(view.content).not.toContain("fake-secret");
+      expect(parsed(view).providers.openai).toEqual({
+        baseUrl: OPENAI_BASE_URL,
+        hasApiKey: true,
+        apiKeyHint: "1234",
+      });
+      const listed = parsed(
+        await call(admin, "admin_list_ai_models", { provider: "openai" }),
+      );
+      expect(fetchModels).toHaveBeenCalledTimes(1);
+      expect(fetchModels).toHaveBeenCalledWith(
+        `${OPENAI_BASE_URL}/models`,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer sk-fake-secret-1234",
+          }),
+        }),
+      );
+      expect(listed.models).toMatchObject([
+        { id: "gpt-4.1-mini", kinds: ["text", "vision"] },
+        { id: "text-embedding-3-small", kinds: ["embedding"] },
+      ]);
+      const probe = {
+        provider: "openrouter",
+        baseUrl: "https://other.example/v1",
+        apiKey: "",
+      };
+      expect((await actAs(admin, () => testAiConnection(probe))).ok).toBe(
+        false,
+      );
+      expect(
+        (
+          await call(other, "admin_test_ai_connection", {
+            provider: "openrouter",
+          })
+        ).error,
+      ).toBe(true);
+      expect(fetchModels).toHaveBeenCalledTimes(1);
+      fetchModels.mockResolvedValueOnce(
+        Response.json({ data: { label: "private" } }),
+      );
+      const checked = await call(admin, "admin_test_ai_connection", {
+        provider: "openrouter",
+      });
+      expect(checked.error).toBe(false);
+      expect(checked.content).not.toContain("private");
+      expect(fetchModels).toHaveBeenLastCalledWith(
+        `${OPENROUTER_BASE_URL}/key`,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer sk-other-5678",
+          }),
+        }),
+      );
+      fetchModels.mockResolvedValueOnce(
+        new Response("secret", { status: 401 }),
+      );
+      const rejected = await actAs(admin, () =>
+        testAiConnection({
+          provider: "openai",
+          baseUrl: OPENAI_BASE_URL,
+          apiKey: "sk-draft",
+        }),
+      );
+      expect(rejected).toEqual({
+        ok: false,
+        error: "The provider rejected the API key.",
+      });
+      expect(fetchModels).toHaveBeenLastCalledWith(
+        `${OPENAI_BASE_URL}/models`,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer sk-draft",
+          }),
+        }),
+      );
+      fetchModels.mockResolvedValueOnce(Response.json({ data: [] }));
+      expect(
+        (await call(admin, "admin_test_ai_connection", { provider: "openai" }))
+          .error,
+      ).toBe(false);
+      expect((await getAiConfig())?.models.text?.apiKey).toBe(
+        "sk-fake-secret-1234",
+      );
+      const choice = { provider: "openai", model: "text-embedding-3-small" };
+      expect(
+        (
+          await call(admin, "admin_set_ai_model", {
+            kind: "embedding",
+            ...choice,
+          })
+        ).error,
+      ).toBe(false);
+      expect(await embeddingTarget()).toMatchObject({
+        ...choice,
+        baseUrl: OPENAI_BASE_URL,
+        apiKey: "sk-fake-secret-1234",
+      });
+      expect(parsed(await call(admin, "admin_get_ai_settings")).models).toEqual(
+        { ...parsed(view).models, embedding: choice },
+      );
+      expect(
+        (await call(other, "admin_remove_ai_key", { provider: "openai" }))
+          .error,
+      ).toBe(true);
+      expect(
+        (await call(admin, "admin_remove_ai_key", { provider: "openai" }))
+          .error,
+      ).toBe(false);
+      const after = parsed(await call(admin, "admin_get_ai_settings"));
+      expect(after.providers.openai).toMatchObject({
+        hasApiKey: false,
+        apiKeyHint: null,
+      });
+      expect(after.providers.openrouter).toMatchObject({
+        hasApiKey: true,
+        apiKeyHint: "5678",
+      });
+      expect(after.models).toEqual({
+        ...parsed(view).models,
+        embedding: choice,
+      });
+      expect(await embeddingTarget()).toBeNull();
+      expect(await save("openai", "sk-replacement-4321")).toEqual({ ok: true });
+      expect(await embeddingTarget()).toMatchObject({
+        ...choice,
+        apiKey: "sk-replacement-4321",
+      });
+      expect(await auditFor("settings.ai.updated", admin.id)).toHaveLength(6);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -23,6 +23,8 @@ import {
   financeTransactions,
 } from "@/lib/db/schema/finance";
 import { newFinanceEmbeddingId } from "@/lib/ids";
+import { isCustomProvider } from "@/lib/settings/ai";
+import type { AiTarget } from "@/lib/settings/store";
 import { aiLimitReached } from "./ai-limit";
 import { categoryPath } from "./categories";
 import {
@@ -297,13 +299,14 @@ export async function syncFinanceEmbeddings(): Promise<EmbeddingSyncStats> {
   const target = await embeddingTarget();
   if (!target) return stats;
 
-  const all = await loadWork(target.model);
+  const model = embeddingIdentity(target);
+  const all = await loadWork(model);
   const unchanged: string[] = [];
   const changed: Work[] = [];
   for (const work of all) {
     if (
       work.embeddingId &&
-      work.model === target.model &&
+      work.model === model &&
       work.hash === contentHash(work.text)
     ) {
       unchanged.push(work.embeddingId);
@@ -341,7 +344,7 @@ export async function syncFinanceEmbeddings(): Promise<EmbeddingSyncStats> {
         bySource.set(work.source, list);
       });
       for (const [source, rows] of bySource) {
-        await store(target.model, source, rows);
+        await store(model, source, rows);
       }
       stats.embedded += batch.length;
     }
@@ -362,9 +365,17 @@ const list = (ids: readonly string[]) =>
 const asVector = (vector: readonly number[]) =>
   sql`${JSON.stringify(vector)}::vector`;
 
+// Two compatible hosts may use the same model id for unrelated vectors.
+function embeddingIdentity(target: AiTarget) {
+  return isCustomProvider(target.provider)
+    ? JSON.stringify([target.provider, target.baseUrl, target.model])
+    : target.model;
+}
+
 /** The embedding model's name, or null when there is none to read by. */
 async function currentModel(): Promise<string | null> {
-  return (await embeddingTarget())?.model ?? null;
+  const target = await embeddingTarget();
+  return target ? embeddingIdentity(target) : null;
 }
 
 /**
@@ -429,9 +440,10 @@ const QUERY_CACHE_SIZE = 100;
 async function queryVector(ownerId: string, text: string) {
   const target = await embeddingTarget();
   if (!target) return null;
-  const key = `${target.model}\n${text}`;
+  const model = embeddingIdentity(target);
+  const key = `${model}\n${text}`;
   const cached = queryCache.get(key);
-  if (cached) return { model: target.model, vector: cached };
+  if (cached) return { model, vector: cached };
   // Over the hour's share, search works on the words alone.
   if (await aiLimitReached("search", ownerId)) return null;
   try {
@@ -440,7 +452,7 @@ async function queryVector(ownerId: string, text: string) {
       queryCache.delete(queryCache.keys().next().value as string);
     }
     queryCache.set(key, vector);
-    return { model: target.model, vector };
+    return { model, vector };
   } catch (error) {
     // Search still works on the words alone.
     if (error instanceof AiUnavailableError) return null;

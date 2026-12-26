@@ -4,7 +4,11 @@ import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/actions";
 import { ADMIN_DENIED_ERROR, requireSiteAdmin } from "@/lib/admin/guard";
-import { AiModelsError, listProviderModels } from "@/lib/ai/models";
+import {
+  AiModelsError,
+  checkProviderConnection,
+  listProviderModels,
+} from "@/lib/ai/models";
 import { searchWeb, WebSearchError } from "@/lib/ai/web-search";
 import { recordAudit } from "@/lib/audit";
 import { decryptString, encryptString } from "@/lib/crypto/secretbox";
@@ -14,16 +18,17 @@ import { setSiteFamiliesEnabled } from "@/lib/family/service";
 import { BILL_CONNECTOR_TYPES } from "@/lib/finance/attachments";
 import {
   AI_MODEL_KINDS,
-  AI_PROVIDERS,
-  type AiModelChoice,
   type AiModelKind,
   type AiModelOption,
   type AiProvider,
   type AiProviderSettings,
   apiKeyHint,
+  isCustomProvider,
   normalizeBaseUrl,
   normalizeModelId,
   parseAiProvider,
+  providerIds,
+  providerLabel,
   providerServes,
 } from "@/lib/settings/ai";
 import {
@@ -34,11 +39,11 @@ import { googleSignInConfigured } from "@/lib/settings/signup";
 import {
   getAiSettings,
   getSignupSettings,
-  setAiSettings,
   setBillUploadSettings,
   setNotificationSettings,
   setSignupSettings,
   setWebSearchSettings,
+  updateAiSettings,
 } from "@/lib/settings/store";
 import {
   parseWebSearchEnv,
@@ -141,15 +146,16 @@ export async function saveNotificationSettings(
 const API_KEY_MAX = 1024;
 
 /**
- * The endpoint a provider talks to: whatever the admin typed for an
- * OpenAI-compatible one, always Anthropic's own for Claude.
+ * OpenAI and Claude always use their own endpoints.
  */
 function resolveBaseUrl(
   provider: AiProvider,
   typed: unknown,
   stored: AiProviderSettings,
 ): string | null {
-  return provider === "anthropic" ? stored.baseUrl : normalizeBaseUrl(typed);
+  return provider === "openrouter" || isCustomProvider(provider)
+    ? normalizeBaseUrl(typed)
+    : stored.baseUrl;
 }
 
 /**
@@ -176,25 +182,62 @@ function resolveApiKey(
   return { apiKey: decryptString(stored.apiKeyEncrypted) };
 }
 
-/** The provider's models for the pickers, without saving anything. */
-export async function listAiModels(input: {
-  provider: string;
-  baseUrl: string;
-  apiKey: string;
-}): Promise<ActionResult<{ models: AiModelOption[] }>> {
-  const admin = await requireSiteAdmin("settings.ai.list_models");
-  if (!admin) return { ok: false, error: ADMIN_DENIED_ERROR };
+type ProviderInput = { provider: string; baseUrl: string; apiKey: string };
 
+async function providerConnection(
+  input: ProviderInput,
+  action: string,
+): Promise<
+  ActionResult<{ provider: AiProvider; baseUrl: string; apiKey: string | null }>
+> {
+  const admin = await requireSiteAdmin(action);
+  if (!admin) return { ok: false, error: ADMIN_DENIED_ERROR };
   const provider = parseAiProvider(input.provider);
   if (!provider) return { ok: false, error: "Pick a provider." };
   const stored = (await getAiSettings()).providers[provider];
+  if (!stored) return { ok: false, error: "Unknown provider." };
   const baseUrl = resolveBaseUrl(provider, input.baseUrl, stored);
   if (!baseUrl) return { ok: false, error: "Enter an http(s) base URL." };
   const key = resolveApiKey(String(input.apiKey ?? "").trim(), baseUrl, stored);
   if ("error" in key) return { ok: false, error: key.error };
 
+  return { ok: true, data: { provider, baseUrl, apiKey: key.apiKey } };
+}
+
+export async function testAiConnection(
+  input: ProviderInput,
+): Promise<ActionResult<{ message: string }>> {
   try {
-    const models = await listProviderModels(provider, baseUrl, key.apiKey);
+    const connection = await providerConnection(
+      input,
+      "settings.ai.test_connection",
+    );
+    if (!connection.ok) return connection;
+    const { provider, baseUrl, apiKey } = connection.data;
+    if (!apiKey)
+      return { ok: false, error: "Enter an API key to test the connection." };
+    const message = await checkProviderConnection(provider, baseUrl, apiKey);
+    return { ok: true, data: { message } };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof AiModelsError
+          ? error.message
+          : "Couldn’t test the connection. Check the endpoint and try again.",
+    };
+  }
+}
+
+/** The provider's models for the pickers, without saving anything. */
+export async function listAiModels(
+  input: ProviderInput,
+): Promise<ActionResult<{ models: AiModelOption[] }>> {
+  const connection = await providerConnection(input, "settings.ai.list_models");
+  if (!connection.ok) return connection;
+  const { provider, baseUrl, apiKey } = connection.data;
+  try {
+    const models = await listProviderModels(provider, baseUrl, apiKey);
     return { ok: true, data: { models } };
   } catch (error) {
     return {
@@ -207,100 +250,19 @@ export async function listAiModels(input: {
   }
 }
 
-const PROVIDER_LABELS: Record<AiProvider, string> = {
-  openrouter: "OpenRouter",
-  anthropic: "Claude",
-};
 const KIND_LABELS: Record<AiModelKind, string> = {
   text: "Text",
   vision: "Vision",
   embedding: "Embeddings",
 };
 
-/** One provider's endpoint and key, from fields prefixed with its name. */
-function readProvider(
-  formData: FormData,
-  provider: AiProvider,
-  stored: AiProviderSettings,
-):
-  | {
-      settings: AiProviderSettings;
-      apiKey: "cleared" | "replaced" | "unchanged";
-    }
-  | { error: string } {
-  const label = PROVIDER_LABELS[provider];
-  const baseUrl = resolveBaseUrl(
-    provider,
-    formData.get(`${provider}.baseUrl`),
-    stored,
-  );
-  if (!baseUrl) return { error: `Enter an http(s) base URL for ${label}.` };
-
-  const typedKey = String(formData.get(`${provider}.apiKey`) ?? "").trim();
-  if (formData.get(`${provider}.clearApiKey`) === "1") {
-    return {
-      settings: { baseUrl, apiKeyEncrypted: null, apiKeyHint: null },
-      apiKey: "cleared",
-    };
-  }
-  if (typedKey) {
-    const key = resolveApiKey(typedKey, baseUrl, stored);
-    if ("error" in key) return { error: key.error };
-    return {
-      settings: {
-        baseUrl,
-        apiKeyEncrypted: encryptString(typedKey),
-        apiKeyHint: apiKeyHint(typedKey),
-      },
-      apiKey: "replaced",
-    };
-  }
-  if (stored.apiKeyEncrypted && stored.baseUrl !== baseUrl) {
-    return { error: `Enter the ${label} API key again for the new base URL.` };
-  }
-  return { settings: { ...stored, baseUrl }, apiKey: "unchanged" };
-}
-
-/**
- * Both providers' endpoints and encrypted keys, and for each job the
- * provider and model that serve it.
- */
-export async function saveAiSettings(
-  formData: FormData,
+async function editAiSettings(
+  edit: Parameters<typeof updateAiSettings>[1],
 ): Promise<ActionResult> {
   const admin = await requireSiteAdmin("settings.ai.save");
   if (!admin) return { ok: false, error: ADMIN_DENIED_ERROR };
-
-  const stored = await getAiSettings();
-  const providers = {} as Record<AiProvider, AiProviderSettings>;
-  const keyChanges = {} as Record<AiProvider, string>;
-  for (const provider of AI_PROVIDERS) {
-    const read = readProvider(formData, provider, stored.providers[provider]);
-    if ("error" in read) return { ok: false, error: read.error };
-    providers[provider] = read.settings;
-    keyChanges[provider] = read.apiKey;
-  }
-
-  const models = {} as Record<AiModelKind, AiModelChoice>;
-  for (const kind of AI_MODEL_KINDS) {
-    const provider = parseAiProvider(formData.get(`${kind}.provider`));
-    if (!provider || !providerServes(provider, kind)) {
-      return {
-        ok: false,
-        error: `Pick a provider that offers ${KIND_LABELS[kind].toLowerCase()} models.`,
-      };
-    }
-    const model = normalizeModelId(formData.get(`${kind}.model`));
-    if (model && !providers[provider].apiKeyEncrypted) {
-      return {
-        ok: false,
-        error: `${KIND_LABELS[kind]} uses ${PROVIDER_LABELS[provider]}, which has no API key. Add one, or pick the other provider.`,
-      };
-    }
-    models[kind] = { provider, model };
-  }
-
-  await setAiSettings({ providers, models }, admin.id);
+  const result = await updateAiSettings(admin.id, edit);
+  if ("error" in result) return { ok: false, error: result.error };
   await recordAudit({
     actorType: "user",
     actorId: admin.id,
@@ -308,15 +270,171 @@ export async function saveAiSettings(
     action: "settings.ai.updated",
     targetType: "site",
     targetId: "ai",
-    metadata: {
-      openrouterBaseUrl: providers.openrouter.baseUrl,
-      apiKeys: keyChanges,
-      models,
-    },
+    metadata: result.metadata,
   });
   revalidatePath("/app/admin/settings");
   revalidatePath("/app/finance", "layout");
   return { ok: true };
+}
+
+export async function addAiProvider(data: FormData): Promise<ActionResult> {
+  return saveCustomProvider(data, false);
+}
+
+export async function editAiProvider(data: FormData): Promise<ActionResult> {
+  return saveCustomProvider(data, true);
+}
+
+function saveCustomProvider(
+  data: FormData,
+  editing: boolean,
+): Promise<ActionResult> {
+  return editAiSettings(({ providers }) => {
+    const provider = editing
+      ? data.get("provider")
+      : `custom-${crypto.randomUUID()}`;
+    if (!isCustomProvider(provider) || (editing && !providers[provider]))
+      return { error: "Choose an existing custom provider." };
+    const stored = providers[provider];
+    const name = data.has("name")
+      ? String(data.get("name")).trim()
+      : stored?.name;
+    if (!name || name.length > 60)
+      return { error: "Enter a provider name of up to 60 characters." };
+    if (
+      providerIds(providers).some(
+        (id) =>
+          id !== provider &&
+          providerLabel(id, providers[id]).toLowerCase() === name.toLowerCase(),
+      )
+    )
+      return { error: "That provider name is already in use." };
+    const baseUrl = data.has("baseUrl")
+      ? normalizeBaseUrl(data.get("baseUrl"))
+      : stored?.baseUrl;
+    if (!baseUrl)
+      return {
+        error:
+          "Enter an HTTP or HTTPS API base URL without credentials, query or fragment.",
+      };
+    const typed = String(data.get("apiKey") ?? "").trim();
+    if (stored?.apiKeyEncrypted && stored.baseUrl !== baseUrl && !typed)
+      return {
+        error:
+          "Enter a key for the new base URL or remove the saved key first.",
+      };
+    if (typed) {
+      const key = resolveApiKey(
+        typed,
+        baseUrl,
+        stored ?? { baseUrl, apiKeyEncrypted: null, apiKeyHint: null },
+      );
+      if ("error" in key) return key;
+    }
+    providers[provider] = {
+      name,
+      baseUrl,
+      apiKeyEncrypted: typed
+        ? encryptString(typed)
+        : (stored?.apiKeyEncrypted ?? null),
+      apiKeyHint: typed ? apiKeyHint(typed) : (stored?.apiKeyHint ?? null),
+    };
+    return {
+      metadata: {
+        provider,
+        name,
+        baseUrl,
+        change: editing ? "provider_edited" : "provider_added",
+        keyReplaced: !!typed,
+      },
+    };
+  });
+}
+
+export async function removeAiProvider(data: FormData): Promise<ActionResult> {
+  return editAiSettings(({ providers, models }) => {
+    const provider = data.get("provider");
+    if (!isCustomProvider(provider) || !providers[provider])
+      return { error: "Choose an existing custom provider." };
+    if (
+      AI_MODEL_KINDS.some(
+        (kind) => models[kind].provider === provider && models[kind].model,
+      )
+    )
+      return {
+        error:
+          "Switch or clear this provider’s models and save your choices before removing it.",
+      };
+    for (const kind of AI_MODEL_KINDS) {
+      if (models[kind].provider === provider)
+        models[kind] = { provider: "openrouter", model: null };
+    }
+    delete providers[provider];
+    return { metadata: { provider, change: "provider_removed" } };
+  });
+}
+
+export async function saveAiKey(data: FormData): Promise<ActionResult> {
+  return editAiSettings(({ providers }) => {
+    const provider = parseAiProvider(data.get("provider"));
+    if (!provider || !providers[provider]) return { error: "Pick a provider." };
+    const stored = providers[provider];
+    const baseUrl = resolveBaseUrl(provider, data.get("baseUrl"), stored);
+    if (!baseUrl) return { error: "Enter an http(s) base URL." };
+    const typed = String(data.get("apiKey") ?? "").trim();
+    if (!typed) return { error: "Enter an API key." };
+    const key = resolveApiKey(typed, baseUrl, stored);
+    if ("error" in key) return key;
+    providers[provider] = {
+      ...stored,
+      baseUrl,
+      apiKeyEncrypted: encryptString(typed),
+      apiKeyHint: apiKeyHint(typed),
+    };
+    return { metadata: { provider, baseUrl, change: "key_saved" } };
+  });
+}
+
+export async function removeAiKey(data: FormData): Promise<ActionResult> {
+  return editAiSettings(({ providers }) => {
+    const provider = parseAiProvider(data.get("provider"));
+    if (!provider || !providers[provider]) return { error: "Pick a provider." };
+    providers[provider] = {
+      ...providers[provider],
+      apiKeyEncrypted: null,
+      apiKeyHint: null,
+    };
+    return { metadata: { provider, change: "key_removed" } };
+  });
+}
+
+/** Only submitted jobs change. A job paused by key removal keeps its selection. */
+export async function saveAiSettings(data: FormData): Promise<ActionResult> {
+  return editAiSettings(({ providers, models }) => {
+    for (const kind of AI_MODEL_KINDS) {
+      if (!data.has(`${kind}.provider`) && !data.has(`${kind}.model`)) continue;
+      const provider = parseAiProvider(data.get(`${kind}.provider`));
+      if (
+        !provider ||
+        !providers[provider] ||
+        !providerServes(provider, kind)
+      ) {
+        return {
+          error: `Pick a provider that offers ${KIND_LABELS[kind].toLowerCase()} models.`,
+        };
+      }
+      const model = normalizeModelId(data.get(`${kind}.model`));
+      if (models[kind].provider === provider && models[kind].model === model)
+        continue;
+      if (model && !providers[provider].apiKeyEncrypted) {
+        return {
+          error: `Save a ${providerLabel(provider, providers[provider])} API key before using it for ${KIND_LABELS[kind].toLowerCase()}.`,
+        };
+      }
+      models[kind] = { provider, model };
+    }
+    return { metadata: { models } };
+  });
 }
 
 /** The admin's switch for web search; where it goes is set in the env. */

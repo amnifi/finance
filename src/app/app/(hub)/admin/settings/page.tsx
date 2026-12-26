@@ -9,7 +9,7 @@ import { getSiteAdminSession } from "@/lib/admin/guard";
 import { db } from "@/lib/db";
 import { connectors } from "@/lib/db/schema/connectors";
 import { BILL_CONNECTOR_TYPES } from "@/lib/finance/attachments";
-import { AI_PROVIDERS, toAiSettingsView } from "@/lib/settings/ai";
+import { providerIds, toAiSettingsView } from "@/lib/settings/ai";
 import { googleSignInConfigured } from "@/lib/settings/signup";
 import {
   getAiSettings,
@@ -94,7 +94,7 @@ export default async function AdminSettingsPage({
     optionIds.has(id),
   ).length;
   const googleConfigured = googleSignInConfigured(process.env);
-  const configuredProviders = AI_PROVIDERS.filter(
+  const configuredProviders = providerIds(aiView.providers).filter(
     (provider) => aiView.providers[provider].hasApiKey,
   ).length;
 

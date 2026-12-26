@@ -3,12 +3,12 @@ import { decryptString } from "@/lib/crypto/secretbox";
 import { type DbTransaction, db } from "@/lib/db";
 import { appSettings } from "@/lib/db/schema/settings";
 import {
-  AI_PROVIDERS,
   AI_SETTINGS_KEY,
   type AiModelKind,
   type AiProvider,
   type AiSettings,
   parseAiSettings,
+  providerIds,
 } from "./ai";
 import {
   BILL_UPLOAD_SETTINGS_KEY,
@@ -90,18 +90,32 @@ export async function getAiSettings(): Promise<AiSettings> {
   return parseAiSettings(row?.value);
 }
 
-export async function setAiSettings(
-  settings: AiSettings,
+/** Serialize independent card edits, including the first two saves on a fresh install. */
+export async function updateAiSettings(
   updatedBy: string,
-): Promise<void> {
-  const value = parseAiSettings(settings);
-  await db
-    .insert(appSettings)
-    .values({ key: AI_SETTINGS_KEY, value, updatedBy })
-    .onConflictDoUpdate({
-      target: appSettings.key,
-      set: { value, updatedBy, updatedAt: new Date() },
-    });
+  edit: (
+    settings: AiSettings,
+  ) => { error: string } | { metadata: Record<string, unknown> },
+) {
+  return db.transaction(async (tx) => {
+    await tx
+      .insert(appSettings)
+      .values({ key: AI_SETTINGS_KEY, value: parseAiSettings(null), updatedBy })
+      .onConflictDoNothing();
+    const [row] = await tx
+      .select({ value: appSettings.value })
+      .from(appSettings)
+      .where(eq(appSettings.key, AI_SETTINGS_KEY))
+      .for("update");
+    const settings = parseAiSettings(row.value);
+    const result = edit(settings);
+    if ("error" in result) return result;
+    await tx
+      .update(appSettings)
+      .set({ value: settings, updatedBy, updatedAt: new Date() })
+      .where(eq(appSettings.key, AI_SETTINGS_KEY));
+    return result;
+  });
 }
 
 /** One job, ready to call: its provider, endpoint, decrypted key and model. */
@@ -123,8 +137,8 @@ export type AiProviderAccess = {
   apiKey: string;
 };
 
-function providerAccess(settings: AiSettings): AiProviderAccess[] {
-  return AI_PROVIDERS.flatMap((provider) => {
+export function providerAccess(settings: AiSettings): AiProviderAccess[] {
+  return providerIds(settings.providers).flatMap((provider) => {
     const envelope = settings.providers[provider].apiKeyEncrypted;
     return envelope
       ? [

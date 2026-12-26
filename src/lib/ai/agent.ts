@@ -1,6 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { type AiTarget, getAiConfig } from "@/lib/settings/store";
-import { AiUnavailableError, failure, retryDelay } from "./chat";
+import {
+  AiUnavailableError,
+  completionOptions,
+  failure,
+  retryDelay,
+} from "./chat";
 
 /**
  * One model turn with tools, against the install's text model: any server
@@ -170,8 +175,7 @@ async function turnCompatible(
           },
         })),
         tool_choice: "auto",
-        temperature: 0.2,
-        max_tokens: MAX_TOKENS,
+        ...completionOptions(config, MAX_TOKENS),
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
       cache: "no-store",

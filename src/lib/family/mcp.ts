@@ -55,7 +55,9 @@ export function registerFamilyTools(server: McpServer, caller: Caller) {
           title: tool.title,
           readOnlyHint: !tool.write,
           destructiveHint: tool.write ? (tool.destructive ?? false) : undefined,
-          openWorldHint: false,
+          openWorldHint:
+            tool.name === "admin_list_ai_models" ||
+            tool.name === "admin_test_ai_connection",
         },
         scopeChallenge: requireScopes(...scopesFor(tool)),
       },

@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { OPENAI_BASE_URL } from "@/lib/settings/ai";
 import { type AiTarget, getAiConfig } from "@/lib/settings/store";
 
 /**
@@ -81,6 +82,13 @@ export async function chat(
     : chatCompatible(target, target.model, messages, options);
 }
 
+/** OpenAI reasoning models reject legacy token limits and fixed sampling. */
+export function completionOptions(config: AiTarget, limit: number) {
+  return config.provider === "openai" || config.baseUrl === OPENAI_BASE_URL
+    ? { max_completion_tokens: limit }
+    : { temperature: 0.2, max_tokens: limit };
+}
+
 async function chatCompatible(
   config: AiTarget,
   model: string,
@@ -97,13 +105,15 @@ async function chatCompatible(
       body: JSON.stringify({
         model,
         messages,
-        temperature: 0.2,
+        ...completionOptions(
+          config,
+          (options.maxTokens ?? 800) + REASONING_ROOM,
+        ),
         // These asks are extraction, not puzzles: thinking only burns the
         // token cap. OpenRouter honors this where a model can switch off.
         ...(config.baseUrl.includes("openrouter.ai")
           ? { reasoning: { enabled: false } }
           : {}),
-        max_tokens: (options.maxTokens ?? 800) + REASONING_ROOM,
         ...(options.json ? { response_format: { type: "json_object" } } : {}),
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),

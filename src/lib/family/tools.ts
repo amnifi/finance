@@ -4,9 +4,16 @@ import {
   setUserAppsAction,
 } from "@/app/app/(hub)/admin/actions";
 import {
+  addAiProvider,
+  editAiProvider,
+  listAiModels,
   readSignupSettings,
+  removeAiKey,
+  removeAiProvider,
+  saveAiSettings,
   saveFamilySettings,
   saveSignupSettings,
+  testAiConnection,
 } from "@/app/app/(hub)/admin/settings-actions";
 import {
   acceptInvitationAction,
@@ -37,6 +44,7 @@ import {
   withdrawFamilySpend,
 } from "@/app/app/finance/family/actions";
 import { type ActionResult, requireUser } from "@/lib/actions";
+import { ADMIN_DENIED_ERROR, requireSiteAdmin } from "@/lib/admin/guard";
 import { listUserApps } from "@/lib/admin/user-apps";
 import { ACCESS_DENIED_ERROR, requireApp } from "@/lib/app-access";
 import { APP_SLUGS } from "@/lib/app-slugs";
@@ -53,6 +61,12 @@ import {
   ToolError,
   tool,
 } from "@/lib/finance/assistant-tools";
+import {
+  AI_MODEL_KINDS,
+  parseAiProvider,
+  toAiSettingsView,
+} from "@/lib/settings/ai";
+import { getAiSettings } from "@/lib/settings/store";
 import { getFamilyFor } from "./access";
 import {
   familyTotals,
@@ -744,6 +758,159 @@ const adminSetFamilyCreationTool = familyTool({
     ),
 });
 
+async function adminAiSettings() {
+  if (!(await requireSiteAdmin("settings.ai.read")))
+    throw new ToolError(ADMIN_DENIED_ERROR);
+  return toAiSettingsView(await getAiSettings());
+}
+
+const adminGetAi = familyTool({
+  name: "admin_get_ai_settings",
+  title: "Admin: read AI settings",
+  description:
+    "Site admins only. Read site-wide providers, saved key status and model choices before changing AI settings. Never ask for API keys in chat. Keys are managed in Admin Settings → AI.",
+  input: empty,
+  write: false,
+  admin: true,
+  run: adminAiSettings,
+});
+
+const aiProviderId = z
+  .string()
+  .describe(
+    "Provider ID from admin_get_ai_settings, including the custom- prefix when present.",
+  );
+
+const adminAddAiProvider = familyTool({
+  name: "admin_add_ai_provider",
+  title: "Admin: add an OpenAI-compatible provider",
+  description:
+    "Site admins only. Add a named OpenAI-compatible endpoint without credentials. Confirm the trusted API root including the version path. Have the admin save the key in Admin Settings → AI, then use admin_get_ai_settings for the ID.",
+  input: z.object({
+    name: z.string().trim().min(1).max(60),
+    baseUrl: z.string(),
+  }),
+  write: true,
+  admin: true,
+  run: ({ name, baseUrl }) =>
+    result(
+      addAiProvider(form({ name, baseUrl })),
+      "Provider added. Save its key in Admin Settings → AI.",
+    ),
+});
+
+const adminEditAiProvider = familyTool({
+  name: "admin_edit_ai_provider",
+  title: "Admin: edit a custom AI provider",
+  description:
+    "Site admins only. Rename a custom provider or edit its trusted API base URL using its ID from admin_get_ai_settings. Omitted fields are preserved. For a URL change with a saved key, direct the admin to Edit provider in Admin Settings → AI to enter a replacement key.",
+  input: z.object({
+    provider: aiProviderId,
+    name: z.string().trim().min(1).max(60).optional(),
+    baseUrl: z.string().optional(),
+  }),
+  write: true,
+  admin: true,
+  run: ({ provider, name, baseUrl }) =>
+    result(
+      editAiProvider(form({ provider, name, baseUrl })),
+      "Provider updated.",
+    ),
+});
+
+const adminRemoveAiProvider = familyTool({
+  name: "admin_remove_ai_provider",
+  title: "Admin: remove a custom AI provider",
+  description:
+    "Site admins only. Delete a custom endpoint and its saved key. Get the ID from admin_get_ai_settings and switch or clear its selected models first.",
+  input: z.object({ provider: aiProviderId }),
+  write: true,
+  destructive: true,
+  admin: true,
+  run: ({ provider }) =>
+    result(removeAiProvider(form({ provider })), "Custom provider removed."),
+});
+
+const adminTestAiConnection = familyTool({
+  name: "admin_test_ai_connection",
+  title: "Admin: test an AI connection",
+  description:
+    "Site admins only. Check a provider’s saved endpoint and key without saving changes or generating a completion. Get its ID from admin_get_ai_settings. Public model lists may not verify key validity.",
+  input: z.object({ provider: aiProviderId }),
+  write: false,
+  admin: true,
+  run: async ({ provider }) => {
+    const { providers } = await adminAiSettings();
+    const id = parseAiProvider(provider);
+    if (!id || !providers[id]) throw new ToolError("Unknown provider.");
+    return unwrap(
+      await testAiConnection({
+        provider,
+        baseUrl: providers[id].baseUrl,
+        apiKey: "",
+      }),
+    );
+  },
+});
+
+const adminListAiModels = familyTool({
+  name: "admin_list_ai_models",
+  title: "Admin: list AI models",
+  description:
+    "Site admins only. List model IDs and supported jobs using a provider from admin_get_ai_settings and its saved key.",
+  input: z.object({ provider: aiProviderId }),
+  write: false,
+  admin: true,
+  run: async ({ provider }) => {
+    const { providers } = await adminAiSettings();
+    const id = parseAiProvider(provider);
+    if (!id || !providers[id]) throw new ToolError("Unknown provider.");
+    if (id !== "openrouter" && !providers[id].hasApiKey)
+      throw new ToolError("Save the API key in Admin Settings → AI first.");
+    return unwrap(
+      await listAiModels({
+        provider,
+        baseUrl: providers[id].baseUrl,
+        apiKey: "",
+      }),
+    );
+  },
+});
+
+const adminSetAiModel = familyTool({
+  name: "admin_set_ai_model",
+  title: "Admin: change a site-wide AI model",
+  description:
+    "Site admins only. Set one job's provider and model for everyone. Use admin_get_ai_settings and admin_list_ai_models first. Pass null for model to disable this job. Changing provider changes where data is sent.",
+  input: z.object({
+    kind: z.enum(AI_MODEL_KINDS),
+    provider: aiProviderId,
+    model: z.string().trim().min(1).max(200).nullable(),
+  }),
+  write: true,
+  admin: true,
+  run: async (input) => {
+    const data = form({
+      [`${input.kind}.provider`]: input.provider,
+      [`${input.kind}.model`]: input.model ?? "",
+    });
+    return result(saveAiSettings(data), "AI model settings saved.");
+  },
+});
+
+const adminRemoveAiKey = familyTool({
+  name: "admin_remove_ai_key",
+  title: "Admin: remove a provider API key",
+  description:
+    "Site admins only. Remove one saved API key after confirming the provider from admin_get_ai_settings. Jobs using it stop until a replacement is saved in Admin Settings → AI. Other keys and model choices stay intact.",
+  input: z.object({ provider: aiProviderId }),
+  write: true,
+  destructive: true,
+  admin: true,
+  run: ({ provider }) =>
+    result(removeAiKey(form({ provider })), "Provider API key removed."),
+});
+
 const adminGetSignupTool = familyTool({
   name: "admin_get_signup",
   title: "Admin: read the sign-up switch",
@@ -808,6 +975,14 @@ export const FAMILY_TOOLS: FamilyTool[] = [
   adminListUserAppsTool,
   adminSetUserAppsTool,
   adminSetFamilyCreationTool,
+  adminGetAi,
+  adminAddAiProvider,
+  adminEditAiProvider,
+  adminRemoveAiProvider,
+  adminListAiModels,
+  adminTestAiConnection,
+  adminSetAiModel,
+  adminRemoveAiKey,
   adminGetSignupTool,
   adminSetSignupTool,
 ];
