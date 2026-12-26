@@ -1,11 +1,11 @@
 import { MailWarning } from "lucide-react";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { Callout, PageHeader } from "@/components/brand/primitives";
+import { Callout } from "@/components/brand/primitives";
 import { financeDayKey } from "@/lib/finance/model";
 import { listStatements } from "@/lib/finance/statement-queries";
 import { ConnectGmailButton } from "../../_components/mail-accounts";
-import { MailTabs } from "../../_components/mail-tabs";
+import { MailHeader } from "../../_components/mail-tabs";
 import { StatementList } from "../../_components/statement-list";
 import { StatementSources } from "../../_components/statement-sources";
 import { pageNumber } from "../../_components/statement-view";
@@ -36,9 +36,8 @@ export default async function FinanceMailStatementsPage({
   if (page > last) redirect(`/app/finance/mail/statements?page=${last}`);
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Statements" />
-      <MailTabs />
+    <div className="space-y-5">
+      <MailHeader />
       {hasGmail ? null : (
         <Callout
           icon={MailWarning}

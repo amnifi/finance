@@ -34,7 +34,7 @@ export function FailedMailRows({ emails }: { emails: FailedMailItem[] }) {
         <li className="px-4 py-2">
           <Button
             variant="ghost"
-            className="pointer-coarse:min-h-11"
+            className="h-auto min-h-11 max-w-full px-2 py-2 text-left text-xs whitespace-normal text-accent-foreground hover:bg-accent hover:text-accent-foreground"
             onClick={() => setAll(true)}
           >
             Show {emails.length - shown.length} more that couldn’t be imported
@@ -103,7 +103,7 @@ function FailedMailRow({ email }: { email: FailedMailItem }) {
 
   return (
     <NeedRow
-      tone="rose"
+      tone="amber"
       icon={MailWarning}
       text={`Couldn’t import “${name}”`}
       detail={[
@@ -115,7 +115,8 @@ function FailedMailRow({ email }: { email: FailedMailItem }) {
           {email.canRetry ? (
             <Button
               variant="outline"
-              className="pointer-coarse:min-h-11"
+              size="sm"
+              className="min-h-11"
               aria-label={
                 retrying ? undefined : `Try importing “${name}” again`
               }
@@ -128,7 +129,8 @@ function FailedMailRow({ email }: { email: FailedMailItem }) {
           ) : null}
           <Button
             variant="ghost"
-            className="pointer-coarse:min-h-11"
+            size="sm"
+            className="min-h-11"
             aria-label={dismissing ? undefined : `Dismiss “${name}”`}
             loading={dismissing}
             disabled={retrying}

@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowLeft, Search, Trash2 } from "lucide-react";
+import type { Route } from "next";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useMemo, useState, useTransition } from "react";
@@ -43,7 +44,7 @@ import { MailQueryBuilder } from "./mail-query-builder";
 import { describeImport, MailResults, REVIEW_HREF } from "./mail-results";
 import { Advanced, Ask, Step, startingQuery } from "./mail-rule-parts";
 import { type MailRuleOption, MODE_LABEL } from "./mail-rules-list";
-import { RULES_HREF } from "./mail-tabs";
+import { MailHeader, RULES_HREF } from "./mail-tabs";
 
 const MODES: { mode: RuleMode; detail: string }[] = [
   { mode: "off", detail: "Keeps the rule but imports nothing by itself." },
@@ -94,7 +95,7 @@ export function MailRuleEditor({
   const [saving, startSave] = useTransition();
   const [saveError, setSaveError] = useState<string | null>(null);
   const [askingAuto, setAskingAuto] = useState(false);
-  const [leaving, setLeaving] = useState(false);
+  const [destination, setDestination] = useState<Route | null>(null);
 
   const trimmed = name.replace(/\s+/g, " ").trim();
   const contentChanged =
@@ -174,17 +175,15 @@ export function MailRuleEditor({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <MailHeader confirmLeave={dirty ? setDestination : undefined} />
       <div className="space-y-4">
         <Link
           href={RULES_HREF}
-          onClick={(event) => {
-            // A modified click opens another tab and loses nothing here.
-            if (!dirty || event.metaKey || event.ctrlKey || event.shiftKey) {
-              return;
-            }
+          onNavigate={(event) => {
+            if (!dirty) return;
             event.preventDefault();
-            setLeaving(true);
+            setDestination(RULES_HREF);
           }}
           className={cn(
             buttonVariants({ variant: "ghost" }),
@@ -195,9 +194,9 @@ export function MailRuleEditor({
           All rules
         </Link>
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="min-w-0 text-xl font-semibold tracking-tight break-words">
+          <h2 className="min-w-0 text-xl font-semibold tracking-tight break-words">
             {saved.name || "New rule"}
-          </h1>
+          </h2>
           {dirty ? <StatusPill tone="amber">Not saved yet</StatusPill> : null}
         </div>
         <div className="space-y-1.5">
@@ -277,7 +276,7 @@ export function MailRuleEditor({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="lg"
-          className="min-h-11 flex-1 sm:flex-none"
+          className="min-h-11 w-full sm:w-auto"
           loading={saving}
           disabled={saving || (saved.id !== null && !dirty)}
           onClick={save}
@@ -319,13 +318,17 @@ export function MailRuleEditor({
         onConfirm={() => setMode("auto")}
       />
       <Ask
-        open={leaving}
-        onOpenChange={setLeaving}
+        open={destination !== null}
+        onOpenChange={(open) => {
+          if (!open) setDestination(null);
+        }}
         title="Leave without saving?"
         body="Your changes to this rule will be lost."
         cancel="Stay here"
         action="Leave"
-        onConfirm={() => router.push(RULES_HREF)}
+        onConfirm={() => {
+          if (destination) router.push(destination);
+        }}
       />
     </div>
   );

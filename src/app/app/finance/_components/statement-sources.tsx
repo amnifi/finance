@@ -2,14 +2,15 @@
 
 import {
   CalendarSearch,
-  Pencil,
-  Plus,
+  ChevronRight,
+  FileSearch,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useState, useTransition } from "react";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { IconTile } from "@/components/brand/primitives";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -18,14 +19,13 @@ import type {
   StatementListItem,
   StatementSourceView,
 } from "@/lib/finance/statement-queries";
-import { cn } from "@/lib/utils";
 import {
   checkOlderStatements,
   removeStatementSource,
   saveStatementSource,
 } from "../mail/statement-actions";
 import { FormDialog, SelectField } from "./form-dialog";
-import { NEW_STATEMENT_RULE_HREF, statementRuleHref } from "./mail-tabs";
+import { statementRuleHref } from "./mail-tabs";
 import { RefreshWhileReading } from "./statement-list";
 import {
   attempt,
@@ -81,28 +81,20 @@ export function StatementSources({
   return (
     <section ref={root} aria-labelledby="statement-rules" className="space-y-2">
       <RefreshWhileReading statements={statements} watching={watching} />
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="statement-rules" className="text-base font-semibold">
-          Statement rules
-        </h2>
-        <Link
-          href={NEW_STATEMENT_RULE_HREF}
-          data-fallback=""
-          className={cn(
-            buttonVariants({ variant: "outline" }),
-            "gap-1.5 pointer-coarse:min-h-11",
-          )}
-        >
-          <Plus />
-          New rule
-        </Link>
-      </div>
+      <h2
+        id="statement-rules"
+        data-fallback=""
+        tabIndex={-1}
+        className="text-base font-semibold tracking-tight"
+      >
+        Statement sources
+      </h2>
       {sources.length === 0 ? (
         <p className="text-sm text-muted-foreground text-pretty">
-          No rules yet. A rule says which bank emails carry your statement PDFs.
+          Add a source to choose which bank emails carry your statement PDFs.
         </p>
       ) : (
-        <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
+        <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
           {sources.map((source) => (
             <SourceRow
               key={source.id}
@@ -154,15 +146,15 @@ function SourceRow({
   }
 
   return (
-    <li data-row={source.id} className="space-y-2 px-4 py-3">
-      <div className="flex items-start gap-3">
+    <li data-row={source.id}>
+      <Link
+        href={statementRuleHref(source.id)}
+        aria-label={`Edit rule: ${name}`}
+        className="flex min-h-11 items-center gap-2.5 px-3 py-3 hover:bg-accent/50 focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none focus-visible:ring-inset md:gap-3.5 md:px-4"
+      >
+        <IconTile icon={FileSearch} />
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="text-sm font-semibold wrap-anywhere">{name}</p>
-          {group ? (
-            <p className="line-clamp-3 text-xs text-muted-foreground wrap-anywhere">
-              {describeMailGroup(group)}
-            </p>
-          ) : null}
           <p className="text-xs text-muted-foreground wrap-anywhere">
             {[
               source.accountName
@@ -180,74 +172,75 @@ function SourceRow({
               .filter(Boolean)
               .join(" · ")}
           </p>
-          <p className="text-xs text-muted-foreground">
-            {lastCheckedText(source.lastChecked)}
-          </p>
-          {source.lastError ? (
-            <p className="flex items-start gap-1.5 text-xs font-medium text-destructive">
-              <TriangleAlert
-                aria-hidden="true"
-                className="mt-px size-3.5 shrink-0"
-              />
-              <span className="min-w-0 wrap-anywhere">
-                <span className="sr-only">Problem: </span>
-                {source.lastError}
-              </span>
-            </p>
-          ) : null}
         </div>
-        {/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control. */}
-        <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground pointer-coarse:min-h-11">
-          {source.enabled ? "On" : "Off"}
-          <Switch
-            aria-label={`Read statements for ${name}`}
-            checked={source.enabled}
-            disabled={pending}
-            onCheckedChange={toggle}
-          />
-        </label>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {source.enabled ? (
-          <CheckOlderDialog
-            source={source}
-            today={today}
-            onChecked={onChecked}
-          />
+        <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-accent-foreground">
+          Edit rule
+          <ChevronRight aria-hidden="true" className="size-4" />
+        </span>
+      </Link>
+      <div className="space-y-1 px-3 pb-3 md:pr-4 md:pl-[4.375rem]">
+        {group ? (
+          <p className="line-clamp-3 text-xs text-muted-foreground wrap-anywhere">
+            {describeMailGroup(group)}
+          </p>
         ) : null}
-        <Link
-          href={statementRuleHref(source.id)}
-          aria-label={`Edit ${name}`}
-          className={cn(
-            buttonVariants({ variant: "ghost", size: "sm" }),
-            "gap-1.5 pointer-coarse:min-h-11",
-          )}
-        >
-          <Pencil />
-          Edit
-        </Link>
-        <ConfirmDialog
-          trigger={
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label={`Delete ${name}`}
-              className="gap-1.5 text-destructive"
-            >
-              <Trash2 />
-              Delete
-            </Button>
-          }
-          tone="destructive"
-          title={<span className="wrap-anywhere">Delete “{name}”?</span>}
-          description="Finance stops reading statements for this rule. The statements already read stay."
-          confirmLabel="Delete"
-          successMessage="Rule deleted"
-          action={() => {
-            onRemove();
-            return attempt(() => removeStatementSource(source.id));
-          }}
-        />
+        <p className="text-xs text-muted-foreground">
+          {lastCheckedText(source.lastChecked)}
+        </p>
+        {source.lastError ? (
+          <p className="flex items-start gap-1.5 text-xs font-medium text-destructive">
+            <TriangleAlert
+              aria-hidden="true"
+              className="mt-px size-3.5 shrink-0"
+            />
+            <span className="min-w-0 wrap-anywhere">
+              <span className="sr-only">Problem: </span>
+              {source.lastError}
+            </span>
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control. */}
+          <label className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-2 text-xs text-muted-foreground hover:bg-muted">
+            {source.enabled ? "On" : "Off"}
+            <Switch
+              aria-label={`Read statements for ${name}`}
+              className="after:-inset-x-1.5 after:-inset-y-[13px]"
+              checked={source.enabled}
+              disabled={pending}
+              onCheckedChange={toggle}
+            />
+          </label>
+          {source.enabled ? (
+            <CheckOlderDialog
+              source={source}
+              today={today}
+              onChecked={onChecked}
+            />
+          ) : null}
+          <ConfirmDialog
+            trigger={
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`Delete ${name}`}
+                className="min-h-11 gap-1.5 text-destructive"
+              >
+                <Trash2 />
+                Delete
+              </Button>
+            }
+            tone="destructive"
+            title={<span className="wrap-anywhere">Delete “{name}”?</span>}
+            description="Finance stops reading statements for this rule. The statements already read stay."
+            confirmLabel="Delete"
+            successMessage="Rule deleted"
+            action={() => {
+              onRemove();
+              return attempt(() => removeStatementSource(source.id));
+            }}
+          />
+        </div>
       </div>
     </li>
   );
@@ -268,10 +261,10 @@ function CheckOlderDialog({
     <FormDialog
       trigger={
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
           aria-label={`Check older statements for ${source.name}`}
-          className="gap-1.5"
+          className="min-h-11 gap-1.5"
         >
           <CalendarSearch />
           Check older statements

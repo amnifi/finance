@@ -56,8 +56,8 @@ export function Entry({
   detail?: (string | false | null)[];
 }) {
   return (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0 flex-1">
+    <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+      <div className="min-w-0 flex-1 basis-24">
         <p className="text-sm font-medium wrap-anywhere">
           {text || "No description"}
         </p>
@@ -65,7 +65,9 @@ export function Entry({
           {[formatDayWithYear(day), ...detail].filter(Boolean).join(" · ")}
         </p>
       </div>
-      <p className="shrink-0 text-sm font-semibold tabular-nums">{amount}</p>
+      <p className="max-w-full text-sm font-semibold wrap-anywhere tabular-nums">
+        {amount}
+      </p>
     </div>
   );
 }

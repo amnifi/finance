@@ -35,7 +35,7 @@ import { MailAiPrompt } from "./mail-ai-prompt";
 import { MailQueryBuilder } from "./mail-query-builder";
 import { displayName, formatDate } from "./mail-results";
 import { Advanced, Ask, Step, startingQuery } from "./mail-rule-parts";
-import { STATEMENTS_HREF } from "./mail-tabs";
+import { MailHeader, STATEMENTS_HREF } from "./mail-tabs";
 import { NEW_SECRET, type SecretOption, SecretPicker } from "./secret-form";
 import { attempt, ruleChanges, startNotice } from "./statement-view";
 
@@ -80,7 +80,7 @@ export function StatementRuleEditor({
   const [saving, startSave] = useTransition();
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [leaving, setLeaving] = useState(false);
+  const [destination, setDestination] = useState<Route | null>(null);
   const enabled = rule?.enabled ?? true;
 
   const changes = ruleChanges(before, {
@@ -149,17 +149,15 @@ export function StatementRuleEditor({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <MailHeader confirmLeave={dirty ? setDestination : undefined} />
       <div className="space-y-4">
         <Link
           href={STATEMENTS_HREF}
-          onClick={(event) => {
-            // A modified click opens another tab and loses nothing here.
-            if (!dirty || event.metaKey || event.ctrlKey || event.shiftKey) {
-              return;
-            }
+          onNavigate={(event) => {
+            if (!dirty) return;
             event.preventDefault();
-            setLeaving(true);
+            setDestination(STATEMENTS_HREF);
           }}
           className={cn(
             buttonVariants({ variant: "ghost" }),
@@ -170,9 +168,9 @@ export function StatementRuleEditor({
           Statements
         </Link>
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="min-w-0 text-xl font-semibold tracking-tight wrap-anywhere">
+          <h2 className="min-w-0 text-xl font-semibold tracking-tight wrap-anywhere">
             {before?.name ?? "New statement rule"}
-          </h1>
+          </h2>
           {dirty ? <StatusPill tone="amber">Not saved yet</StatusPill> : null}
         </div>
         <div className="space-y-1.5">
@@ -245,13 +243,17 @@ export function StatementRuleEditor({
       </Button>
 
       <Ask
-        open={leaving}
-        onOpenChange={setLeaving}
+        open={destination !== null}
+        onOpenChange={(open) => {
+          if (!open) setDestination(null);
+        }}
         title="Leave without saving?"
         body="Your changes to this rule will be lost."
         cancel="Stay here"
         action="Leave"
-        onConfirm={() => router.push(STATEMENTS_HREF)}
+        onConfirm={() => {
+          if (destination) router.push(destination);
+        }}
       />
     </div>
   );

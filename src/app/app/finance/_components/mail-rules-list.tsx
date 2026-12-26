@@ -1,19 +1,21 @@
 "use client";
 
-import { ChevronRight, ListFilter, Plus } from "lucide-react";
+import { ChevronRight, ListFilter, Mail } from "lucide-react";
 import Link from "next/link";
-import { EmptyState, StatusPill } from "@/components/brand/primitives";
-import { buttonVariants } from "@/components/ui/button";
+import {
+  EmptyState,
+  IconTile,
+  StatusPill,
+} from "@/components/brand/primitives";
 import {
   type AiMailCondition,
   describeMailGroup,
   parseMailGroup,
 } from "@/lib/finance/mail-query";
 import { lastAdded, modeOf, type RuleMode } from "@/lib/finance/mail-rule-mode";
-import { cn } from "@/lib/utils";
 import type { MailActivityRun } from "../mail/actions";
 import { when } from "./mail-activity";
-import { NEW_RULE_HREF, ruleHref } from "./mail-tabs";
+import { ruleHref } from "./mail-tabs";
 
 export type MailRuleOption = {
   id: string;
@@ -33,18 +35,6 @@ export const MODE_LABEL: Record<
   auto: { label: "Adds automatically", tone: "emerald" },
 };
 
-function NewRuleLink() {
-  return (
-    <Link
-      href={NEW_RULE_HREF}
-      className={cn(buttonVariants(), "gap-1.5 pointer-coarse:min-h-11")}
-    >
-      <Plus className="size-4" />
-      New rule
-    </Link>
-  );
-}
-
 /** Every rule: what it finds, what it does with it, and when it last did. */
 export function MailRulesList({
   rules,
@@ -59,17 +49,18 @@ export function MailRulesList({
         icon={ListFilter}
         title="No rules yet"
         description="A rule says which bank emails become transactions, such as debit alerts from HDFC."
-        action={<NewRuleLink />}
       />
     );
   }
   return (
     <section aria-label="Rules" className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-48 flex-1 text-sm text-muted-foreground text-pretty">
-          Each rule says which bank emails become transactions.
+      <div className="space-y-1">
+        <h2 className="text-base font-semibold tracking-tight">
+          Transaction rules
+        </h2>
+        <p className="text-sm text-muted-foreground text-pretty">
+          Choose which bank emails become transactions.
         </p>
-        <NewRuleLink />
       </div>
       <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
         {rules.map((rule) => {
@@ -80,11 +71,12 @@ export function MailRulesList({
             <li key={rule.id}>
               <Link
                 href={ruleHref(rule.id)}
-                className="flex min-h-14 items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/30"
+                className="flex min-h-14 items-center gap-3 px-3 py-4 sm:px-5 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/30"
               >
+                <IconTile icon={Mail} tone="indigo" size="sm" />
                 <span className="min-w-0 flex-1 space-y-1">
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="min-w-0 truncate text-sm font-semibold">
+                    <span className="min-w-0 wrap-anywhere text-sm font-semibold">
                       {rule.name}
                     </span>
                     <StatusPill tone={mode.tone}>{mode.label}</StatusPill>
@@ -103,7 +95,7 @@ export function MailRulesList({
                 </span>
                 <ChevronRight
                   aria-hidden="true"
-                  className="size-4 shrink-0 text-muted-foreground"
+                  className="size-4 shrink-0 text-accent-foreground"
                 />
               </Link>
             </li>

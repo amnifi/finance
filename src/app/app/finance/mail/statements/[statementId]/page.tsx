@@ -1,13 +1,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { BreadcrumbLeaf } from "@/components/app-shell/breadcrumbs";
-import { PageHeader } from "@/components/brand/primitives";
 import {
   getStatement,
   listStatementSources,
 } from "@/lib/finance/statement-queries";
 import { getAiConfig } from "@/lib/settings/store";
-import { MailTabs } from "../../../_components/mail-tabs";
+import { MailHeader } from "../../../_components/mail-tabs";
 import { StatementDetailView } from "../../../_components/statement-detail";
 import { statementTitle } from "../../../_components/statement-view";
 import {
@@ -35,10 +34,9 @@ export default async function FinanceMailStatementPage({
   if (!statement) notFound();
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <BreadcrumbLeaf label={statementTitle(statement)} />
-      <PageHeader title="Statement" />
-      <MailTabs />
+      <MailHeader />
       <StatementDetailView
         statement={statement}
         source={sources.find((s) => s.id === statement.sourceId) ?? null}
