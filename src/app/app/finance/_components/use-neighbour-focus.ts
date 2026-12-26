@@ -3,7 +3,7 @@ import { focusLost, nextToFocus } from "./statement-view";
 
 /**
  * After a row is deleted, puts focus on a neighbour's button, or on the
- * list's add button. Rows carry `data-row`, the add button `data-fallback`.
+ * list’s fallback when empty. Rows carry `data-row`, the fallback `data-fallback`.
  */
 export function useNeighbourFocus(ids: string[]) {
   const root = useRef<HTMLElement>(null);

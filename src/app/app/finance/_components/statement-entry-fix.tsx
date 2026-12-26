@@ -191,6 +191,7 @@ export function BooksOnlyRow({
           <Button
             variant="outline"
             size="sm"
+            className="min-h-11"
             disabled={pending}
             aria-expanded={choosing}
             aria-controls={choosing ? listId : undefined}
@@ -207,13 +208,18 @@ export function BooksOnlyRow({
         <Link
           href={entryHref(entry)}
           aria-label={`Open in Transactions: ${named(entry)}`}
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
+          className={buttonVariants({
+            variant: "ghost",
+            size: "sm",
+            className: "min-h-11",
+          })}
         >
           Open in Transactions
         </Link>
         <Button
           variant="ghost"
           size="sm"
+          className="min-h-11"
           disabled={pending}
           aria-label={`Keep as it is: ${named(entry)}`}
           onClick={() =>
@@ -236,6 +242,7 @@ export function BooksOnlyRow({
             <Button
               variant="ghost"
               size="sm"
+              className="min-h-11"
               disabled={pending}
               aria-label={`Delete: ${named(entry)}`}
             >
@@ -295,13 +302,19 @@ function FixButtons({
     return (
       <div className="space-y-2">
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={disabled} onClick={() => onFix("link")}>
+          <Button
+            size="sm"
+            className="min-h-11"
+            disabled={disabled}
+            onClick={() => onFix("link")}
+          >
             {lines.length > 1 ? "Match as one entry" : "Match"}
           </Button>
           {split.ok ? (
             <Button
               variant="outline"
               size="sm"
+              className="min-h-11"
               disabled={disabled}
               onClick={() => onFix("split")}
             >
@@ -327,7 +340,12 @@ function FixButtons({
   }
   return (
     <div className="space-y-2">
-      <Button size="sm" disabled={disabled} onClick={() => onFix("correct")}>
+      <Button
+        size="sm"
+        className="min-h-11"
+        disabled={disabled}
+        onClick={() => onFix("correct")}
+      >
         Correct to match
       </Button>
       <p className="text-xs text-muted-foreground text-pretty">
@@ -378,6 +396,7 @@ function KeptEntry({
       <Button
         variant="outline"
         size="sm"
+        className="min-h-11"
         loading={pending}
         aria-label={`Look at again: ${named(entry)}`}
         onClick={() =>

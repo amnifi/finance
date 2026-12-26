@@ -1,9 +1,17 @@
 "use client";
 
+import {
+  Files,
+  History,
+  KeyRound,
+  LayoutGrid,
+  ListFilter,
+  Plus,
+} from "lucide-react";
 import type { Route } from "next";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export const MAIL_HREF = "/app/finance/mail" as Route;
@@ -29,56 +37,73 @@ export function statementRuleHref(id: string): Route {
 }
 
 const TABS = [
-  { label: "Overview", href: MAIL_HREF },
-  { label: "Rules", href: RULES_HREF },
-  { label: "Statements", href: STATEMENTS_HREF },
-  { label: "Secrets", href: SECRETS_HREF },
-  { label: "History", href: HISTORY_HREF },
+  { label: "Overview", href: MAIL_HREF, icon: LayoutGrid },
+  { label: "Rules", href: RULES_HREF, icon: ListFilter },
+  { label: "Statements", href: STATEMENTS_HREF, icon: Files },
+  { label: "Secrets", href: SECRETS_HREF, icon: KeyRound },
+  { label: "History", href: HISTORY_HREF, icon: History },
 ] as const;
 
-/** Mail's pages. Real links, so the back button moves between them. */
-export function MailTabs() {
+export const mailActionClass =
+  "min-h-11 gap-1.5 rounded-xl bg-postbox px-4 text-postbox-foreground hover:bg-postbox/90";
+
+export function MailHeader({
+  action,
+  confirmLeave,
+}: {
+  action?: React.ReactNode;
+  confirmLeave?: (destination: Route) => void;
+}) {
   const pathname = usePathname();
-  const box = useRef<HTMLDivElement>(null);
-
-  // Sideways only: `scrollIntoView` could move the page up or down too.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another page, another active tab.
-  useEffect(() => {
-    const row = box.current;
-    const tab = row?.querySelector<HTMLElement>("[aria-current]");
-    if (!row || !tab) return;
-    row.scrollLeft = tab.offsetLeft - (row.clientWidth - tab.offsetWidth) / 2;
-  }, [pathname]);
-
+  const source = pathname === STATEMENTS_HREF;
+  const create = source || pathname === RULES_HREF || pathname === MAIL_HREF;
   return (
-    <nav aria-label="Mail">
-      <div
-        ref={box}
-        className="relative flex gap-1 overflow-x-auto rounded-xl border border-border/70 bg-muted/70 p-1 sm:max-w-lg"
+    <header className="space-y-3">
+      <div className="flex min-h-11 items-center justify-between gap-3">
+        <h1 className="text-3xl font-semibold tracking-tight">Mail</h1>
+        {action ??
+          (create ? (
+            <Link
+              href={source ? NEW_STATEMENT_RULE_HREF : NEW_RULE_HREF}
+              className={cn(buttonVariants(), mailActionClass)}
+            >
+              <Plus aria-hidden="true" />
+              {source ? "New source" : "New rule"}
+            </Link>
+          ) : null)}
+      </div>
+      <nav
+        aria-label="Mail"
+        className="flex justify-between overflow-x-auto border-b sm:justify-start sm:gap-5"
       >
-        {TABS.map((tab) => {
-          // A statement's own page belongs to its tab.
+        {TABS.map(({ label, href, icon: Icon }) => {
           const active =
-            pathname === tab.href ||
-            (tab.href === STATEMENTS_HREF &&
-              pathname.startsWith(`${STATEMENTS_HREF}/`));
+            pathname === href ||
+            (href !== MAIL_HREF && pathname.startsWith(`${href}/`));
           return (
             <Link
-              key={tab.href}
-              href={tab.href}
+              key={href}
+              href={href}
+              onNavigate={(event) => {
+                if (confirmLeave) {
+                  event.preventDefault();
+                  confirmLeave(href);
+                }
+              }}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex min-h-8 flex-auto shrink-0 items-center justify-center rounded-lg border border-transparent px-3 text-xs font-semibold transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 pointer-coarse:min-h-11",
+                "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 border-b-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-1 sm:text-sm",
                 active
-                  ? "bg-card text-foreground shadow-soft dark:border-input"
-                  : "text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground",
+                  ? "border-current text-accent-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
               )}
             >
-              {tab.label}
+              <Icon aria-hidden="true" className="hidden size-4 sm:block" />
+              {label}
             </Link>
           );
         })}
-      </div>
-    </nav>
+      </nav>
+    </header>
   );
 }

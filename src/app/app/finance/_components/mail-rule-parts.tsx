@@ -49,9 +49,9 @@ export function Step({
   const id = `rule-step-${number}`;
   return (
     <section aria-labelledby={id} className="surface rounded-2xl p-4 sm:p-5">
-      <h2 id={id} className="mb-4 text-base font-semibold tracking-tight">
+      <h3 id={id} className="mb-4 text-base font-semibold tracking-tight">
         {number}. {title}
-      </h2>
+      </h3>
       <div className="space-y-4">{children}</div>
     </section>
   );

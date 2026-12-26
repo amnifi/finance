@@ -1,9 +1,15 @@
 "use client";
 
-import { ChevronDown, History } from "lucide-react";
+import {
+  ChevronDown,
+  CircleAlert,
+  CircleCheck,
+  History,
+  TriangleAlert,
+} from "lucide-react";
 import Link from "next/link";
-import { useState, useSyncExternalStore } from "react";
-import { EmptyState } from "@/components/brand/primitives";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { EmptyState, IconTile } from "@/components/brand/primitives";
 import { SourceStamp } from "@/components/brand/source-stamp";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/inline-alert";
@@ -76,12 +82,6 @@ export function counts(run: {
 export type ActivityFilter = "notable" | "problems" | "all";
 
 const PAGE = 15;
-
-const NODE: Record<"emerald" | "amber" | "rose", string> = {
-  emerald: "border-success bg-success",
-  amber: "border-warning bg-warning",
-  rose: "border-destructive bg-destructive",
-};
 
 const subscribeNever = () => () => {};
 
@@ -191,12 +191,7 @@ function collapse(runs: MailActivityRun[]): Entry[] {
   return entries;
 }
 
-/**
- * What the automation did, newest first, on a 1px rail whose nodes carry the
- * outcome: emerald done, amber stopped early, rose failed. A run opens in
- * place to show its error, the per-rule counts and a link to review what it
- * imported. Checks that changed nothing stay hidden until asked for.
- */
+/** Group checks by day, hiding runs that changed nothing until asked. */
 export function MailActivityRail({
   runs,
   initialFilter,
@@ -217,8 +212,8 @@ export function MailActivityRail({
   const showMailbox = new Set(runs.map((r) => r.mailboxEmail)).size > 1;
 
   return (
-    <div className="surface rounded-2xl p-4 sm:p-5">
-      <fieldset className="m-0 mb-4 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0">
+    <div className="space-y-5">
+      <fieldset className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0">
         <legend className="sr-only">Filter history</legend>
         <FilterChip
           active={filter !== "problems"}
@@ -251,14 +246,10 @@ export function MailActivityRail({
         <div className="space-y-4">
           {groups.map((group) => (
             <section key={group.key} aria-label={group.label}>
-              <h3 className="mb-1 text-xs font-semibold text-muted-foreground text-balance">
+              <h2 className="mb-2 text-base font-semibold tracking-tight">
                 {group.label}
-              </h3>
-              <ol className="relative">
-                <span
-                  aria-hidden="true"
-                  className="absolute top-3 bottom-3 left-[7px] w-px bg-border"
-                />
+              </h2>
+              <ol className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
                 {collapse(group.runs).map((entry) =>
                   entry.kind === "run" ? (
                     <RunNode
@@ -281,7 +272,7 @@ export function MailActivityRail({
             <Button
               variant="outline"
               size="sm"
-              className="w-full sm:w-auto"
+              className="min-h-11 w-full sm:w-auto"
               onClick={() => setShown((n) => n + PAGE)}
             >
               Show {Math.min(PAGE, visible.length - shown)} more
@@ -293,7 +284,7 @@ export function MailActivityRail({
       {filter !== "problems" && hidden > 0 ? (
         <Button
           variant="ghost"
-          className="mt-4 pointer-coarse:min-h-11"
+          className="mt-4 min-h-11"
           onClick={() => {
             setShown(PAGE);
             setFilter(filter === "all" ? "notable" : "all");
@@ -323,10 +314,10 @@ function FilterChip({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "inline-flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30",
+        "inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors sm:px-3 sm:text-sm focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/30",
         active
-          ? "border-accent-foreground/20 bg-accent text-accent-foreground"
-          : "border-border bg-card text-muted-foreground hover:text-foreground",
+          ? "bg-accent text-accent-foreground"
+          : "text-muted-foreground hover:text-foreground",
       )}
     >
       {children}
@@ -355,23 +346,33 @@ function Node({
   children: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const detailId = `run-${id}`;
+  const anchor = `run-${id}`;
+  const detailId = `${anchor}-details`;
+  // A link from Latest activity opens the matching summary on arrival.
+  useEffect(() => {
+    if (window.location.hash === `#${anchor}`) setExpanded(true);
+  }, [anchor]);
   return (
-    <li className="relative">
-      <span
-        aria-hidden="true"
-        className={cn(
-          "absolute top-[18px] left-[2px] size-[11px] rounded-full border-2",
-          quiet ? "border-muted-foreground/50 bg-card" : NODE[tone],
-        )}
-      />
+    <li id={anchor} className="scroll-mt-24 wrap-anywhere">
       <button
         type="button"
         aria-expanded={expanded}
         aria-controls={detailId}
         onClick={() => setExpanded((v) => !v)}
-        className="flex min-h-11 w-full items-start gap-2 rounded-xl py-2 pr-1 pl-7 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+        className="flex min-h-11 w-full items-center gap-3 px-3 py-4 sm:px-5 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/30"
       >
+        <IconTile
+          icon={
+            quiet
+              ? History
+              : tone === "emerald"
+                ? CircleCheck
+                : tone === "rose"
+                  ? CircleAlert
+                  : TriangleAlert
+          }
+          tone={quiet ? "slate" : tone}
+        />
         <span className="min-w-0 flex-1">
           <span className="block text-sm">{title}</span>
           <span
@@ -412,7 +413,7 @@ function Node({
         )}
       >
         <div className="min-h-0 overflow-hidden">
-          <div className="space-y-2 pt-1 pr-1 pb-3 pl-7">{children}</div>
+          <div className="space-y-2 px-3 pb-4 sm:px-5 sm:pl-16">{children}</div>
         </div>
       </div>
     </li>
@@ -470,7 +471,7 @@ function RunNode({
             <li key={q.queryId} className="text-xs">
               <Link
                 href={ruleHref(q.queryId)}
-                className="inline-flex items-center font-medium underline underline-offset-2 pointer-coarse:min-h-11"
+                className="inline-flex items-center font-medium underline underline-offset-2 min-h-11"
               >
                 {q.name}
               </Link>
@@ -499,7 +500,7 @@ function RunNode({
           href={REVIEW_HREF}
           className={cn(
             buttonVariants({ variant: "outline", size: "sm" }),
-            "w-full sm:w-auto",
+            "min-h-11 w-full sm:w-auto",
           )}
         >
           Review imported transactions

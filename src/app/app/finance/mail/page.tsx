@@ -1,13 +1,12 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { PageHeader } from "@/components/brand/primitives";
 import { InlineAlert } from "@/components/ui/inline-alert";
 import { listMailQueries } from "@/lib/finance/mail-queries";
 import { mailSyncSummary } from "@/lib/finance/mail-sync-log";
 import { countNeedsReview } from "@/lib/finance/queries";
 import { statementProblems } from "@/lib/finance/statement-queries";
 import { MailOverview } from "../_components/mail-overview";
-import { MailTabs } from "../_components/mail-tabs";
+import { MailHeader } from "../_components/mail-tabs";
 import {
   loadFailedMail,
   loadMailboxes,
@@ -67,9 +66,8 @@ export default async function FinanceMailPage({
   const added = mailboxes.find((m) => m.id === params.mail_added);
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Mail" />
-      <MailTabs />
+    <div className="space-y-5">
+      <MailHeader />
 
       {errorCode ? (
         <InlineAlert tone="error">

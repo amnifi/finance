@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
-import { PageHeader } from "@/components/brand/primitives";
 import { listMailQueries } from "@/lib/finance/mail-queries";
 import { MailRulesList } from "../../_components/mail-rules-list";
-import { MailTabs } from "../../_components/mail-tabs";
+import { MailHeader } from "../../_components/mail-tabs";
 import { loadMailRuns, requireMailOwner } from "../data";
 
 export const metadata: Metadata = { title: "Mail rules" };
@@ -16,9 +15,8 @@ export default async function FinanceMailRulesPage() {
     loadMailRuns(ownerId),
   ]);
   return (
-    <div className="space-y-6">
-      <PageHeader title="Mail rules" />
-      <MailTabs />
+    <div className="space-y-5">
+      <MailHeader />
       <MailRulesList
         rules={rules.map(({ updatedAt: _, ...rule }) => rule)}
         runs={runs}

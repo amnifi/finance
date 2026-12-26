@@ -1,6 +1,6 @@
 "use client";
 
-import { RotateCw, Sparkles } from "lucide-react";
+import { ArrowLeft, Receipt, RotateCw, Sparkles } from "lucide-react";
 import Link from "next/link";
 import {
   Children,
@@ -11,7 +11,7 @@ import {
   useState,
   useTransition,
 } from "react";
-import { StatusPill } from "@/components/brand/primitives";
+import { IconTile, StatusPill } from "@/components/brand/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { formatDayWithYear, formatMoney } from "@/lib/finance/model";
 import {
@@ -96,9 +96,10 @@ export function StatementDetailView({
   const [picks, setPicks] = useState<AiPick[]>([]);
   // Looked up again as the books change, so a stale pick is never shown.
   const held = heldPicks(leftovers, picks);
-  const toReview = groups.added.some(
-    (l) => l.transaction?.status === "needs_review",
-  );
+  const addedToReview = groups.added.filter(
+    (line) => line.transaction?.status === "needs_review",
+  ).length;
+  const needsReview = groups.choose.length + addedToReview;
   const choices = useRef<HTMLHeadingElement>(null);
   // Kept once the last line is decided, so focus has somewhere to stay.
   const [allDone, setAllDone] = useState(false);
@@ -152,12 +153,23 @@ export function StatementDetailView({
 
   return (
     <div className="space-y-6">
-      <section className="surface space-y-2 rounded-2xl p-4 sm:p-5">
+      <header className="space-y-2">
+        <Link
+          href={STATEMENTS_HREF}
+          className={buttonVariants({
+            variant: "ghost",
+            size: "sm",
+            className: "-ml-2 min-h-11 px-2 text-muted-foreground",
+          })}
+        >
+          <ArrowLeft />
+          All statements
+        </Link>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <h2
             ref={top}
             tabIndex={-1}
-            className="min-w-0 flex-1 basis-48 text-base font-semibold tracking-tight wrap-anywhere outline-none"
+            className="min-w-0 flex-1 basis-48 text-xl font-semibold tracking-tight wrap-anywhere outline-none"
           >
             {statementTitle(statement)}
           </h2>
@@ -167,6 +179,14 @@ export function StatementDetailView({
             mailboxRemoved={statement.mailboxRemoved}
           />
         </div>
+        {checked && (groups.matched.length > 0 || needsReview > 0) ? (
+          <p className="text-sm text-muted-foreground">
+            {groups.matched.length} matched
+            {needsReview > 0
+              ? ` · ${needsReview} need${needsReview === 1 ? "s" : ""} review`
+              : ""}
+          </p>
+        ) : null}
         <p className="text-xs text-muted-foreground wrap-anywhere">
           {[
             periodText(statement.periodStart, statement.periodEnd),
@@ -177,19 +197,7 @@ export function StatementDetailView({
             .filter(Boolean)
             .join(" · ")}
         </p>
-        <Balances
-          statement={statement}
-          type={accounts.find((a) => a.id === statement.accountId)?.type}
-        />
-        {checked ? <CheckAgain id={statement.id} /> : null}
-        {canDelete(statement) ? (
-          <DeleteStatement
-            statement={statement}
-            named={statementNamed(statement)}
-            onPage
-          />
-        ) : null}
-      </section>
+      </header>
 
       {isReading(statement) ? (
         <p role="status" className="text-sm text-muted-foreground">
@@ -212,12 +220,6 @@ export function StatementDetailView({
         />
       ) : null}
 
-      {isReading(statement) ? null : <StatementPages id={statement.id} />}
-
-      {statement.reading ? (
-        <StatementReadingView reading={statement.reading} />
-      ) : null}
-
       <RefreshWhileReading statements={rows} />
 
       {aiReady && leftovers.length > 0 ? (
@@ -231,8 +233,9 @@ export function StatementDetailView({
 
       {groups.choose.length > 0 || allDone ? (
         <Section
-          title="Choose what these are"
+          title="Review statement transactions"
           headingRef={choices}
+          separateRows
           note={
             groups.choose.length > 0
               ? "These lines aren’t tied to a transaction yet."
@@ -245,6 +248,7 @@ export function StatementDetailView({
               line={line}
               pick={held.get(line.id)}
               statementId={statement.id}
+              account={statement.accountName}
               onSettled={settled("choose", line.id)}
             />
           ))}
@@ -256,10 +260,10 @@ export function StatementDetailView({
           title="Added"
           note="Added lines wait for your review."
           action={
-            toReview && statement.accountId ? (
+            addedToReview > 0 && statement.accountId ? (
               <Link
                 href={reviewHref(statement.accountId)}
-                className={buttonVariants({ variant: "outline" })}
+                className={buttonVariants({ variant: "outline", size: "lg" })}
               >
                 Review
               </Link>
@@ -321,12 +325,32 @@ export function StatementDetailView({
         />
       ) : null}
 
-      <Link
-        href={STATEMENTS_HREF}
-        className={cn(buttonVariants({ variant: "ghost" }), "-ml-2")}
-      >
-        All statements
-      </Link>
+      {statement.reading ? (
+        <StatementReadingView reading={statement.reading} />
+      ) : null}
+      {!reading ? <StatementPages id={statement.id} /> : null}
+      {statement.opening !== null ||
+      statement.closing !== null ||
+      checked ||
+      canDelete(statement) ? (
+        <section className="space-y-3 rounded-2xl border border-border bg-card p-4 md:p-5">
+          <h2 className="text-base font-semibold tracking-tight">
+            Statement details
+          </h2>
+          <Balances
+            statement={statement}
+            type={accounts.find((a) => a.id === statement.accountId)?.type}
+          />
+          {checked ? <CheckAgain id={statement.id} /> : null}
+          {canDelete(statement) ? (
+            <DeleteStatement
+              statement={statement}
+              named={statementNamed(statement)}
+              onPage
+            />
+          ) : null}
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -382,7 +406,7 @@ function CheckAgain({ id }: { id: string }) {
     <div className="space-y-2">
       <Button
         variant="outline"
-        className="gap-1.5"
+        className="min-h-11 gap-1.5"
         loading={pending}
         onClick={() =>
           run(
@@ -432,7 +456,10 @@ function Problem({
     if (focusLost()) button.current?.focus();
   });
   return (
-    <section className="surface space-y-3 rounded-2xl p-4 sm:p-5">
+    <section className="space-y-3 rounded-2xl border border-border bg-card p-4 md:p-5">
+      <h2 className="text-base font-semibold tracking-tight">
+        {fix === "password" ? "Open this statement" : "Statement status"}
+      </h2>
       <p className="text-sm text-pretty wrap-anywhere">
         {isReading(statement)
           ? "Taking a long time?"
@@ -447,7 +474,7 @@ function Problem({
           Wrong password?{" "}
           <Link
             href={SECRETS_HREF}
-            className="inline-flex items-center font-medium text-accent-foreground underline pointer-coarse:min-h-11"
+            className="inline-flex min-h-11 items-center font-medium text-accent-foreground underline"
           >
             Replace it under Secrets
           </Link>
@@ -484,6 +511,8 @@ function Problem({
         {fix ? (
           <Button
             ref={button}
+            variant="accent"
+            size="lg"
             loading={pending}
             disabled={
               pending ||
@@ -511,19 +540,24 @@ function Problem({
               )
             }
           >
-            {fix === "retry" ? "Try again" : "Read again"}
+            {fix === "password"
+              ? "Check again"
+              : fix === "retry"
+                ? "Try again"
+                : "Read again"}
           </Button>
         ) : null}
         {unknown ? (
           <>
             <Link
               href="/app/finance/accounts"
-              className={buttonVariants({ variant: "outline" })}
+              className={buttonVariants({ variant: "outline", size: "lg" })}
             >
               Add account
             </Link>
             <Button
               variant="ghost"
+              size="lg"
               disabled={pending}
               onClick={() =>
                 run(
@@ -552,6 +586,7 @@ function Section({
   action,
   headingRef,
   anchor,
+  separateRows = false,
   children,
 }: {
   /** What a link to this section names. */
@@ -560,6 +595,7 @@ function Section({
   title: string;
   note?: string;
   action?: React.ReactNode;
+  separateRows?: boolean;
   children: React.ReactNode;
 }) {
   const id = useId();
@@ -570,12 +606,12 @@ function Section({
       className="scroll-mt-20 space-y-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-48 flex-1">
+        <div className="min-w-0 flex-1 basis-48">
           <h2
             ref={headingRef}
             id={id}
             tabIndex={headingRef ? -1 : undefined}
-            className="text-base font-semibold outline-none"
+            className="text-base font-semibold tracking-tight outline-none"
           >
             {title}
           </h2>
@@ -586,7 +622,13 @@ function Section({
         {action}
       </div>
       {Children.count(children) > 0 ? (
-        <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
+        <ul
+          className={
+            separateRows
+              ? "space-y-3"
+              : "divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card"
+          }
+        >
           {children}
         </ul>
       ) : null}
@@ -600,9 +642,13 @@ const amountOf = (line: StatementLineView) =>
 function Line({
   line,
   focusable = false,
+  review = false,
+  account,
   children,
 }: {
   focusable?: boolean;
+  review?: boolean;
+  account?: string | null;
   line: StatementLineView;
   children?: React.ReactNode;
 }) {
@@ -610,13 +656,18 @@ function Line({
     <li
       id={focusable ? lineDomId(line.id) : undefined}
       tabIndex={focusable ? -1 : undefined}
-      className="space-y-2 px-4 py-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:ring-inset"
+      className={cn(
+        "outline-none focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:ring-inset",
+        review
+          ? "space-y-4 rounded-2xl border border-border bg-card p-4 md:p-5"
+          : "space-y-2 px-4 py-3",
+      )}
     >
       <Entry
         text={line.description}
         day={line.day}
         amount={amountOf(line)}
-        detail={[line.reference && `Ref ${line.reference}`]}
+        detail={[account ?? null, line.reference && `Ref ${line.reference}`]}
       />
       {children}
     </li>
@@ -644,6 +695,7 @@ function ConfirmAdded({
         <Button
           variant="outline"
           size="sm"
+          className="min-h-11"
           loading={pending}
           aria-label={`Confirm: ${line.description}, ${amountOf(line)}`}
           onClick={() =>
@@ -694,7 +746,7 @@ function AskAi({
     });
   };
   return (
-    <section className="surface space-y-2 rounded-2xl p-4 sm:p-5">
+    <section className="space-y-2 rounded-2xl border border-border bg-card p-4 md:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p aria-live="polite" className="min-w-0 flex-1 basis-48 text-sm">
           {asking
@@ -709,7 +761,7 @@ function AskAi({
         </p>
         <Button
           variant="outline"
-          className="gap-1.5"
+          className="min-h-11 gap-1.5"
           loading={asking}
           onClick={ask}
         >
@@ -730,12 +782,14 @@ function ChoiceLine({
   line,
   pick,
   statementId,
+  account,
   onSettled,
 }: {
   line: StatementLineView;
   /** The entry the AI thinks this line is. */
   pick: { option: Option; reason: string } | undefined;
   statementId: string;
+  account: string | null;
   onSettled: () => void;
 }) {
   const { pending, error, run } = useAction();
@@ -752,24 +806,36 @@ function ChoiceLine({
     );
 
   return (
-    <Line line={line} focusable>
+    <Line line={line} focusable review account={account}>
       {line.candidates.length > 0 ? (
-        <ul aria-label="Could be" className="space-y-2">
-          {line.candidates.map((tx) => (
-            <Candidate
-              key={tx.id}
-              tx={tx}
-              reason={
-                pick?.option.kind === "match" &&
-                pick.option.transaction.id === tx.id
-                  ? pick.reason
-                  : null
-              }
-              disabled={pending}
-              onChoose={() => resolve({ transactionId: tx.id }, "Line matched")}
-            />
-          ))}
-        </ul>
+        <div className="space-y-2">
+          <p className="text-sm font-semibold">
+            {line.candidates.length === 1
+              ? "Possible match"
+              : "Possible matches"}
+          </p>
+          <ul
+            aria-label="Possible matches"
+            className="divide-y divide-border overflow-hidden rounded-xl border border-border"
+          >
+            {line.candidates.map((tx) => (
+              <Candidate
+                key={tx.id}
+                tx={tx}
+                reason={
+                  pick?.option.kind === "match" &&
+                  pick.option.transaction.id === tx.id
+                    ? pick.reason
+                    : null
+                }
+                disabled={pending}
+                onChoose={() =>
+                  resolve({ transactionId: tx.id }, "Line matched")
+                }
+              />
+            ))}
+          </ul>
+        </div>
       ) : (
         <p className="text-xs text-muted-foreground text-pretty">
           {lost
@@ -777,19 +843,11 @@ function ChoiceLine({
             : "No recorded transaction to choose. Check again to compare it with your books; lines with nothing recorded are then added for your review."}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={pending}
-          aria-label={`Add as new: ${named}`}
-          onClick={() => resolve({ action: "add" }, "Added for your review")}
-        >
-          Add as new
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="ghost"
           size="sm"
+          className="min-h-11"
           disabled={pending}
           aria-label={`Dismiss: ${named}`}
           onClick={() => resolve({ action: "dismiss" }, "Line dismissed")}
@@ -800,6 +858,7 @@ function ChoiceLine({
           <Button
             variant="ghost"
             size="sm"
+            className="min-h-11"
             disabled={pending}
             onClick={() =>
               run(
@@ -812,6 +871,16 @@ function ChoiceLine({
             Check again
           </Button>
         ) : null}
+        <Button
+          variant="accent"
+          size="sm"
+          className="ml-auto min-h-11"
+          disabled={pending}
+          aria-label={`Add as new: ${named}`}
+          onClick={() => resolve({ action: "add" }, "Added for your review")}
+        >
+          Add as new
+        </Button>
       </div>
       <p aria-live="polite" className="sr-only">
         {pending ? "Saving…" : ""}
@@ -834,17 +903,23 @@ function Candidate({
   onChoose: () => void;
 }) {
   return (
-    <li className="space-y-2 rounded-xl bg-muted/50 p-3">
-      <Entry
-        text={tx.description}
-        day={tx.day}
-        amount={sidedAmount(tx.amount, tx.direction, tx.currency)}
-        detail={[tx.accountName]}
-      />
-      {reason ? <AiReason reason={reason} /> : null}
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
+      <div className="flex min-w-0 flex-1 basis-48 items-center gap-2.5">
+        <IconTile icon={Receipt} />
+        <div className="min-w-0 flex-1 space-y-1">
+          <Entry
+            text={tx.description}
+            day={tx.day}
+            amount={sidedAmount(tx.amount, tx.direction, tx.currency)}
+            detail={[tx.accountName]}
+          />
+          {reason ? <AiReason reason={reason} /> : null}
+        </div>
+      </div>
       <Button
-        variant="outline"
+        variant="ghost"
         size="sm"
+        className="ml-auto min-h-11 text-accent-foreground"
         disabled={disabled}
         aria-label={`This is it: ${tx.description}, ${formatDayWithYear(tx.day)}`}
         onClick={onChoose}
@@ -869,6 +944,7 @@ function AddDismissed({
       <Button
         variant="outline"
         size="sm"
+        className="min-h-11"
         loading={pending}
         aria-label={`Add as new: ${line.description}, ${amountOf(line)}`}
         onClick={() =>

@@ -336,8 +336,8 @@ export function emptySteps(hasGmail: boolean): string[] {
   return [
     ...(hasGmail ? [] : ["Connect Gmail."]),
     "Save the statement’s password under Secrets.",
-    "Add the rule above.",
-    "Choose “Check older statements” on that rule.",
+    "Choose “New source” to set up a statement rule.",
+    "Choose “Check older statements” on that source.",
   ];
 }
 

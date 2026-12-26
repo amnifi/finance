@@ -56,14 +56,14 @@ export function DeleteStatement({
     <ConfirmDialog
       trigger={
         onPage ? (
-          <Button variant="ghost" className="gap-1.5 text-destructive">
+          <Button variant="ghost" className="min-h-11 gap-1.5 text-destructive">
             <Trash2 />
             Delete
           </Button>
         ) : (
           <Button
             variant="ghost"
-            size="icon-sm"
+            size="icon-lg"
             aria-label={`Delete: ${named}`}
             className="text-muted-foreground hover:text-destructive"
           >
@@ -97,7 +97,7 @@ export function DeleteAllStatements({ total }: { total: number }) {
           variant="ghost"
           size="sm"
           aria-label="Delete all statements"
-          className="gap-1.5 text-destructive"
+          className="min-h-11 gap-1.5 text-destructive"
         >
           <Trash2 />
           Delete all
