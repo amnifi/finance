@@ -7,13 +7,13 @@ import { InlineAlert } from "@/components/ui/inline-alert";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
-import { saveSecret } from "../mail/statement-actions";
+import { saveSecret } from "../automation/statement-actions";
 import { FormDialog, SelectField, TextField } from "./form-dialog";
 import { attempt, focusLost, secretInput, startNotice } from "./statement-view";
 
 export type SecretOption = { id: string; name: string };
 
-/** Stands for "Add a new secret" in the picker. */
+/** Stands for "Add a new password" in the picker. */
 export const NEW_SECRET = "new";
 
 /**
@@ -82,12 +82,12 @@ export function SecretDialog({
         secret ? (
           <span className="wrap-anywhere">Edit {secret.name}</span>
         ) : (
-          "Add a secret"
+          "Add a password"
         )
       }
       description="A password that opens statement PDFs. Once saved, it can’t be viewed again."
-      submitLabel={secret ? "Save" : "Add secret"}
-      successMessage={secret ? "Secret saved" : "Secret added"}
+      submitLabel={secret ? "Save" : "Add password"}
+      successMessage={secret ? "Password saved" : "Password added"}
       action={async (formData) => {
         const input = secretInput(
           secret?.id ?? null,
@@ -186,7 +186,7 @@ export function SecretPicker({
       <SelectField
         id={`${id}-select`}
         name="secretId"
-        label="Secret"
+        label="PDF password"
         value={value}
         onValueChange={onChange}
         disabled={disabled || saving}
@@ -197,7 +197,7 @@ export function SecretPicker({
             {secret.name}
           </option>
         ))}
-        <option value={NEW_SECRET}>Add a new secret</option>
+        <option value={NEW_SECRET}>Add a new password</option>
       </SelectField>
       {value === NEW_SECRET ? (
         <div className="space-y-3 rounded-xl bg-muted/50 p-3">
@@ -227,7 +227,7 @@ export function SecretPicker({
             loading={saving}
             onClick={add}
           >
-            Add secret
+            Add password
           </Button>
         </div>
       ) : null}

@@ -11,6 +11,34 @@ import type { FinanceTool, ToolContext } from "./assistant-tools";
 /** Results are cut to this many characters before the model reads them. */
 export const RESULT_MAX = 16_000;
 
+export const automationPage = z.object({
+  offset: z.number().int().min(0).optional(),
+  limit: z.number().int().min(1).max(20).optional(),
+});
+
+// Reduce the page before serialization so the assistant receives valid JSON.
+export function pageAutomation<T>(
+  input: z.infer<typeof automationPage>,
+  total: number,
+  select: (start: number, end: number) => T,
+) {
+  const start = input.offset ?? 0;
+  let end = Math.min(start + (input.limit ?? 10), total);
+  while (true) {
+    const page = {
+      ...select(start, end),
+      more: end < total,
+      nextOffset: end < total ? end : null,
+    };
+    if (JSON.stringify(page).length <= RESULT_MAX) return page;
+    if (end <= start + 1)
+      throw new ToolError(
+        "This item exceeds the response limit. Review it in Automation.",
+      );
+    end--;
+  }
+}
+
 export const id = z.string().min(1).max(64);
 export const month = z
   .string()

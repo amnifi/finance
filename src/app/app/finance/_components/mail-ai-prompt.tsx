@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { InlineAlert } from "@/components/ui/inline-alert";
 import { Textarea } from "@/components/ui/textarea";
 import type { MailGroup } from "@/lib/finance/mail-query";
-import { suggestMailQuery } from "../mail/actions";
+import { suggestMailQuery } from "../automation/actions";
 
 const EXAMPLES = [
   "HDFC debit alerts from the last 30 days",

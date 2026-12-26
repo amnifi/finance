@@ -4,6 +4,7 @@ import {
   balanceLabels,
   booksText,
   changeText,
+  compareText,
   confirmMove,
   correctMove,
   countAction,
@@ -19,6 +20,8 @@ import {
   listCounts,
   monthOptions,
   nextToFocus,
+  openItems,
+  openText,
   overviewDetail,
   pageNumber,
   periodText,
@@ -28,6 +31,7 @@ import {
   readAmount,
   readingNotice,
   readingShown,
+  reconciliationState,
   retryBlocked,
   ruleChanges,
   runningText,
@@ -602,7 +606,7 @@ describe("startNotice", () => {
 
   it("says what to do when it wasn't", () => {
     expect(startNotice("rule", false)).toContain(
-      "Run “Check older statements” in a few minutes.",
+      "Run “Import previous statements” in a few minutes.",
     );
     expect(startNotice("secret", false)).toContain(
       "Use “Try again” on the statement.",
@@ -744,5 +748,82 @@ describe("an account of a PDF that holds several", () => {
     expect(
       problemText({ status: "skipped", error: null, sourceId: "s" }),
     ).toMatch(/^You skipped this account/);
+  });
+});
+
+describe("reconciliation", () => {
+  const counts = {
+    matched: 2,
+    added: 0,
+    unclear: 0,
+    beforeTracking: 0,
+    dismissed: 0,
+    addedToReview: 0,
+  };
+  const checked = {
+    status: "checked" as const,
+    mailboxRemoved: false,
+    counts,
+    booksOnly: 0,
+  };
+
+  it("calls a statement whose totals add up reconciled only with nothing open", () => {
+    expect(reconciliationState(checked)).toBe("reconciled");
+    for (const open of [
+      { counts: { ...counts, unclear: 1 } },
+      { counts: { ...counts, addedToReview: 1 } },
+      { booksOnly: 1 },
+    ]) {
+      expect(reconciliationState({ ...checked, ...open })).toBe("unresolved");
+    }
+  });
+
+  it("tells processing from blocked", () => {
+    const of = (status: "reading" | "failed" | "skipped", removed = false) =>
+      reconciliationState({
+        ...checked,
+        status,
+        mailboxRemoved: removed,
+        booksOnly: null,
+      });
+    expect(of("reading")).toBe("processing");
+    expect(of("reading", true)).toBe("blocked");
+    expect(
+      reconciliationState({ ...checked, status: "reading", sourceId: null }),
+    ).toBe("blocked");
+    expect(of("failed")).toBe("blocked");
+    expect(of("skipped")).toBe("skipped");
+    // Checked, but with nothing to compare it with.
+    expect(reconciliationState({ ...checked, booksOnly: null })).toBe(
+      "blocked",
+    );
+  });
+
+  it("names each open thing once", () => {
+    const open = {
+      ...checked,
+      counts: { ...counts, unclear: 2, added: 3, addedToReview: 1 },
+      booksOnly: 4,
+      lost: 1,
+    };
+    expect(openItems(open).total).toBe(7);
+    expect(openText(open)).toBe(
+      "2 lines to decide (1 with a deleted entry) · 1 addition to confirm · 4 only in Finance",
+    );
+  });
+
+  it("says how an entry differs in amount and date", () => {
+    const line = {
+      amount: 10000,
+      direction: "debit" as const,
+      day: "2026-12-03",
+    };
+    expect(compareText(line, line)).toBe("Same amount · same date");
+    expect(
+      compareText(line, { ...line, amount: 11000, day: "2026-12-04" }),
+    ).toBe("₹10 more in Finance · dated 1 day later");
+    expect(
+      compareText(line, { ...line, direction: "credit", day: "2026-12-01" }),
+    ).toBe("Same amount · opposite direction · dated 2 days earlier");
   });
 });

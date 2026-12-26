@@ -66,7 +66,7 @@ export async function GET(request: NextRequest) {
     if (!access) {
       return NextResponse.redirect(
         new URL(
-          "/app/finance/mail?mail_error=forbidden",
+          "/app/finance/automation?mail_error=forbidden",
           originFromRequest(request),
         ),
       );

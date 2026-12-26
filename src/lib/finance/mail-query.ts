@@ -347,7 +347,7 @@ export function toAiShape(group: MailGroup): AiMailCondition {
   };
 }
 
-const VALUE_MAX = 300;
+export const MAIL_VALUE_MAX = 300;
 
 /**
  * Reads a query tree out of untrusted JSON — a model's answer. Anything that
@@ -413,7 +413,7 @@ function parseRule(input: unknown): MailRule | null {
     typeof raw.value === "number"
       ? String(raw.value)
       : typeof raw.value === "string"
-        ? raw.value.trim().slice(0, VALUE_MAX)
+        ? raw.value.trim().slice(0, MAIL_VALUE_MAX)
         : "";
   let unit = typeof raw.unit === "string" ? raw.unit : undefined;
 

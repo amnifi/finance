@@ -1,31 +1,25 @@
 "use client";
-
 import {
+  ArrowRight,
   CircleCheck,
-  CirclePause,
   ClipboardCheck,
-  FileLock2,
+  FileCheck2,
   FileWarning,
   Inbox,
   MailWarning,
-  Plus,
   TriangleAlert,
+  WandSparkles,
 } from "lucide-react";
 import Link from "next/link";
-import { EmptyState, StatusPill } from "@/components/brand/primitives";
 import { buttonVariants } from "@/components/ui/button";
+import type { automationSummary } from "@/lib/finance/automation";
 import {
   isNotableRun,
   isProblemRun,
   mailHealth,
 } from "@/lib/finance/mail-rule-mode";
-import type { StatementProblem } from "@/lib/finance/statement-queries";
-import type { MailActivityRun } from "../mail/actions";
-import {
-  ConnectGmailButton,
-  MailAccounts,
-  type MailboxOption,
-} from "./mail-accounts";
+import type { MailActivityRun } from "../automation/actions";
+import { ConnectGmailButton, type MailboxOption } from "./mail-accounts";
 import {
   counts,
   firstLine,
@@ -33,216 +27,278 @@ import {
   TRIGGER_LABEL,
   when,
 } from "./mail-activity";
-import { type FailedMailItem, FailedMailRows } from "./mail-failed";
-import { NeedRow } from "./mail-need-row";
-import { REVIEW_HREF } from "./mail-results";
 import {
   HISTORY_HREF,
-  NEW_RULE_HREF,
+  IMPORTS_HREF,
   PROBLEMS_HREF,
   RULES_HREF,
+  SETUP_HREF,
+  STATEMENT_RULES_HREF,
+  STATEMENTS_HREF,
   statementHref,
-} from "./mail-tabs";
-import { overviewDetail } from "./statement-view";
+  statementRuleHref,
+} from "./mail-links";
+import { NeedRow } from "./mail-need-row";
 
-const HEADLINE = {
-  working: { title: "Working", icon: CircleCheck, tone: "text-success" },
-  attention: {
-    title: "Needs attention",
-    icon: TriangleAlert,
-    tone: "text-destructive",
-  },
-  off: {
-    title: "Not turned on",
-    icon: CirclePause,
-    tone: "text-muted-foreground",
-  },
-} as const;
-
-function count(n: number, one: string, many: string): string {
-  return `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
+function ruleState(total: number, on: number) {
+  if (!total) return "Set up";
+  if (!on) return "Paused";
+  return on === 1 ? "1 active rule" : `${on} active rules`;
 }
-
 export function MailOverview({
   mailboxes,
   rulesOn,
   rulesTotal,
   imported,
-  failedMail,
+  failedCount,
   statements,
   lastChecked,
   latest,
   reviewCount,
+  sourceCount,
+  sourcesOn,
+  coverage,
 }: {
   mailboxes: MailboxOption[];
   rulesOn: number;
   rulesTotal: number;
-  /** Emails turned into transactions in 30 days. */
   imported: number;
-  /** Emails still without a transaction and not dismissed. */
-  failedMail: FailedMailItem[];
-  /** Statements that wait on the owner. */
-  statements: StatementProblem[];
-  /** Formatted on the server, in the finance zone. */
+  failedCount: number;
+  statements: Awaited<ReturnType<typeof automationSummary>>["statements"];
   lastChecked: string | null;
   latest: MailActivityRun | null;
   reviewCount: number;
+  sourceCount: number;
+  sourcesOn: number;
+  coverage: React.ReactNode;
 }) {
-  if (mailboxes.length === 0) {
-    return (
-      <EmptyState
-        icon={Inbox}
-        title="Turn bank emails into transactions"
-        description="Connect the Gmail account your bank writes to. Then make a rule that says which emails to use. Finance can only read mail, and you can remove it at any time."
-        action={<ConnectGmailButton label="Connect Gmail" />}
-      />
-    );
-  }
-
-  const health = mailHealth(mailboxes, rulesOn, latest);
-  const headline = HEADLINE[health.state];
-  const HealthIcon = headline.icon;
   const broken = mailboxes.filter((m) => m.status !== "active");
-  const stopError = firstLine(latest?.error ?? null);
-  const settingsFix =
-    stopError !== null &&
-    /api key|ai provider|provider|\bmodel\b/i.test(stopError);
-  const attentionCount =
-    broken.length +
-    Number(health.stopped) +
-    Number(reviewCount > 0) +
-    statements.length +
-    failedMail.length +
-    Number(rulesOn === 0);
-
+  const { stopped } = mailHealth(mailboxes, rulesOn, latest);
+  const setup = !rulesTotal && !sourceCount;
+  const active = mailboxes.length > broken.length && rulesOn + sourcesOn > 0;
+  const pending = statements.pending.filter((s) => s.state !== "processing");
+  const processing = statements.pending.length - pending.length;
+  const interrupted =
+    stopped || broken.length > 0 || statements.ruleErrors.length > 0;
+  const attention = interrupted || reviewCount || pending.length || failedCount;
   return (
-    <div className="space-y-4">
-      <section
-        aria-label="Status"
-        className="relative flex min-w-0 items-end overflow-hidden rounded-2xl border border-info/20 bg-linear-to-br from-card to-accent px-4 py-4 md:px-6 md:py-5"
-      >
-        <div className="relative z-10 min-w-0 flex-1 space-y-1">
-          <p className="text-[2.125rem] leading-none font-semibold tracking-tight wrap-anywhere tabular-nums md:text-[2.5rem]">
-            {imported.toLocaleString("en-IN")}
-          </p>
-          <h2 className="text-sm font-semibold">Transactions imported</h2>
-          <p className="text-xs text-muted-foreground">
-            Last 30 days · {count(rulesOn, "active rule", "active rules")}
-          </p>
-          <p className="flex items-start gap-1.5 pt-1 text-xs text-muted-foreground">
-            <HealthIcon
-              aria-hidden="true"
-              className={`mt-px size-3.5 shrink-0 ${headline.tone}`}
-            />
-            <span>
-              {headline.title} ·{" "}
-              {lastChecked ? `Last checked ${lastChecked}` : "Not checked yet"}
-            </span>
-          </p>
-        </div>
-        <EnvelopeArt />
-      </section>
-
-      {attentionCount > 0 ? (
-        <section aria-labelledby="needs-you">
-          <h2
-            id="needs-you"
-            className="flex min-h-10 items-center gap-2 text-base font-semibold tracking-tight"
-          >
-            Needs attention
-            <StatusPill
-              tone="amber"
-              className="border-transparent tracking-normal"
-            >
-              {attentionCount.toLocaleString("en-IN")}
-            </StatusPill>
+    <div className="space-y-5">
+      {setup || !mailboxes.length ? (
+        <section className="space-y-3 rounded-2xl border bg-accent/50 p-5">
+          <WandSparkles
+            aria-hidden="true"
+            className="size-6 text-accent-foreground"
+          />
+          <h2 className="text-xl font-semibold">
+            {mailboxes.length
+              ? "Choose what to automate"
+              : "Connect Gmail to get started"}
           </h2>
-          <ul className="surface divide-y divide-border/70 rounded-2xl">
+          <p className="text-sm text-muted-foreground">
+            Track payments from bank alerts, compare statements with your
+            records, or do both. Gmail access is read-only.
+          </p>
+          {mailboxes.length ? (
+            <Link
+              className={buttonVariants({ size: "lg", className: "min-h-11" })}
+              href={SETUP_HREF}
+            >
+              Start guided setup <ArrowRight />
+            </Link>
+          ) : (
+            <ConnectGmailButton label="Connect Gmail" />
+          )}
+        </section>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
+          <span className="inline-flex items-center gap-2 font-semibold">
+            <span
+              className={`size-2 rounded-full ${interrupted ? "bg-amber-500" : active ? "bg-success" : "bg-muted-foreground"}`}
+            />
+            {interrupted
+              ? "Automation interrupted"
+              : active
+                ? "Automation enabled"
+                : "Automation paused"}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {lastChecked
+              ? `Latest Gmail check ${lastChecked}`
+              : "No Gmail check recorded"}
+          </span>
+        </div>
+      )}
+      {attention ? (
+        <section className="space-y-2">
+          <h2 className="font-semibold">Needs your attention</h2>
+          <ul className="surface divide-y rounded-2xl">
             {broken.map((m) => (
               <NeedRow
                 key={m.id}
-                tone="rose"
                 icon={MailWarning}
-                text={`Finance can’t read ${m.email}`}
-                detail="Connect it again to carry on importing."
+                tone="rose"
+                text={m.email}
+                detail="Gmail access expired. Reconnect to resume checks."
                 action={
-                  <ConnectGmailButton label="Reconnect" variant="outline" />
+                  <ConnectGmailButton variant="outline" label="Reconnect" />
                 }
               />
             ))}
-            {health.stopped ? (
+            {stopped ? (
               <NeedRow
-                tone="rose"
                 icon={TriangleAlert}
-                text="The last check stopped before it finished"
-                detail={stopError ?? "No reason was recorded."}
-                href={settingsFix ? "/app/admin/settings" : PROBLEMS_HREF}
-                action={settingsFix ? "Open settings" : "See problems"}
+                tone="rose"
+                text="Import check interrupted"
+                detail={
+                  firstLine(latest?.error ?? null) ??
+                  "See the latest check for details."
+                }
+                href={PROBLEMS_HREF}
+                action="Inspect"
               />
             ) : null}
-            {reviewCount > 0 ? (
+            {statements.ruleErrors.map((rule) => (
               <NeedRow
-                tone="indigo"
+                key={rule.id}
+                tone="rose"
+                icon={TriangleAlert}
+                text={`Couldn’t check ${rule.name}`}
+                detail={firstLine(rule.error)}
+                href={statementRuleHref(rule.id)}
+                action="Check rule"
+              />
+            ))}
+            {reviewCount ? (
+              <NeedRow
                 icon={ClipboardCheck}
-                text={`${count(reviewCount, "transaction", "transactions")} to review`}
-                detail="Balances change only after you confirm them."
-                href={REVIEW_HREF}
+                tone="indigo"
+                text={
+                  reviewCount +
+                  " " +
+                  (reviewCount === 1 ? "transaction" : "transactions") +
+                  " to review"
+                }
+                detail="These bank alerts haven’t changed your balances."
+                href={IMPORTS_HREF}
                 action="Review"
               />
             ) : null}
-            {statements.map((s) => (
+            {pending.slice(0, 3).map((s) => (
               <NeedRow
                 key={s.id}
-                tone={
-                  s.status === "needs_password" || s.status === "needs_account"
-                    ? "amber"
-                    : "rose"
-                }
-                icon={s.status === "needs_password" ? FileLock2 : FileWarning}
-                text={`Couldn’t check “${s.accountHint ?? s.fileName}”`}
-                detail={overviewDetail(s)}
+                icon={FileWarning}
+                tone={s.state === "blocked" ? "rose" : "amber"}
+                text={s.title}
+                detail={s.detail}
                 href={statementHref(s.id)}
-                action={
-                  s.status === "needs_password"
-                    ? "Choose password"
-                    : s.status === "needs_account"
-                      ? "Choose account"
-                      : "Open"
-                }
+                action="Review"
               />
             ))}
-            <FailedMailRows emails={failedMail} />
-            {rulesOn === 0 ? (
-              rulesTotal === 0 ? (
-                <NeedRow
-                  tone="indigo"
-                  icon={Plus}
-                  text="Make your first rule"
-                  detail="A rule says which bank emails become transactions."
-                  href={NEW_RULE_HREF}
-                  action="New rule"
-                />
-              ) : (
-                <NeedRow
-                  tone="amber"
-                  icon={CirclePause}
-                  text="All your rules are off"
-                  detail="Turn one on to import new bank emails."
-                  href={RULES_HREF}
-                  action="See rules"
-                />
-              )
+            {pending.length > 3 ? (
+              <NeedRow
+                icon={FileWarning}
+                tone="amber"
+                text={`${pending.length - 3} more to review`}
+                detail="See all outstanding statements."
+                href={STATEMENTS_HREF}
+                action="View"
+              />
+            ) : null}
+            {failedCount ? (
+              <NeedRow
+                icon={MailWarning}
+                tone="rose"
+                text={
+                  failedCount +
+                  (failedCount === 1 ? " email" : " emails") +
+                  " couldn’t be imported"
+                }
+                detail="Check the cause and retry or dismiss."
+                href="/app/finance/automation/imports?view=failed"
+                action="Inspect"
+              />
             ) : null}
           </ul>
         </section>
+      ) : active && !processing && lastChecked ? (
+        <p className="flex items-center gap-2 rounded-xl bg-muted/50 p-3 text-sm">
+          <CircleCheck className="size-5 shrink-0 text-success" />
+          No pending reviews for imported alerts or received statements.
+        </p>
       ) : null}
-
-      <MailAccounts mailboxes={mailboxes} />
-      <LatestActivity latest={latest} />
+      <div className="grid gap-3 md:grid-cols-2">
+        {[
+          {
+            title: "Transaction imports",
+            icon: Inbox,
+            href: IMPORTS_HREF,
+            settings: RULES_HREF,
+            total: rulesTotal,
+            on: rulesOn,
+            detail:
+              imported.toLocaleString("en-IN") +
+              " automatically imported in 30 days",
+            action: "View imports",
+          },
+          {
+            title: "Statement verification",
+            icon: FileCheck2,
+            href: STATEMENTS_HREF,
+            settings: STATEMENT_RULES_HREF,
+            total: sourceCount,
+            on: sourcesOn,
+            detail: statements.total
+              ? `${statements.reconciled} of ${statements.total} reconciled${processing ? ` · ${processing} processing` : ""}`
+              : "No statements to compare yet",
+            action: "View statements",
+          },
+        ].map(
+          ({
+            title,
+            icon: Icon,
+            href,
+            settings,
+            total,
+            on,
+            detail,
+            action,
+          }) => (
+            <section
+              key={title}
+              className="surface flex min-w-0 flex-col rounded-2xl px-4 pt-4 pb-1"
+            >
+              <h2 className="flex items-center gap-2 font-semibold">
+                <Icon className="size-5 shrink-0 text-accent-foreground" />
+                {title}
+              </h2>
+              <p className="grow pt-2 text-sm text-muted-foreground">
+                {detail}
+              </p>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 border-t text-xs">
+                <Link
+                  href={href}
+                  className="inline-flex min-h-11 items-center gap-1 font-semibold text-accent-foreground"
+                >
+                  {action}
+                  <ArrowRight className="size-4" />
+                </Link>
+                <Link
+                  href={total ? settings : SETUP_HREF}
+                  aria-label={`${title} · ${ruleState(total, on)}`}
+                  className="inline-flex min-h-11 items-center text-muted-foreground hover:underline"
+                >
+                  {ruleState(total, on)}
+                </Link>
+              </div>
+            </section>
+          ),
+        )}
+      </div>
+      {coverage}
+      {latest ? <LatestActivity latest={latest} /> : null}
     </div>
   );
 }
-
 function LatestActivity({ latest }: { latest: MailActivityRun | null }) {
   const problem = latest !== null && isProblemRun(latest);
   const outcome = latest ? OUTCOME[latest.outcome] : undefined;
@@ -253,7 +309,7 @@ function LatestActivity({ latest }: { latest: MailActivityRun | null }) {
           id="latest-mail-activity"
           className="text-base font-semibold tracking-tight"
         >
-          Latest activity
+          Latest import activity
         </h2>
         <Link
           href={HISTORY_HREF}
@@ -305,69 +361,5 @@ function LatestActivity({ latest }: { latest: MailActivityRun | null }) {
         </p>
       )}
     </section>
-  );
-}
-
-function EnvelopeArt() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 180 140"
-      fill="none"
-      className="pointer-events-none -mr-1 -mb-3 w-24 shrink-0 md:mr-[3%] md:-mb-5 md:w-42"
-    >
-      <g transform="rotate(-9 92 77)">
-        <rect
-          x="36"
-          y="46"
-          width="108"
-          height="77"
-          rx="11"
-          className="fill-info"
-        />
-        <rect
-          x="48"
-          y="22"
-          width="84"
-          height="82"
-          rx="9"
-          className="fill-card stroke-info/30"
-        />
-        <path
-          d="M61 38h27M61 48h54M61 58h40"
-          className="stroke-info/45"
-          strokeWidth="4"
-          strokeLinecap="round"
-        />
-        <path
-          d="M36 55l54 35 54-35v57q0 11-11 11H47q-11 0-11-11Z"
-          className="fill-postbox/75"
-        />
-        <path
-          d="M37 117l48-33q5-4 10 0l48 33q-2 6-10 6H47q-8 0-10-6"
-          className="fill-postbox"
-        />
-        <circle
-          cx="133"
-          cy="39"
-          r="17"
-          className="fill-success stroke-card"
-          strokeWidth="3"
-        />
-        <path
-          d="M126 39l5 5 9-10"
-          className="stroke-success-foreground"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </g>
-      <path
-        d="M18 37h14m-7-7v14m132 47h12m-6-6v12"
-        className="stroke-info/65"
-        strokeWidth="3"
-        strokeLinecap="round"
-      />
-    </svg>
   );
 }

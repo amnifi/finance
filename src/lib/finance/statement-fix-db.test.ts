@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fixStatementEntry } from "@/app/app/finance/mail/statement-actions";
+import { fixStatementEntry } from "@/app/app/finance/automation/statement-actions";
 import { actAs } from "@/lib/actions";
 import { chat } from "@/lib/ai/chat";
 import { db } from "@/lib/db";

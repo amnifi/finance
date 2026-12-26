@@ -23,7 +23,7 @@ import {
   checkOlderStatements,
   removeStatementSource,
   saveStatementSource,
-} from "../mail/statement-actions";
+} from "../automation/statement-actions";
 import { FormDialog, SelectField } from "./form-dialog";
 import { statementRuleHref } from "./mail-tabs";
 import { RefreshWhileReading } from "./statement-list";
@@ -87,11 +87,11 @@ export function StatementSources({
         tabIndex={-1}
         className="text-base font-semibold tracking-tight"
       >
-        Statement sources
+        Statement rules
       </h2>
       {sources.length === 0 ? (
         <p className="text-sm text-muted-foreground text-pretty">
-          Add a source to choose which bank emails carry your statement PDFs.
+          Add a rule to choose which bank emails carry your statement PDFs.
         </p>
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
@@ -166,7 +166,7 @@ function SourceRow({
                     .join(" ")
                 : "Account found from the statement",
               source.secretName
-                ? `Secret: ${source.secretName}`
+                ? `PDF password · ${source.secretName}`
                 : "No password",
             ]
               .filter(Boolean)
@@ -263,16 +263,16 @@ function CheckOlderDialog({
         <Button
           variant="ghost"
           size="sm"
-          aria-label={`Check older statements for ${source.name}`}
+          aria-label={`Import previous statements for ${source.name}`}
           className="min-h-11 gap-1.5"
         >
           <CalendarSearch />
-          Check older statements
+          Import previous statements
         </Button>
       }
       icon={CalendarSearch}
       tone="indigo"
-      title="Check older statements"
+      title="Import previous statements"
       description="It runs in the background and reads 24 statements at a time, so you may need to run it again."
       submitLabel="Start check"
       successMessage="Checking older statements in the background"

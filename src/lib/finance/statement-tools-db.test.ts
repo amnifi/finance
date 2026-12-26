@@ -32,6 +32,7 @@ import {
   findTool,
   runTool,
 } from "./assistant-tools";
+import { getReconciliationSummary } from "./statement-queries";
 
 /** Every job the queue was asked to add, in order. */
 const queue = vi.hoisted(() => ({
@@ -340,7 +341,7 @@ describe("statement tools: registration", () => {
   it("tells the model where a password is entered and never to ask for one", () => {
     for (const name of ["list_secrets", "rename_secret", "retry_statement"]) {
       const description = findTool(name)?.description ?? "";
-      expect(description).toMatch(/Mail › Secrets/);
+      expect(description).toMatch(/Automation › Settings › PDF passwords/);
       expect(description).toMatch(/never ask/i);
     }
   });
@@ -648,6 +649,7 @@ describe("statement tools: statements", () => {
     expect(Object.keys(data)).toEqual([
       "id",
       "status",
+      "state",
       "error",
       "accountId",
       "accountName",
@@ -1086,6 +1088,7 @@ describe("statement tools: statements", () => {
       "sourceId",
       "ruleName",
       "status",
+      "state",
       "error",
       "accountHint",
       "fileName",
@@ -1099,7 +1102,161 @@ describe("statement tools: statements", () => {
       "mailboxRemoved",
       "counts",
       "booksOnly",
+      "deletedEntries",
     ]);
+  });
+});
+
+describe("reconciliation summary", () => {
+  it("pages both automation tools without losing statements or accounts", async () => {
+    const person = await seedPerson();
+    const ids = [],
+      accounts = [];
+    for (let i = 0; i < 3; i++) {
+      const { statementId, accountId } = await seedChecked(person);
+      await seedLine(person, statementId, 0, {});
+      ids.push(statementId);
+      accounts.push(accountId);
+    }
+    for (const name of ["get_automation_summary", "get_statement_coverage"]) {
+      const read = async (offset: number) =>
+        JSON.parse((await call(person, name, { offset, limit: 2 })).content);
+      const first = await read(0);
+      expect(first).toMatchObject({ more: true, nextOffset: 2 });
+      const last = await read(first.nextOffset);
+      expect(last.more).toBe(false);
+      if (name === "get_automation_summary") {
+        expect(
+          [...first.statements.pending, ...last.statements.pending]
+            .map((row) => row.id)
+            .sort(),
+        ).toEqual(ids.sort());
+      } else {
+        expect(
+          [...first.items, ...last.items].map((row) => row.accountId).sort(),
+        ).toEqual(accounts.sort());
+      }
+    }
+  });
+  it("counts a changed addition only once and keeps the receiving side of a transfer valid", async () => {
+    const person = await seedPerson();
+    const { statementId, accountId } = await seedChecked(person);
+    const id = await seedTransaction(person, accountId);
+    await seedLine(person, statementId, 0, {
+      outcome: "added",
+      transactionId: id,
+    });
+    const detail = await page(person, { id: statementId });
+    expect(detail).toMatchObject({
+      total: 1,
+      counts: { linkedToReview: 1, addedToReview: 0 },
+    });
+    expect((await getReconciliationSummary(person.id)).pending).toMatchObject([
+      { count: 1 },
+    ]);
+    const other = await seedAccount(person);
+    const transfer = await seedTransaction(person, other, {
+      status: "confirmed",
+      type: "transfer",
+      settledAccountId: accountId,
+      amount: 125050,
+    });
+    await seedLine(person, statementId, 1, {
+      outcome: "matched",
+      transactionId: transfer,
+      direction: "credit",
+    });
+    expect((await getReconciliationSummary(person.id)).pending).toMatchObject([
+      { count: 1 },
+    ]);
+  });
+  it("reopens a link after ledger edits and resolves it when corrected", async () => {
+    const person = await seedPerson();
+    const { accountId, statementId } = await seedChecked(person);
+    const id = await seedTransaction(person, accountId, {
+      amount: 125050,
+      status: "confirmed",
+    });
+    await seedLine(person, statementId, 0, {
+      outcome: "matched",
+      transactionId: id,
+    });
+    expect((await getReconciliationSummary(person.id)).reconciled).toBe(1);
+    for (const changes of [
+      { amount: 125051 },
+      { amount: 125050, direction: "credit" as const },
+      { direction: "debit" as const, status: "needs_review" as const },
+      { status: "confirmed" as const, accountId: null },
+    ]) {
+      await db
+        .update(financeTransactions)
+        .set(changes)
+        .where(eq(financeTransactions.id, id));
+      expect((await getReconciliationSummary(person.id)).pending).toMatchObject(
+        [{ count: 1, state: "unresolved" }],
+      );
+      const detail = JSON.parse(
+        (await call(person, "get_statement", { id: statementId })).content,
+      );
+      expect(detail).toMatchObject({
+        total: 1,
+        counts: { linkedToReview: 1 },
+        lines: [{ issue: expect.any(String) }],
+      });
+    }
+    await db
+      .update(financeTransactions)
+      .set({ accountId })
+      .where(eq(financeTransactions.id, id));
+    expect((await getReconciliationSummary(person.id)).reconciled).toBe(1);
+  });
+  it("counts each open thing once and leaves skipped statements out", async () => {
+    const person = await seedPerson();
+    const { accountId, statementId } = await seedChecked(person);
+    // To decide: a real unclear line, and one whose entry is gone.
+    await seedLine(person, statementId, 0, {});
+    await seedLine(person, statementId, 1, { outcome: "matched" });
+    // To confirm.
+    await seedLine(person, statementId, 2, {
+      outcome: "added",
+      amount: 99900,
+      transactionId: await seedTransaction(person, accountId),
+    });
+    // Only in Finance.
+    await seedTransaction(person, accountId, {
+      status: "confirmed",
+      amount: 500,
+    });
+    await seedStatement(person, "failed", { error: "It broke." });
+    await seedStatement(person, "reading");
+    await seedStatement(person, "skipped");
+    await seedChecked(person);
+
+    const summary = await getReconciliationSummary(person.id);
+    expect(summary.total).toBe(4);
+    expect(summary.reconciled).toBe(1);
+    expect(summary.pending.map((p) => p.count)).toEqual([4, 1, 1]);
+    expect(summary.pending[0]).toMatchObject({
+      id: statementId,
+      title: "Sample savings ··1234 · 1–31 Dec 2026",
+      detail:
+        "2 lines to decide (1 with a deleted entry) · 1 addition to confirm · 1 only in Finance",
+    });
+  });
+
+  it("lists what needs the owner before newer reconciled statements", async () => {
+    const person = await seedPerson();
+    await seedChecked(person, {
+      receivedAt: new Date("2026-12-20T12:00:00Z"),
+    });
+    const old = await seedStatement(person, "needs_password", {
+      receivedAt: new Date("2026-01-01T12:00:00Z"),
+    });
+    const listed = JSON.parse(
+      (await call(person, "list_statements", { limit: 1 })).content,
+    );
+    expect(listed.statements[0]).toMatchObject({ id: old, state: "blocked" });
+    expect(listed.states).toMatchObject({ blocked: 1, reconciled: 1 });
   });
 });
 

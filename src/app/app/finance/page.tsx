@@ -770,7 +770,7 @@ async function LatestTransactions({ ownerId }: { ownerId: string }) {
         size={size}
         source={bankOf(row.accountId) ?? domain ?? "Mail"}
         date={row.email.receivedAt}
-        href="/app/finance/mail"
+        href="/app/finance/automation"
         detail={[
           row.email.fromAddress,
           row.email.subject,

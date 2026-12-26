@@ -6,7 +6,10 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { toast } from "@/components/ui/toast";
 import type { StatementListItem } from "@/lib/finance/statement-queries";
-import { deleteStatements, restoreStatements } from "../mail/statement-actions";
+import {
+  deleteStatements,
+  restoreStatements,
+} from "../automation/statement-actions";
 import { STATEMENTS_HREF } from "./mail-tabs";
 import { attempt, deletedNotice, statementsText } from "./statement-view";
 

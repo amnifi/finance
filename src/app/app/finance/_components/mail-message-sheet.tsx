@@ -29,7 +29,7 @@ import {
   type MailSearchMessage,
   processSelectedMail,
   readMail,
-} from "../mail/actions";
+} from "../automation/actions";
 import { MailAvatar } from "./mail-avatar";
 import {
   describeImport,

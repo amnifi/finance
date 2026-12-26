@@ -15,6 +15,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
+import type { RulePrefill } from "@/lib/finance/mail-discovery";
 import type { MailImportResult } from "@/lib/finance/mail-importer";
 import type { MailImportState } from "@/lib/finance/mail-queries";
 import {
@@ -36,15 +37,21 @@ import {
   saveMailQuery,
   searchMail,
   setMailQueryAutomation,
-} from "../mail/actions";
+} from "../automation/actions";
 import { ConnectGmailButton, type MailboxOption } from "./mail-accounts";
 import { MailAiPrompt } from "./mail-ai-prompt";
 import { MailMessageSheet } from "./mail-message-sheet";
 import { MailQueryBuilder } from "./mail-query-builder";
 import { describeImport, MailResults, REVIEW_HREF } from "./mail-results";
-import { Advanced, Ask, Step, startingQuery } from "./mail-rule-parts";
+import {
+  Advanced,
+  Ask,
+  PrefillNotice,
+  Step,
+  startingQuery,
+} from "./mail-rule-parts";
 import { type MailRuleOption, MODE_LABEL } from "./mail-rules-list";
-import { MailHeader, RULES_HREF } from "./mail-tabs";
+import { MailHeader, RULES_HREF, SETUP_HREF } from "./mail-tabs";
 
 const MODES: { mode: RuleMode; detail: string }[] = [
   { mode: "off", detail: "Keeps the rule but imports nothing by itself." },
@@ -69,19 +76,23 @@ const NEEDS_SENDER =
  */
 export function MailRuleEditor({
   rule,
+  prefill = null,
   mailboxes,
   aiReady,
 }: {
   /** Null for a new rule. */
   rule: MailRuleOption | null;
+  /** What a new rule starts from when it comes from guided setup. */
+  prefill?: RulePrefill | null;
   mailboxes: MailboxOption[];
   aiReady: boolean;
 }) {
   const router = useRouter();
   const nameId = useId();
-  const [name, setName] = useState(rule?.name ?? "");
+  const back = prefill ? SETUP_HREF : RULES_HREF;
+  const [name, setName] = useState(rule?.name ?? prefill?.name ?? "");
   const [query, setQuery] = useState<MailGroup>(() =>
-    startingQuery(rule?.conditions),
+    startingQuery(rule?.conditions ?? prefill?.conditions),
   );
   const [mode, setMode] = useState<RuleMode>(rule ? modeOf(rule) : "review");
   const gmailQuery = useMemo(() => buildGmailQuery(query), [query]);
@@ -170,7 +181,7 @@ export function MailRuleEditor({
               ? "New matching emails will wait for your review."
               : "New matching emails will update your balances.",
       });
-      if (isNew) router.push(RULES_HREF);
+      if (isNew) router.push(back);
     });
   }
 
@@ -179,11 +190,11 @@ export function MailRuleEditor({
       <MailHeader confirmLeave={dirty ? setDestination : undefined} />
       <div className="space-y-4">
         <Link
-          href={RULES_HREF}
+          href={back}
           onNavigate={(event) => {
             if (!dirty) return;
             event.preventDefault();
-            setDestination(RULES_HREF);
+            setDestination(back);
           }}
           className={cn(
             buttonVariants({ variant: "ghost" }),
@@ -191,7 +202,7 @@ export function MailRuleEditor({
           )}
         >
           <ArrowLeft />
-          All rules
+          {prefill ? "Guided setup" : "All rules"}
         </Link>
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="min-w-0 text-xl font-semibold tracking-tight break-words">
@@ -199,6 +210,7 @@ export function MailRuleEditor({
           </h2>
           {dirty ? <StatusPill tone="amber">Not saved yet</StatusPill> : null}
         </div>
+        {prefill && saved.id === null ? <PrefillNotice /> : null}
         <div className="space-y-1.5">
           <Label htmlFor={nameId}>Rule name</Label>
           <Input

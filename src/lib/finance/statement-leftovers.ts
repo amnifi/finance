@@ -58,6 +58,27 @@ function couldBe(entry: FixEntry, line: FixLine): boolean {
   );
 }
 
+/**
+ * Confirmed entries a bank line already has that this one could be a second
+ * copy of. Only a hint: two real payments can look the same.
+ */
+export function copiesOf(
+  entry: StatementTransaction,
+  lines: Pick<StatementLineView, "transaction">[],
+): StatementTransaction[] {
+  return lines.flatMap(({ transaction }) =>
+    transaction &&
+    transaction.id !== entry.id &&
+    transaction.status === "confirmed" &&
+    transaction.currency === entry.currency &&
+    transaction.amount === entry.amount &&
+    transaction.direction === entry.direction &&
+    Math.abs(daysBetween(transaction.day, entry.day)) <= WINDOW_DAYS
+      ? [transaction]
+      : [],
+  );
+}
+
 function entryOptions(
   entry: BooksOnlyEntry,
   lines: StatementLineView[],
@@ -89,17 +110,11 @@ function entryOptions(
       lines: chosen,
     };
   });
-  const copies = lines.flatMap(({ transaction }) =>
-    transaction &&
-    transaction.id !== entry.id &&
-    transaction.status === "confirmed" &&
-    transaction.currency === entry.currency &&
-    transaction.amount === entry.amount &&
-    transaction.direction === entry.direction &&
-    Math.abs(daysBetween(transaction.day, entry.day)) <= WINDOW_DAYS
-      ? [{ key: `copy:${transaction.id}`, kind: "copy" as const, transaction }]
-      : [],
-  );
+  const copies = copiesOf(entry, lines).map((transaction) => ({
+    key: `copy:${transaction.id}`,
+    kind: "copy" as const,
+    transaction,
+  }));
   return [...copies, ...sets].slice(0, OPTIONS_MAX);
 }
 

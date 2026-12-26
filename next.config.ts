@@ -56,6 +56,11 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [
       {
+        source: "/app/finance/mail/:path*",
+        destination: "/app/finance/automation/:path*",
+        permanent: true,
+      },
+      {
         // Storage connectors once lived here; an old Drive-reconnect link
         // still lands on their page. The target bounces a non-admin.
         source: "/app/system-manager/destinations",

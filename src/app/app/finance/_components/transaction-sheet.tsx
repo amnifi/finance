@@ -153,7 +153,7 @@ type Row = {
 
 const NO_ROWS: ReadonlySet<number> = new Set();
 
-const MAIL_HREF = "/app/finance/mail";
+const MAIL_HREF = "/app/finance/automation";
 
 /** A short name for where an import came from: the sender's bank, else the mailbox. */
 function stampSource(email: {

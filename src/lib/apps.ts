@@ -5,10 +5,10 @@ import {
   Landmark,
   LayoutDashboard,
   Lightbulb,
-  Mail,
   Sparkles,
   Tags,
   Wallet,
+  Workflow,
 } from "lucide-react";
 import type { Route } from "next";
 import type { Tone } from "@/components/brand/tone";
@@ -88,9 +88,9 @@ export const subApps: SubApp[] = [
         icon: Tags,
       },
       {
-        label: "Mail",
-        href: "/app/finance/mail" as Route,
-        icon: Mail,
+        label: "Automation",
+        href: "/app/finance/automation" as Route,
+        icon: Workflow,
       },
     ],
   },

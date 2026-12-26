@@ -5,7 +5,7 @@ import {
   dismissFailedMail,
   readMail,
   retryFailedMail,
-} from "@/app/app/finance/mail/actions";
+} from "@/app/app/finance/automation/actions";
 import { actAs } from "@/lib/actions";
 import { db } from "@/lib/db";
 import { appAccess } from "@/lib/db/schema/access";

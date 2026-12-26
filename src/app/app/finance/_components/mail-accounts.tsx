@@ -6,7 +6,7 @@ import { IconTile, StatusPill } from "@/components/brand/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
-import { removeMailbox } from "../mail/actions";
+import { removeMailbox } from "../automation/actions";
 import { when } from "./mail-activity";
 
 const CONNECT_HREF = "/api/integrations/google/connect?for=finance-mail";
@@ -134,6 +134,9 @@ function AccountRow({
       >
         {active ? "Connected" : "Disconnected"}
       </StatusPill>
+      {!active ? (
+        <ConnectGmailButton label="Reconnect" variant="outline" />
+      ) : null}
       {managing ? (
         <div className="flex w-full justify-end md:w-auto">
           <ConfirmDialog

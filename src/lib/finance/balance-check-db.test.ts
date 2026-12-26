@@ -7,8 +7,8 @@ import {
   setTransactionStatus,
   setTransactionsStatus,
 } from "@/app/app/finance/actions";
+import { fixStatementEntry } from "@/app/app/finance/automation/statement-actions";
 import { saveTransactionSheet } from "@/app/app/finance/batch-actions";
-import { fixStatementEntry } from "@/app/app/finance/mail/statement-actions";
 import {
   paySettlementItem,
   undoSettlementItem,

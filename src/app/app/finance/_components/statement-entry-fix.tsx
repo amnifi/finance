@@ -12,17 +12,18 @@ import {
   isFixLine,
   planFix,
 } from "@/lib/finance/statement-fix";
-import type { Option } from "@/lib/finance/statement-leftovers";
+import { copiesOf, type Option } from "@/lib/finance/statement-leftovers";
 import type {
   BooksOnlyEntry,
   StatementDetail,
   StatementLineView,
   StatementTransaction,
 } from "@/lib/finance/statement-queries";
-import { fixStatementEntry } from "../mail/statement-actions";
+import { fixStatementEntry } from "../automation/statement-actions";
 import { AiReason, Entry, Fold, Refusal, useAction } from "./statement-parts";
 import {
   changeText,
+  compareText,
   correctMove,
   deleteMove,
   effectText,
@@ -60,6 +61,7 @@ export function BooksOnlyRow({
   const listId = useId();
   const usable = lines.filter((line) => isFixLine(asFixLine(line)));
   const { suggestion } = entry;
+  const [duplicate] = copiesOf(entry, lines);
   const fitting = suggestion
     ? lines.filter((line) => suggestion.lineIds.includes(line.id))
     : pick?.option.kind === "lines"
@@ -122,10 +124,33 @@ export function BooksOnlyRow({
             {fitting.map((line) => (
               <li key={line.id}>
                 <LineEntry line={line} />
+                {fitting.length === 1 ? (
+                  <p className="text-xs font-medium">
+                    {compareText(line, entry)}
+                  </p>
+                ) : null}
               </li>
             ))}
           </ul>
           {buttons(fitting)}
+        </div>
+      ) : null}
+
+      {duplicate && pick?.option.kind !== "copy" ? (
+        <div className="space-y-2 rounded-xl bg-muted/50 p-3">
+          <p className="text-xs font-semibold">
+            Possible duplicate: a bank line already has an entry like this. Two
+            real payments can look the same, so check before deleting.
+          </p>
+          <Entry
+            text={duplicate.description}
+            day={duplicate.day}
+            amount={sidedAmount(
+              duplicate.amount,
+              duplicate.direction,
+              duplicate.currency,
+            )}
+          />
         </div>
       ) : null}
 

@@ -25,6 +25,8 @@ export const READ_TOOL_NAMES: readonly string[] = [
   "find_bank_alerts",
   "list_recurring_bills",
   "list_settlement_templates",
+  "get_automation_summary",
+  "get_statement_coverage",
   "list_mail_queries",
   "list_mail_sync_runs",
   "list_failed_mail",

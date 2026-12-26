@@ -42,7 +42,8 @@ export const STATUS: Record<
   FinanceStatementStatus,
   { label: string; tone: "emerald" | "indigo" | "amber" | "rose" | "slate" }
 > = {
-  checked: { label: "Balances", tone: "emerald" },
+  // Only says the PDF was read right; see `reconciliationState`.
+  checked: { label: "PDF totals add up", tone: "emerald" },
   reading: { label: "Reading", tone: "indigo" },
   needs_password: { label: "Needs password", tone: "amber" },
   needs_account: { label: "Needs account", tone: "amber" },
@@ -335,9 +336,9 @@ export function readingNotice(
 export function emptySteps(hasGmail: boolean): string[] {
   return [
     ...(hasGmail ? [] : ["Connect Gmail."]),
-    "Save the statement’s password under Secrets.",
-    "Choose “New source” to set up a statement rule.",
-    "Choose “Check older statements” on that source.",
+    "Save a PDF password in Settings if the bank requires one.",
+    "In Settings, open Statement rules and choose “New rule”.",
+    "For previous months, choose “Import previous statements” on that rule.",
   ];
 }
 
@@ -525,8 +526,11 @@ export function runningText({
 export function isReading({
   status,
   mailboxRemoved,
-}: Pick<StatementListItem, "status" | "mailboxRemoved">): boolean {
-  return status === "reading" && !mailboxRemoved;
+  sourceId,
+}: Pick<StatementListItem, "status" | "mailboxRemoved"> & {
+  sourceId?: string | null;
+}): boolean {
+  return status === "reading" && !mailboxRemoved && sourceId !== null;
 }
 
 /** Whether it can be deleted: not while something may still be reading it. */
@@ -613,7 +617,7 @@ export function startNotice(
 ): string | null {
   if (started) return null;
   return kind === "rule" && ruleOn
-    ? "Saved, but the check couldn’t start. Run “Check older statements” in a few minutes."
+    ? "Saved, but the check couldn’t start. Run “Import previous statements” in a few minutes."
     : "Saved, but the check couldn’t start. Use “Try again” on the statement.";
 }
 
@@ -633,4 +637,121 @@ export function problemShown(
 /** Whether to look for results after a rule was saved: only if checked. */
 export function watchAfterSave(enabled: boolean, started: boolean): boolean {
   return enabled && started;
+}
+
+/**
+ * Where a statement stands against the books. A PDF whose totals add up
+ * (`checked`) is reconciled only once nothing is left to decide on it.
+ */
+export type ReconciliationState =
+  | "unresolved"
+  | "blocked"
+  | "processing"
+  | "reconciled"
+  | "skipped";
+
+/** Most urgent first: the order statements are listed in. */
+export const RECONCILIATION_ORDER: ReconciliationState[] = [
+  "unresolved",
+  "blocked",
+  "processing",
+  "reconciled",
+  "skipped",
+];
+
+export const RECONCILIATION: Record<
+  ReconciliationState,
+  {
+    label: string;
+    heading: string;
+    tone: "emerald" | "indigo" | "amber" | "rose" | "slate";
+  }
+> = {
+  unresolved: {
+    label: "Unresolved",
+    heading: "Needs your decision",
+    tone: "amber",
+  },
+  blocked: { label: "Blocked", heading: "Blocked", tone: "rose" },
+  processing: { label: "Processing", heading: "Processing", tone: "indigo" },
+  reconciled: { label: "Reconciled", heading: "Reconciled", tone: "emerald" },
+  skipped: { label: "Skipped", heading: "Skipped by you", tone: "slate" },
+};
+
+type Standing = Pick<
+  StatementListItem,
+  "status" | "mailboxRemoved" | "counts" | "booksOnly" | "lost"
+> & { sourceId?: string | null };
+
+/**
+ * What is left on a checked statement. Each entry counts once: a line to
+ * decide has no entry, one to confirm has one, and an entry only in Finance
+ * has no line.
+ */
+export function openItems({ counts, booksOnly }: Standing) {
+  const toDecide = counts.unclear;
+  const toConfirm = counts.addedToReview;
+  const onlyInFinance = booksOnly ?? 0;
+  return {
+    toDecide,
+    toConfirm,
+    onlyInFinance,
+    total: toDecide + toConfirm + onlyInFinance + (counts.linkedToReview ?? 0),
+  };
+}
+
+export function reconciliationState(statement: Standing): ReconciliationState {
+  if (statement.status === "skipped") return "skipped";
+  if (isReading(statement)) return "processing";
+  // A checked one that can't be compared (no account) proves nothing.
+  if (statement.status !== "checked" || statement.booksOnly === null) {
+    return "blocked";
+  }
+  return openItems(statement).total > 0 ? "unresolved" : "reconciled";
+}
+
+export function openText(statement: Standing): string {
+  const { toDecide, toConfirm, onlyInFinance } = openItems(statement);
+  const lost = statement.lost ?? 0;
+  return [
+    toDecide > 0 &&
+      `${toDecide} ${toDecide === 1 ? "line" : "lines"} to decide${lost > 0 ? ` (${lost} with a deleted entry)` : ""}`,
+    toConfirm > 0 &&
+      `${toConfirm} ${toConfirm === 1 ? "addition" : "additions"} to confirm`,
+    statement.counts.linkedToReview &&
+      `${statement.counts.linkedToReview} linked for review`,
+    onlyInFinance > 0 && `${onlyInFinance} only in Finance`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** How an entry differs from the bank line it is set beside. */
+export function compareText(
+  line: Pick<StatementLineView, "amount" | "direction" | "day">,
+  entry: Pick<StatementTransaction, "amount" | "direction" | "day"> & {
+    currency?: string;
+  },
+): string {
+  const gap = entry.amount - line.amount;
+  const days = Math.round(
+    (Date.parse(entry.day) - Date.parse(line.day)) / 86_400_000,
+  );
+  const amount =
+    entry.currency && entry.currency !== "INR"
+      ? `Entry is in ${entry.currency}`
+      : gap === 0
+        ? "Same amount"
+        : `${formatMoney(Math.abs(gap))} ${gap > 0 ? "more" : "less"} in Finance`;
+  const date =
+    days === 0
+      ? "same date"
+      : `dated ${Math.abs(days)} ${Math.abs(days) === 1 ? "day" : "days"} ${days > 0 ? "later" : "earlier"}`;
+  return [
+    amount,
+    entry.direction !== line.direction && "opposite direction",
+    date,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }

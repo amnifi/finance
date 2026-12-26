@@ -18,7 +18,10 @@ import {
   formatDayWithYear,
 } from "@/lib/finance/model";
 import { cn } from "@/lib/utils";
-import { type MailSearchMessage, processSelectedMail } from "../mail/actions";
+import {
+  type MailSearchMessage,
+  processSelectedMail,
+} from "../automation/actions";
 import { MailAvatar } from "./mail-avatar";
 
 export const timeFormat = new Intl.DateTimeFormat("en-IN", {
@@ -44,7 +47,7 @@ export function displayName(address: string): string {
   return match ? match[1] : address;
 }
 
-export const REVIEW_HREF = "/app/finance/transactions?status=needs_review";
+export const REVIEW_HREF = "/app/finance/automation/imports";
 
 /** One line saying what a run did, for a toast or the result banner. */
 export function describeImport(result: MailImportResult): string {
