@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
+import type { RulePrefill } from "@/lib/finance/mail-discovery";
 import {
   type AiMailCondition,
   buildGmailQuery,
@@ -26,16 +27,27 @@ import {
   statementSearch,
 } from "@/lib/finance/statement-rule";
 import { cn } from "@/lib/utils";
-import { type MailSearchMessage, searchMail } from "../mail/actions";
-import { saveStatementSource } from "../mail/statement-actions";
+import { type MailSearchMessage, searchMail } from "../automation/actions";
+import { saveStatementSource } from "../automation/statement-actions";
 import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
 import { ConnectGmailButton, type MailboxOption } from "./mail-accounts";
 import { MailAiPrompt } from "./mail-ai-prompt";
 import { MailQueryBuilder } from "./mail-query-builder";
 import { displayName, formatDate } from "./mail-results";
-import { Advanced, Ask, Step, startingQuery } from "./mail-rule-parts";
-import { MailHeader, STATEMENTS_HREF } from "./mail-tabs";
+import {
+  Advanced,
+  Ask,
+  PrefillNotice,
+  Step,
+  startingQuery,
+} from "./mail-rule-parts";
+import {
+  MailHeader,
+  SETUP_HREF,
+  STATEMENT_RULES_HREF,
+  STATEMENTS_HREF,
+} from "./mail-tabs";
 import { NEW_SECRET, type SecretOption, SecretPicker } from "./secret-form";
 import { attempt, ruleChanges, startNotice } from "./statement-view";
 
@@ -54,6 +66,7 @@ export type StatementRule = {
  */
 export function StatementRuleEditor({
   rule,
+  prefill = null,
   mailboxes,
   accounts,
   secrets,
@@ -61,6 +74,8 @@ export function StatementRuleEditor({
 }: {
   /** Null for a new rule. */
   rule: StatementRule | null;
+  /** What a new rule starts from when it comes from guided setup. */
+  prefill?: RulePrefill | null;
   mailboxes: MailboxOption[];
   accounts: AccountChoice[];
   secrets: SecretOption[];
@@ -71,11 +86,14 @@ export function StatementRuleEditor({
   const accountFieldId = useId();
   // What was there on opening: a refresh mustn't move what edits compare to.
   const [before] = useState(rule);
-  const [name, setName] = useState(rule?.name ?? "");
+  const back = prefill ? SETUP_HREF : STATEMENT_RULES_HREF;
+  const [name, setName] = useState(rule?.name ?? prefill?.name ?? "");
   const [query, setQuery] = useState<MailGroup>(() =>
-    startingQuery(rule?.conditions),
+    startingQuery(rule?.conditions ?? prefill?.conditions),
   );
-  const [accountId, setAccountId] = useState(rule?.accountId ?? "");
+  const [accountId, setAccountId] = useState(
+    rule?.accountId ?? prefill?.accountId ?? "",
+  );
   const [secretId, setSecretId] = useState(rule?.secretId ?? "");
   const [saving, startSave] = useTransition();
   const [saved, setSaved] = useState(false);
@@ -118,7 +136,7 @@ export function StatementRuleEditor({
       return;
     }
     if (secretId === NEW_SECRET) {
-      setSaveError("Add the new secret first, or choose another.");
+      setSaveError("Save the new password first, or choose another.");
       return;
     }
     startSave(async () => {
@@ -141,9 +159,9 @@ export function StatementRuleEditor({
         timeout: notice ? 10_000 : undefined,
       });
       router.push(
-        enabled && started
+        !prefill && enabled && started
           ? (`${STATEMENTS_HREF}?checking=1` as Route)
-          : STATEMENTS_HREF,
+          : back,
       );
     });
   }
@@ -153,11 +171,11 @@ export function StatementRuleEditor({
       <MailHeader confirmLeave={dirty ? setDestination : undefined} />
       <div className="space-y-4">
         <Link
-          href={STATEMENTS_HREF}
+          href={back}
           onNavigate={(event) => {
             if (!dirty) return;
             event.preventDefault();
-            setDestination(STATEMENTS_HREF);
+            setDestination(back);
           }}
           className={cn(
             buttonVariants({ variant: "ghost" }),
@@ -165,7 +183,7 @@ export function StatementRuleEditor({
           )}
         >
           <ArrowLeft />
-          Statements
+          {prefill ? "Guided setup" : "Statement rules"}
         </Link>
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="min-w-0 text-xl font-semibold tracking-tight wrap-anywhere">
@@ -173,6 +191,7 @@ export function StatementRuleEditor({
           </h2>
           {dirty ? <StatusPill tone="amber">Not saved yet</StatusPill> : null}
         </div>
+        {prefill && !saved ? <PrefillNotice /> : null}
         <div className="space-y-1.5">
           <Label htmlFor={nameId}>Rule name</Label>
           <Input
@@ -213,6 +232,11 @@ export function StatementRuleEditor({
           extra={[{ value: "", label: "Find it from the statement" }]}
           value={accountId}
           onValueChange={setAccountId}
+          hint={
+            prefill?.accountId && accountId === prefill.accountId
+              ? "Suggested from the bank’s name. If these emails carry statements for several accounts, choose “Find it from the statement”."
+              : undefined
+          }
         />
         <SecretPicker
           secrets={secrets}
@@ -223,8 +247,10 @@ export function StatementRuleEditor({
         />
         {enabled ? (
           <p className="text-xs text-muted-foreground text-pretty">
-            Saving looks at the last 5 days in every connected Gmail account.
-            For earlier ones, use “Check older statements” afterwards.
+            Saving {before ? "" : "turns the rule on and "}looks at the last 5
+            days in every connected Gmail account. Anything a statement adds to
+            your books waits for your review. For earlier ones, use “Import
+            previous statements” afterwards.
           </p>
         ) : null}
       </Step>

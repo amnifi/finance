@@ -13,7 +13,7 @@ import {
   parseMailGroup,
 } from "@/lib/finance/mail-query";
 import { lastAdded, modeOf, type RuleMode } from "@/lib/finance/mail-rule-mode";
-import type { MailActivityRun } from "../mail/actions";
+import type { MailActivityRun } from "../automation/actions";
 import { when } from "./mail-activity";
 import { ruleHref } from "./mail-tabs";
 

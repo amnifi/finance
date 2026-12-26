@@ -4,7 +4,7 @@ import { MailWarning } from "lucide-react";
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
-import { dismissFailedMail, retryFailedMail } from "../mail/actions";
+import { dismissFailedMail, retryFailedMail } from "../automation/actions";
 import { NeedRow } from "./mail-need-row";
 
 /** Rows shown before "Show more", so a bad day doesn't bury the page. */

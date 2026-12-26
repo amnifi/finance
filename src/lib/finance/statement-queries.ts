@@ -17,6 +17,16 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import {
+  openItems,
+  openText,
+  periodText,
+  problemText,
+  RECONCILIATION_ORDER,
+  type ReconciliationState,
+  reconciliationState,
+  statementTitle,
+} from "@/app/app/finance/_components/statement-view";
 import { db } from "@/lib/db";
 import {
   type FinanceStatementLine,
@@ -32,14 +42,20 @@ import {
 import { loadCoverView } from "./balance-check";
 import type { CoverView } from "./balance-cover";
 import type { AiMailCondition } from "./mail-query";
-import { financeDayKey } from "./model";
+import { financeDayKey, formatDayWithYear } from "./model";
 import { poolMembersOf } from "./settlement-link";
 import { asFixLine, type FixSuggestion, suggestFixes } from "./statement-fix";
-import { compareStatement } from "./statement-importer";
+import {
+  booksOnlyCounts,
+  compareStatement,
+  linkedFields,
+  linkedJoin,
+  linkIssue,
+} from "./statement-importer";
 import { mayBeNext } from "./statement-match";
 import type { StatementReading } from "./statement-types";
 
-/** Statements one list call returns at most: each checked one is compared. */
+/** Statements one list call returns at most. */
 const LIST_MAX = 10;
 /** Statements the Mail overview names at most. */
 const PROBLEMS_MAX = 50;
@@ -97,7 +113,7 @@ export type StatementCounts = Record<
   /** Added lines whose transaction still waits for review. */
   | "addedToReview",
   number
->;
+> & { linkedToReview?: number };
 
 export type StatementListItem = {
   id: string;
@@ -123,6 +139,8 @@ export type StatementListItem = {
   mailboxRemoved: boolean;
   /** Rows the books have and the statement doesn't; null unless checked. */
   booksOnly: number | null;
+  /** Of `counts.unclear`, the lines whose entry was deleted. */
+  lost?: number;
 };
 
 const outcomes = (outcome: FinanceStatementLine["outcome"]) =>
@@ -144,9 +162,13 @@ const toChoose =
   );
 
 /** Statements as a list shows them, newest first, counted in one query. */
-function statementRows(where: SQL | undefined, limit: number, offset: number) {
+function statementRows(
+  where: SQL | undefined,
+  limit: number | undefined,
+  offset: number,
+) {
   const s = financeStatements;
-  return db
+  const query = db
     .select({
       id: s.id,
       sourceId: s.sourceId,
@@ -162,11 +184,15 @@ function statementRows(where: SQL | undefined, limit: number, offset: number) {
       accountLast4: financeAccounts.last4,
       periodStart: s.periodStart,
       periodEnd: s.periodEnd,
+      keptTransactionIds: s.keptTransactionIds,
       opening: s.opening,
       closing: s.closing,
       matched: held("matched"),
       added: held("added"),
       unclear: toChoose,
+      lost: sql<number>`count(*) filter (where ${financeStatementLines.outcome} in ('added', 'matched') and ${financeTransactions.id} is null)`.mapWith(
+        Number,
+      ),
       beforeTracking: outcomes("before_tracking"),
       dismissed: outcomes("dismissed"),
       addedToReview:
@@ -191,12 +217,13 @@ function statementRows(where: SQL | undefined, limit: number, offset: number) {
     .where(where)
     .groupBy(s.id, financeStatementSources.id, financeAccounts.id)
     .orderBy(desc(s.receivedAt), desc(s.id))
-    .limit(limit)
     .offset(offset);
+  return limit === undefined ? query : query.limit(limit);
 }
 
 function listItem({
   receivedAt,
+  keptTransactionIds: _,
   opening,
   matched,
   added,
@@ -235,9 +262,61 @@ const shownTo = (ownerId: string, deleted = false) =>
       : isNull(financeStatements.deletedAt),
   );
 
+/** Adds to each row what only comparing it with today's books can say. */
+async function withBooksOnly(
+  ownerId: string,
+  rows: Awaited<ReturnType<typeof statementRows>>,
+): Promise<StatementListItem[]> {
+  const counts = await booksOnlyCounts(ownerId, rows);
+  return rows.map((row) => {
+    const item = listItem(row);
+    const review = counts.get(row.id);
+    return {
+      ...item,
+      counts: reviewCounts(item.counts, review),
+      booksOnly: review?.booksOnly ?? null,
+    };
+  });
+}
+
+function reviewCounts(
+  counts: StatementCounts,
+  review?: { linkedToReview: number; overlap: number },
+): StatementCounts {
+  return review?.linkedToReview
+    ? {
+        ...counts,
+        linkedToReview: review.linkedToReview,
+        addedToReview: counts.addedToReview - review.overlap,
+      }
+    : counts;
+}
+
+/** Every statement shown to the owner, what needs them first, then newest. */
+async function rankedStatements(ownerId: string) {
+  const all = await withBooksOnly(
+    ownerId,
+    await statementRows(shownTo(ownerId), undefined, 0),
+  );
+  const rank = (s: StatementListItem) =>
+    RECONCILIATION_ORDER.indexOf(reconciliationState(s));
+  // The sort is stable, so each group stays newest first.
+  return all.sort((a, b) => rank(a) - rank(b));
+}
+
+const countStates = (statements: StatementListItem[]) => {
+  const states = Object.fromEntries(
+    RECONCILIATION_ORDER.map((state) => [state, 0]),
+  ) as Record<ReconciliationState, number>;
+  for (const s of statements) states[reconciliationState(s)] += 1;
+  return states;
+};
+
 /**
- * Newest first. `total` counts every statement the pages of this list hold.
- * `deleted` lists the ones the owner deleted instead.
+ * What needs the owner first, across pages; newest first within a state.
+ * `total` counts every statement the pages of this list hold, and `states`
+ * how they stand. `deleted` lists the ones the owner deleted instead, newest
+ * first, with no states.
  */
 export async function listStatements(
   ownerId: string,
@@ -246,31 +325,86 @@ export async function listStatements(
     offset,
     deleted = false,
   }: { limit: number; offset: number; deleted?: boolean },
-): Promise<{ statements: StatementListItem[]; total: number }> {
-  const [rows, [{ total }]] = await Promise.all([
-    statementRows(
-      shownTo(ownerId, deleted),
-      Math.min(Math.max(Math.trunc(limit) || 0, 1), LIST_MAX),
-      Math.max(Math.trunc(offset) || 0, 0),
-    ),
-    db
-      .select({ total: count() })
-      .from(financeStatements)
-      .where(shownTo(ownerId, deleted)),
-  ]);
-  const statements = await Promise.all(
-    rows.map(async (row) => {
-      const compared =
-        row.status === "checked"
-          ? await compareStatement(ownerId, row.id)
-          : null;
-      return {
-        ...listItem(row),
-        booksOnly: compared?.booksOnly.length ?? null,
-      };
-    }),
+): Promise<{
+  statements: StatementListItem[];
+  total: number;
+  states: Record<ReconciliationState, number>;
+}> {
+  const size = Math.min(Math.max(Math.trunc(limit) || 0, 1), LIST_MAX);
+  const from = Math.max(Math.trunc(offset) || 0, 0);
+  if (deleted) {
+    const [rows, [{ total }]] = await Promise.all([
+      statementRows(shownTo(ownerId, true), size, from),
+      db
+        .select({ total: count() })
+        .from(financeStatements)
+        .where(shownTo(ownerId, true)),
+    ]);
+    return {
+      total,
+      statements: rows.map((row) => ({ ...listItem(row), booksOnly: null })),
+      states: countStates([]),
+    };
+  }
+  const all = await rankedStatements(ownerId);
+  return {
+    total: all.length,
+    statements: all.slice(from, from + size),
+    states: countStates(all),
+  };
+}
+
+export type ReconciliationSummary = {
+  /** Statements meant to be reconciled: skipped and deleted ones aren't. */
+  total: number;
+  reconciled: number;
+  /** The rest, each once: unresolved, then blocked, then processing. */
+  pending: Array<{
+    id: string;
+    /** Account and period. */
+    title: string;
+    /** Things left to decide; 1 for a blocked or processing statement. */
+    state: ReconciliationState;
+    count: number;
+    detail: string;
+  }>;
+};
+
+/** How the owner's statements stand against the books, for an overview. */
+export async function getReconciliationSummary(
+  ownerId: string,
+): Promise<ReconciliationSummary> {
+  const all = (await rankedStatements(ownerId)).filter(
+    (s) => reconciliationState(s) !== "skipped",
   );
-  return { total, statements };
+  const pending = all.flatMap((s) => {
+    const state = reconciliationState(s);
+    if (state === "reconciled") return [];
+    const period =
+      periodText(s.periodStart, s.periodEnd) ??
+      `Received ${formatDayWithYear(s.receivedDay)}`;
+    return [
+      {
+        id: s.id,
+        title: `${statementTitle(s)} · ${period}`,
+        state,
+        count: state === "unresolved" ? openItems(s).total : 1,
+        detail:
+          state === "unresolved"
+            ? openText(s)
+            : state === "processing"
+              ? "Processing: reading the PDF."
+              : s.status === "checked"
+                ? "Blocked: it can’t be compared without its account."
+                : `Blocked: ${problemText(s)}`,
+      },
+    ];
+  });
+  return {
+    total: all.length,
+    reconciled: all.length - pending.length,
+    pending,
+  };
 }
 
 /** A transaction as a statement shows it. */
@@ -293,6 +427,7 @@ export type StatementTransaction = {
 };
 
 export type StatementLineView = {
+  issue?: string;
   id: string;
   day: string;
   description: string;
@@ -429,8 +564,9 @@ export async function getStatement(
   }
 
   const stored = await db
-    .select()
+    .select({ line: financeStatementLines, linked: linkedFields })
     .from(financeStatementLines)
+    .leftJoin(financeTransactions, linkedJoin)
     .where(
       and(
         eq(financeStatementLines.userId, ownerId),
@@ -444,7 +580,7 @@ export async function getStatement(
     : [];
   const find = await shortTransactions(ownerId, accounts, [
     ...new Set([
-      ...stored.flatMap((l) => l.transactionId ?? []),
+      ...stored.flatMap(({ line: l }) => l.transactionId ?? []),
       ...compared.lines.flatMap((l) => l.candidates),
       ...compared.booksOnly,
       ...compared.kept,
@@ -453,7 +589,8 @@ export async function getStatement(
   const these = (ids: string[], line?: FinanceStatementLine["direction"]) =>
     ids.flatMap((tx) => find(tx, line) ?? []);
 
-  const lines: StatementLineView[] = stored.map((line) => ({
+  const lines: StatementLineView[] = stored.map(({ line, linked }) => ({
+    issue: linkIssue(line, linked, accounts),
     id: line.id,
     day: line.day,
     description: line.description,
@@ -472,6 +609,15 @@ export async function getStatement(
 
   return {
     ...statement,
+    counts: reviewCounts(statement.counts, {
+      linkedToReview: lines.filter((l) => l.issue).length,
+      overlap: lines.filter(
+        (l) =>
+          l.issue &&
+          l.outcome === "added" &&
+          l.transaction?.status === "needs_review",
+      ).length,
+    }),
     balanceCheckInPeriod: compared.balanceCheckInPeriod,
     lines,
     booksOnly: booksOnly.map((tx) => ({

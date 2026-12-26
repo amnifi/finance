@@ -18,6 +18,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { CopyButton } from "@/components/ui/copy-button";
+import { InlineAlert } from "@/components/ui/inline-alert";
 import {
   type MailGroup,
   newRule,
@@ -54,6 +55,16 @@ export function Step({
       </h3>
       <div className="space-y-4">{children}</div>
     </section>
+  );
+}
+
+/** Over a new rule that guided setup filled in. */
+export function PrefillNotice() {
+  return (
+    <InlineAlert tone="info" title="Filled in from guided setup">
+      Nothing is saved or turned on yet. Change anything, look at the matches in
+      step 2, then save.
+    </InlineAlert>
   );
 }
 

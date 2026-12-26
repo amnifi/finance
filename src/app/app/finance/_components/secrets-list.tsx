@@ -4,7 +4,7 @@ import { KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import { EmptyState, IconTile } from "@/components/brand/primitives";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { removeSecret } from "../mail/statement-actions";
+import { removeSecret } from "../automation/statement-actions";
 import { MailHeader, mailActionClass } from "./mail-tabs";
 import { SecretDialog } from "./secret-form";
 import { attempt } from "./statement-view";
@@ -29,13 +29,13 @@ export function SecretsList({ secrets }: { secrets: SecretRow[] }) {
             trigger={
               <Button data-fallback="" className={mailActionClass}>
                 <Plus />
-                Add secret
+                Add password
               </Button>
             }
           />
         }
       />
-      <section aria-label="Secrets" className="space-y-3">
+      <section aria-label="PDF passwords" className="space-y-3">
         <div className="space-y-1">
           <h2 className="text-base font-semibold tracking-tight">
             PDF passwords
@@ -47,8 +47,8 @@ export function SecretsList({ secrets }: { secrets: SecretRow[] }) {
         {secrets.length === 0 ? (
           <EmptyState
             icon={KeyRound}
-            title="No secrets yet"
-            description="Save the password your bank puts on its statement PDFs, then choose it for that bank’s rule under Statements."
+            title="No saved passwords"
+            description="Save the password your bank puts on its statement PDFs, then choose it for that bank’s statement rule."
           />
         ) : (
           <ul className="surface divide-y divide-border/70 overflow-hidden rounded-2xl">
@@ -107,7 +107,7 @@ export function SecretsList({ secrets }: { secrets: SecretRow[] }) {
                     }
                     description="The saved password is removed for good."
                     confirmLabel="Delete"
-                    successMessage="Secret deleted"
+                    successMessage="Password deleted"
                     action={() => {
                       removing(secret.id);
                       return attempt(() => removeSecret(secret.id));

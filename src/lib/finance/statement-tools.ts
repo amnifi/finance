@@ -1,5 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
+import { reconciliationState } from "@/app/app/finance/_components/statement-view";
 import {
   checkOlderStatements,
   deleteStatements,
@@ -14,7 +15,7 @@ import {
   saveStatementSource,
   skipStatement,
   suggestStatementFixes,
-} from "@/app/app/finance/mail/statement-actions";
+} from "@/app/app/finance/automation/statement-actions";
 import { db } from "@/lib/db";
 import {
   financeAccounts,
@@ -48,7 +49,7 @@ import {
   type FixSuggestion,
   planFix,
 } from "./statement-fix";
-import { heldPicks, leftoversOf } from "./statement-leftovers";
+import { copiesOf, heldPicks, leftoversOf } from "./statement-leftovers";
 import {
   getStatement,
   listStatementSources,
@@ -61,7 +62,7 @@ import type { StatementReading } from "./statement-types";
 
 /**
  * Bank statements read from mail, and the passwords that open them. A password
- * is entered only in Mail › Secrets in the app; no tool takes one, returns one
+ * is entered only in Automation › Settings › PDF passwords in the app; no tool takes one, returns one
  * or repeats one. The writes go through the same actions the screens use.
  *
  * Statement text (descriptions, references, file names) comes from
@@ -69,7 +70,7 @@ import type { StatementReading } from "./statement-types";
  */
 
 const PASSWORD_RULE =
-  "A password is entered only in Mail › Secrets in the app. Never ask the owner for one in chat; if they type one here, don't repeat it or pass it to any tool, and tell them to enter it in Mail › Secrets.";
+  "A password is entered only in Automation › Settings › PDF passwords in the app. Never ask the owner for one in chat; if they type one here, don't repeat it or pass it to any tool, and tell them to enter it in Automation › Settings › PDF passwords.";
 
 /** Characters of a description sent: long enough to tell rows apart. */
 const TEXT_MAX = 200;
@@ -122,6 +123,7 @@ const suggestionView = ({ lineIds, actions, change }: FixSuggestion) => ({
 
 const lineView = (line: StatementLineView, from = 0) => ({
   lineId: line.id,
+  issue: line.issue,
   outcome: line.outcome,
   day: line.day,
   description: short(line.description),
@@ -169,9 +171,16 @@ function selectRows(
     ? of(outcome)
     : [
         ...of("unclear"),
-        ...of("added").filter((l) => l.transaction?.status === "needs_review"),
+        ...of("added").filter(
+          (l) => !l.issue && l.transaction?.status === "needs_review",
+        ),
+        ...lines.filter((l) => l.issue),
       ];
   const books = !outcome || outcome === "books_only" ? booksOnly : [];
+  const duplicate = (row: StatementTransaction) => {
+    const [other] = copiesOf(row, lines);
+    return other ? transactionView(other) : null;
+  };
   return [
     ...picked.map((line) => ({ line: lineView(line) })),
     ...books.map((row) => ({
@@ -179,6 +188,7 @@ function selectRows(
         ...transactionView(row),
         mayBeNext: row.mayBeNext,
         suggestion: row.suggestion && suggestionView(row.suggestion),
+        possibleDuplicateOf: duplicate(row),
       },
     })),
     ...(outcome === "kept"
@@ -376,7 +386,7 @@ const listStatementSourcesTool = tool({
   name: "list_statement_sources",
   title: "Read statement rules",
   description:
-    "The owner's statement rules, shown in the app under Mail › Statements: each says which bank emails carry statement PDFs to read. Not the same as the mail rules of list_mail_queries, which turn alert emails into transactions. With ids: name, conditions (as save_statement_source takes them), matches (the conditions in words), accountId and accountName (the account its statements belong to; null: found from each statement), secretId and secretName (the saved password that opens them; the password itself is never shown), enabled (false: not checked), lastCheckedAt (wall-clock, when a check of its mail last finished; null: never) and lastError (why that check failed or could not do everything, in words for the owner; null: nothing to report). Call before save_statement_source, delete_statement_source, check_older_statements or retry_statement.",
+    "The owner's statement rules, shown in the app under Automation › Settings › Statement rules: each says which bank emails carry statement PDFs to read. Not the same as the mail rules of list_mail_queries, which turn alert emails into transactions. With ids: name, conditions (as save_statement_source takes them), matches (the conditions in words), accountId and accountName (the account its statements belong to; null: found from each statement), secretId and secretName (the saved password that opens them; the password itself is never shown), enabled (false: not checked), lastCheckedAt (wall-clock, when a check of its mail last finished; null: never) and lastError (why that check failed or could not do everything, in words for the owner; null: nothing to report). Call before save_statement_source, delete_statement_source, check_older_statements or retry_statement.",
   input: z.object({}),
   write: false,
   run: async (_input, { ownerId }) =>
@@ -393,7 +403,7 @@ const listStatementsTool = tool({
   name: "list_statements",
   title: "Read statements",
   description:
-    "Bank statements read from mail, newest first, a page of at most 10. A PDF that holds several accounts is one statement per account, and accountHint is how the PDF names each (null for a PDF of one account). total counts them all: use offset to get the next page. Per statement: id, sourceId, ruleName (the statement rule that found it), status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: the account isn't known, or the statement names another than its rule's, see error and retry_statement, or skip_statement when accountHint is set and the owner doesn't want that account; skipped: an account the owner chose to leave out; not_balanced: the lines as read don't add up and nothing was changed, though the AI may have misread them rather than the bank's statement being wrong; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision, including added or matched lines whose transaction was deleted: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines. Statements the owner deleted are left out; deleted true lists only those, for restore_statements (get_statement can't open one until it is restored, and its booksOnly is null).",
+    "Bank statements read from mail, a page of at most 10, ordered by what needs the owner across all pages (state unresolved, blocked, processing, reconciled, skipped), newest first within each. state says how a statement stands against the books: status checked only means the PDF's totals add up, and it is reconciled only with nothing to decide, no addition to confirm and no books-only entry. states counts every statement by state (all zero with deleted true, which is newest first). deletedEntries is how many of counts.unclear lost their entry. A PDF that holds several accounts is one statement per account, and accountHint is how the PDF names each (null for a PDF of one account). total counts them all: use offset to get the next page. Per statement: id, sourceId, ruleName (the statement rule that found it), status (checked means compared with the books; needs_password: a password is missing or wrong, see retry_statement; needs_account: the account isn't known, or the statement names another than its rule's, see error and retry_statement, or skip_statement when accountHint is set and the owner doesn't want that account; skipped: an account the owner chose to leave out; not_balanced: the lines as read don't add up and nothing was changed, though the AI may have misread them rather than the bank's statement being wrong; unreadable, not_balanced and failed say why in error), file name, receivedDay, periodStart and periodEnd, closing (a bank's closing balance or a card's total due, in rupees), and counts of each outcome: matched (already in the books), added (new transactions, status needs_review, which move no balance until the owner confirms them), unclear (need a decision, including added or matched lines whose transaction was deleted: see get_statement), beforeTracking, dismissed, and addedToReview (added transactions the owner has not confirmed yet). mailboxRemoved true: the statement is not checked and its Gmail account was removed, so it cannot be read until that account is connected again. booksOnly counts books rows the statement lacks, and is null until it is checked. Reading and checking run in the background, so a new statement appears here later: call again rather than assuming it failed. Call get_statement for the lines. Statements the owner deleted are left out; deleted true lists only those, for restore_statements (get_statement can't open one until it is restored, and its booksOnly is null).",
   input: z.object({
     limit: z.number().int().min(1).max(10).optional(),
     offset: z.number().int().min(0).optional(),
@@ -411,12 +421,14 @@ const listStatementsTool = tool({
     });
     return {
       total: page.total,
+      states: page.states,
       // Picked one by one: a money field added later must not go out in paise.
       statements: page.statements.map((s) => ({
         id: s.id,
         sourceId: s.sourceId,
         ruleName: s.ruleName,
         status: s.status,
+        state: reconciliationState(s),
         error: s.error,
         accountHint: s.accountHint,
         fileName: s.fileName,
@@ -430,6 +442,7 @@ const listStatementsTool = tool({
         mailboxRemoved: s.mailboxRemoved,
         counts: s.counts,
         booksOnly: s.booksOnly,
+        deletedEntries: s.lost ?? 0,
       })),
     };
   },
@@ -439,7 +452,7 @@ const getStatementTool = tool({
   name: "get_statement",
   title: "Read a statement",
   description:
-    "One statement's comparison with the books (id from list_statements): its header, then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one; suggestion: null, or the fix that plainly explains it, with lineIds, the actions they allow and what a correction would change, ready for fix_statement_entry). Set outcome to read all of one kind: unclear (with the added or matched lines whose transaction was deleted), added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed, books_only or kept (books rows the statement lacks that the owner chose to keep, given in booksOnly). total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balance is the account's books beside the bank at the end of the period's last day, null for a card: booksLessBank 0 means they agree. balanceCheckInPeriod true: a balance check falls inside the period. When a line of this statement is confirmed (set_transaction_status) or an entry is fixed with fix_statement_entry, a balance check the bank's figures show already counted that money changes by the same amount, so nothing counts twice; read balance again afterwards and tell the owner if the books moved away from the bank. mailboxRemoved true: the Gmail account it came from was removed. Those lines appear only once status is checked. For a refused statement (unreadable or not_balanced), read holds what its last read found, unproven, to explain the refusal: balances (each opening or closing figure printed, with its printed words as label), then lines in printed order, each with a problem in words, or null when nothing is wrong with it. A line's balanceAfter is the balance printed on it and expected is what follows from the line before; problems counts them all. It is paged by total, offset and nextOffset like the rest (outcome and lineId are ignored); onlyProblems true leaves out what is fine. Use read to tell the owner which line or balance is wrong; never record transactions from it. read is null for any other status, or when no table was read. The pages of the PDF itself are shown only on the statement's page in the app (Mail › Statements). Status not_balanced means the lines as read don't add up and nothing was changed: the AI may have misread them, so don't say the bank's statement is wrong. Settle lines with resolve_statement_line and booksOnly rows with fix_statement_entry; call recheck_statement after the books change.",
+    "One statement's comparison with the books (id from list_statements): its header, with state (unresolved, blocked, processing, reconciled or skipped, as in list_statements), then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, linked entries with an issue (inspect the current transaction before editing), then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one; possibleDuplicateOf: null, or a matched entry with the same amount and side within a few days, a hint only since two real payments can look alike; suggestion: null, or the fix that plainly explains it, with lineIds, the actions they allow and what a correction would change, ready for fix_statement_entry). Set outcome to read all of one kind: unclear (with the added or matched lines whose transaction was deleted), added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed, books_only or kept (books rows the statement lacks that the owner chose to keep, given in booksOnly). total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balance is the account's books beside the bank at the end of the period's last day, null for a card: booksLessBank 0 means they agree. balanceCheckInPeriod true: a balance check falls inside the period. When a line of this statement is confirmed (set_transaction_status) or an entry is fixed with fix_statement_entry, a balance check the bank's figures show already counted that money changes by the same amount, so nothing counts twice; read balance again afterwards and tell the owner if the books moved away from the bank. mailboxRemoved true: the Gmail account it came from was removed. Those lines appear only once status is checked. For a refused statement (unreadable or not_balanced), read holds what its last read found, unproven, to explain the refusal: balances (each opening or closing figure printed, with its printed words as label), then lines in printed order, each with a problem in words, or null when nothing is wrong with it. A line's balanceAfter is the balance printed on it and expected is what follows from the line before; problems counts them all. It is paged by total, offset and nextOffset like the rest (outcome and lineId are ignored); onlyProblems true leaves out what is fine. Use read to tell the owner which line or balance is wrong; never record transactions from it. read is null for any other status, or when no table was read. The pages of the PDF itself are shown only on the statement's page in the app (Automation › Settings › Statement rules). Status not_balanced means the lines as read don't add up and nothing was changed: the AI may have misread them, so don't say the bank's statement is wrong. Settle lines with resolve_statement_line and booksOnly rows with fix_statement_entry; call recheck_statement after the books change.",
   input: z.object({
     id,
     outcome: z.enum(OUTCOMES).optional(),
@@ -466,6 +479,13 @@ const getStatementTool = tool({
     return {
       id: statement.id,
       status: statement.status,
+      state: reconciliationState({
+        ...statement,
+        booksOnly:
+          statement.accountId && statement.periodStart
+            ? statement.booksOnly.length
+            : null,
+      }),
       error: statement.error,
       accountId: statement.accountId,
       accountName: statement.accountName,
@@ -574,7 +594,7 @@ const saveStatementSourceTool = tool({
   name: "save_statement_source",
   title: "Save statement rule",
   description:
-    "Add a statement rule (which bank emails carry statement PDFs), or change one when id is given. Only the fields passed change: leave a field out to keep it, and pass null to clear accountId or secretId. conditions replaces the whole set, so to change one condition pass all of them, starting from list_statement_sources. Adding needs name and conditions. An enabled rule is checked now, and changing its password or account queues the statements waiting on it to be read again. secretId is the id of a password already saved in Mail › Secrets (list_secrets gives the ids); a password can't be set here. " +
+    "Add a statement rule (which bank emails carry statement PDFs), or change one when id is given. Only the fields passed change: leave a field out to keep it, and pass null to clear accountId or secretId. conditions replaces the whole set, so to change one condition pass all of them, starting from list_statement_sources. Adding needs name and conditions. An enabled rule is checked now, and changing its password or account queues the statements waiting on it to be read again. secretId is the id of a password already saved in Automation › Settings › PDF passwords (list_secrets gives the ids); a password can't be set here. " +
     PASSWORD_RULE +
     " Get accountId from list_accounts and the current values from list_statement_sources.",
   input: z.object({
@@ -648,7 +668,7 @@ const retryStatementTool = tool({
   name: "retry_statement",
   title: "Read statement again",
   description:
-    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Mail › Secrets; pass secretId to use a different saved password, which also becomes the rule's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees; it may differ from the rule's account, counts for this statement only and leaves the rule as it is), skipped (pass accountId to read it after all), unreadable, not_balanced or failed. A checked statement can't be read again. One whose rule was removed is refused: add the rule again (save_statement_source), then check_older_statements picks the statement up. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
+    "Read a statement again (id from list_statements). Takes any statement that is not checked: reading (stuck), needs_password (after the password is saved or fixed in Automation › Settings › PDF passwords; pass secretId to use a different saved password, which also becomes the rule's for later statements), needs_account (pass accountId: a savings, current or credit card account in rupees; it may differ from the rule's account, counts for this statement only and leaves the rule as it is), skipped (pass accountId to read it after all), unreadable, not_balanced or failed. A checked statement can't be read again. One whose rule was removed is refused: add the rule again (save_statement_source), then check_older_statements picks the statement up. If mailboxRemoved is true it is refused until that Gmail account is connected again; after that check_older_statements picks the statement up and reads it. The read runs in the background: check list_statements later. " +
     PASSWORD_RULE +
     " Get accountId from list_accounts and secretId from list_secrets.",
   input: z.object({

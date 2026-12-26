@@ -51,20 +51,20 @@ describe("Overview match", () => {
     expect(overview.match("/app/finance/transactions")).toBe(false);
     expect(overview.match("/app/finance/assistant")).toBe(false);
     expect(overview.match("/app/finance/assistant/chat-1")).toBe(false);
-    expect(overview.match("/app/finance/mail")).toBe(false);
+    expect(overview.match("/app/finance/automation")).toBe(false);
   });
 });
 
-describe("Assistant / Mail match", () => {
+describe("Assistant / Automation match", () => {
   it("matches its own route and nested routes, not its siblings", () => {
     const assistant = itemByLabel("Assistant");
     expect(assistant.match("/app/finance/assistant")).toBe(true);
     expect(assistant.match("/app/finance/assistant/chat-1")).toBe(true);
-    expect(assistant.match("/app/finance/mail")).toBe(false);
+    expect(assistant.match("/app/finance/automation")).toBe(false);
     expect(assistant.match("/app/finance")).toBe(false);
 
-    const mail = itemByLabel("Mail");
-    expect(mail.match("/app/finance/mail")).toBe(true);
+    const mail = itemByLabel("Automation");
+    expect(mail.match("/app/finance/automation")).toBe(true);
     expect(mail.match("/app/finance/assistant")).toBe(false);
   });
 });
@@ -119,7 +119,7 @@ describe("navItems", () => {
       "Assistant",
       "Accounts",
       "Categories",
-      "Mail",
+      "Automation",
       "Profile",
       "Family",
       "Users",
@@ -160,7 +160,7 @@ describe("navGroupsFor", () => {
       "Assistant",
       "Accounts",
       "Categories",
-      "Mail",
+      "Automation",
     ]);
   });
 
@@ -231,7 +231,9 @@ describe("Administration group", () => {
 
 describe("findNavItemByHref", () => {
   it("finds an item by its exact href", () => {
-    expect(findNavItemByHref("/app/finance/mail")?.label).toBe("Mail");
+    expect(findNavItemByHref("/app/finance/automation")?.label).toBe(
+      "Automation",
+    );
   });
 
   it("returns undefined for an unregistered href", () => {

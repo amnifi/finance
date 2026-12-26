@@ -16,7 +16,7 @@ import { InlineAlert } from "@/components/ui/inline-alert";
 import { isNotableRun, isProblemRun } from "@/lib/finance/mail-rule-mode";
 import { FINANCE_TIME_ZONE, financeDayKey } from "@/lib/finance/model";
 import { cn } from "@/lib/utils";
-import type { MailActivityRun } from "../mail/actions";
+import type { MailActivityRun } from "../automation/actions";
 import { REVIEW_HREF } from "./mail-results";
 import { ruleHref } from "./mail-tabs";
 
@@ -50,6 +50,7 @@ export const TRIGGER_LABEL: Record<string, string> = {
   push: "New mail",
   poll: "Scheduled check",
   setup: "Turned on",
+  manual: "Checked on request",
 };
 
 export const OUTCOME: Record<

@@ -18,7 +18,7 @@ const RETENTION_DAYS = 30;
 /** The most one read returns. */
 export const SYNC_RUNS_MAX = 100;
 
-export type MailSyncTrigger = "push" | "poll" | "setup";
+export type MailSyncTrigger = "push" | "poll" | "setup" | "manual";
 export type MailSyncOutcome = "ok" | "partial" | "failed";
 
 export async function recordSyncRun(

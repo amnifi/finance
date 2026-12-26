@@ -33,7 +33,7 @@ const PURPOSE_COOKIE = "g_oauth_purpose";
 const FINANCE_MAIL_PURPOSE = "finance-mail";
 const COOKIE_PATH = "/api/integrations/google";
 const CONNECTORS_PATH = "/app/admin/connectors";
-const FINANCE_MAIL_PATH = "/app/finance/mail";
+const FINANCE_MAIL_PATH = "/app/finance/automation";
 const TOKEN_ENV_VAR = "GOOGLE_TOKEN_ENCRYPTION_KEY";
 
 function redirectToConnectors(request: NextRequest, error?: string) {

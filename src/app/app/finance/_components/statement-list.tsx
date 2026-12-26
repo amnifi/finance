@@ -28,7 +28,7 @@ import { formatDayWithYear } from "@/lib/finance/model";
 import type { StatementListItem } from "@/lib/finance/statement-queries";
 import { cn } from "@/lib/utils";
 import { STATEMENTS_HREF, statementHref } from "./mail-tabs";
-import { DeleteAllStatements, DeleteStatement } from "./statement-delete";
+import { DeleteStatement } from "./statement-delete";
 import {
   BOOKS_ONLY_ID,
   canDelete,
@@ -37,9 +37,14 @@ import {
   focusLost,
   isReading,
   listCounts,
+  openText,
   periodText,
   problemText,
+  RECONCILIATION,
+  RECONCILIATION_ORDER,
+  type ReconciliationState,
   readingNotice,
+  reconciliationState,
   reviewHref,
   STATUS,
   statementNamed,
@@ -61,13 +66,23 @@ export function RefreshWhileReading({
 }) {
   const router = useRouter();
   const active = statements.some(isReading) || watching;
+  const readingIds = statements
+    .filter(isReading)
+    .map((s) => s.id)
+    .join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: restart the timeout for a new set of statements.
   useEffect(() => {
     if (!active) return;
+    // Stop polling a stalled worker, including when a processing row is off page.
+    const until = Date.now() + 5 * 60_000;
     let timer: number | undefined;
     const sync = () => {
       window.clearInterval(timer);
       if (!document.hidden) {
-        timer = window.setInterval(() => router.refresh(), REFRESH_MS);
+        timer = window.setInterval(() => {
+          if (Date.now() >= until) window.clearInterval(timer);
+          else router.refresh();
+        }, REFRESH_MS);
       }
     };
     sync();
@@ -76,7 +91,7 @@ export function RefreshWhileReading({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", sync);
     };
-  }, [active, router]);
+  }, [active, router, readingIds]);
 
   const seen = useRef<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState("");
@@ -89,6 +104,26 @@ export function RefreshWhileReading({
     <p role="status" className="sr-only">
       {notice}
     </p>
+  );
+}
+
+/** How long to look for a started check's first statement. */
+const WATCH_MS = 60_000;
+
+const STATE_ICON: Record<ReconciliationState, typeof Clock> = {
+  unresolved: CircleAlert,
+  blocked: TriangleAlert,
+  processing: Clock,
+  reconciled: CircleCheck,
+  skipped: CircleMinus,
+};
+
+/** Whether the books and the statement agree, which the PDF alone can't say. */
+export function ReconciliationPill({ state }: { state: ReconciliationState }) {
+  return (
+    <StatusPill tone={RECONCILIATION[state].tone} icon={STATE_ICON[state]}>
+      {RECONCILIATION[state].label}
+    </StatusPill>
   );
 }
 
@@ -136,11 +171,17 @@ export function StatementStatusPill({
 export function StatementList({
   statements,
   total,
+  states,
+  checking = false,
   page,
   pageSize,
   hasGmail,
   offSources,
 }: {
+  /** Statements in each state, across all pages. */
+  states: Record<ReconciliationState, number>;
+  /** A rule was just saved, and its check has started. */
+  checking?: boolean;
   hasGmail: boolean;
   /** Ids of the rules turned off. */
   offSources: string[];
@@ -157,8 +198,21 @@ export function StatementList({
     if (total < before.current && focusLost()) heading.current?.focus();
     before.current = total;
   }, [total]);
+  // A check just started has no row yet, so look for one for a while.
+  const [watching, setWatching] = useState(checking);
+  useEffect(() => {
+    if (!checking) return;
+    setWatching(true);
+    const timer = window.setTimeout(() => setWatching(false), WATCH_MS);
+    return () => window.clearTimeout(timer);
+  }, [checking]);
   return (
     <section aria-labelledby="statement-list" className="space-y-2">
+      <RefreshWhileReading
+        statements={statements}
+        // Ones being read may be on a later page.
+        watching={watching || states.processing > 0}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2
           ref={heading}
@@ -166,33 +220,77 @@ export function StatementList({
           id="statement-list"
           className="text-base font-semibold tracking-tight outline-none"
         >
-          Recent statements
+          Statements
         </h2>
-        {total > 0 ? <DeleteAllStatements total={total} /> : null}
+        <Link
+          className="inline-flex min-h-11 items-center text-sm font-medium text-accent-foreground"
+          href="/app/finance/automation/settings/statements"
+        >
+          Manage rules →
+        </Link>
       </div>
+      {total > 0 ? (
+        <dl aria-label="All statements" className="flex flex-wrap gap-2">
+          {(["unresolved", "blocked", "processing", "reconciled"] as const).map(
+            (state) => (
+              <div
+                key={state}
+                className="flex-1 rounded-xl border border-border bg-card px-3 py-2"
+              >
+                <dt className="text-xs text-muted-foreground">
+                  {RECONCILIATION[state].label}
+                </dt>
+                <dd className="text-lg font-semibold tabular-nums">
+                  {states[state]}
+                </dd>
+              </div>
+            ),
+          )}
+        </dl>
+      ) : null}
       {total === 0 ? (
         <EmptyState
           icon={FileText}
           title="No statements yet"
           description="Check your books against your bank."
           action={
-            <ol className="list-decimal space-y-1 pl-5 text-left text-sm text-muted-foreground">
-              {emptySteps(hasGmail).map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ol>
+            <div>
+              <ol className="list-decimal space-y-1 pl-5 text-left text-sm text-muted-foreground">
+                {emptySteps(hasGmail).map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+              <Link
+                href="/app/finance/automation/setup"
+                className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-accent-foreground"
+              >
+                Start guided setup →
+              </Link>
+            </div>
           }
         />
       ) : (
-        <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
-          {statements.map((statement) => (
-            <StatementRow
-              key={statement.id}
-              statement={statement}
-              ruleOff={offSources.includes(statement.sourceId ?? "")}
-            />
-          ))}
-        </ul>
+        RECONCILIATION_ORDER.map((state) => {
+          const rows = statements.filter(
+            (s) => reconciliationState(s) === state,
+          );
+          return rows.length === 0 ? null : (
+            <div key={state} className="space-y-1.5">
+              <h3 className="text-sm font-semibold text-muted-foreground">
+                {RECONCILIATION[state].heading}
+              </h3>
+              <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+                {rows.map((statement) => (
+                  <StatementRow
+                    key={statement.id}
+                    statement={statement}
+                    ruleOff={offSources.includes(statement.sourceId ?? "")}
+                  />
+                ))}
+              </ul>
+            </div>
+          );
+        })
       )}
       {pages > 1 ? (
         <nav
@@ -201,13 +299,13 @@ export function StatementList({
         >
           <PageLink page={page - 1} pages={pages}>
             <ChevronLeft />
-            Newer
+            Previous
           </PageLink>
           <p className="text-xs text-muted-foreground tabular-nums">
             Page {page} of {pages}
           </p>
           <PageLink page={page + 1} pages={pages}>
-            Older
+            Next
             <ChevronRight />
           </PageLink>
         </nav>
@@ -264,8 +362,8 @@ function StatementRow({
     statement.sourceId &&
     !statement.mailboxRemoved;
   const needsPassword = statement.status === "needs_password";
-  const needsReview =
-    checked && (statement.counts.unclear > 0 || (statement.booksOnly ?? 0) > 0);
+  const state = reconciliationState(statement);
+  const needsReview = state === "unresolved";
   const action = canFix
     ? needsPassword
       ? "Fix password"
@@ -274,7 +372,8 @@ function StatementRow({
       ? "Review"
       : "View";
   const description = checked
-    ? counts.map((count) => count.text).join(" · ") ||
+    ? openText(statement) ||
+      counts.map((count) => count.text).join(" · ") ||
       (statement.counts.dismissed === 0 ? "No transactions." : "")
     : reading
       ? "Reading it now. This page updates by itself."
@@ -324,11 +423,20 @@ function StatementRow({
         </span>
       </Link>
       <div className="flex flex-wrap items-center justify-between gap-x-2 px-3 pb-2 md:pr-4 md:pl-[4.375rem]">
-        <StatementStatusPill
-          status={statement.status}
-          sourceId={statement.sourceId}
-          mailboxRemoved={statement.mailboxRemoved}
-        />
+        {checked ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <ReconciliationPill state={state} />
+            <span className="text-xs text-muted-foreground">
+              {STATUS.checked.label}
+            </span>
+          </div>
+        ) : (
+          <StatementStatusPill
+            status={statement.status}
+            sourceId={statement.sourceId}
+            mailboxRemoved={statement.mailboxRemoved}
+          />
+        )}
         <div className="flex flex-wrap items-center gap-1">
           {countAction("added", statement) === "review" &&
           statement.accountId ? (

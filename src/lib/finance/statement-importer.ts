@@ -48,6 +48,7 @@ import {
 import { getGmailMessage, listGmailMessageIds } from "@/lib/google/gmail";
 import { newFinanceStatementId, newFinanceStatementLineId } from "@/lib/ids";
 import { aiLimitWait } from "./ai-limit";
+import { billCards, billMembers } from "./cards";
 import { addDays, fromWallClock } from "./cycle";
 import {
   type DraftContext,
@@ -72,6 +73,7 @@ import {
   type Holder,
   holdOn,
   openSides,
+  sidesOf,
 } from "./statement-claims";
 import { extractStatement } from "./statement-extract";
 import {
@@ -825,7 +827,10 @@ function pairedAlert(): SQL {
 }
 
 /** The owner's transactions that could be a line, ignored ones included. */
-async function loadBooks(reader: Reader, target: Target): Promise<BookRow[]> {
+async function loadBooks(
+  reader: Reader,
+  target: Pick<Target, "ownerId" | "accountIds" | "period">,
+): Promise<BookRow[]> {
   const t = financeTransactions;
   const from = addDays(target.period.start, -BOOK_DAYS);
   const after = addDays(target.period.end, BOOK_DAYS + 1);
@@ -1258,6 +1263,43 @@ async function write(
 
 type StoredLine = typeof financeStatementLines.$inferSelect;
 
+// Held links survive a recheck, including explicit owner choices. Validate
+// against the current ledger even if the entry moved outside loadBooks.
+const tLinked = financeTransactions;
+export const linkedFields = {
+  id: tLinked.id,
+  accountId: tLinked.accountId,
+  settledAccountId: tLinked.settledAccountId,
+  amount: tLinked.amount,
+  currency: tLinked.currency,
+  direction: tLinked.direction,
+  status: tLinked.status,
+};
+export const linkedJoin = and(
+  eq(tLinked.id, financeStatementLines.transactionId),
+  eq(tLinked.userId, financeStatementLines.userId),
+);
+
+export function linkIssue(
+  line: StoredLine,
+  tx: Pick<
+    typeof financeTransactions.$inferSelect,
+    keyof typeof linkedFields
+  > | null,
+  accounts: string[],
+) {
+  if (!tx || (line.outcome !== "matched" && line.outcome !== "added")) return;
+  const sides = sidesOf(accounts, tx);
+  if (!sides.length) return "The entry is on a different account.";
+  if (!sides.includes(line.direction)) return "The payment direction differs.";
+  if (tx.currency !== "INR" || tx.amount !== line.amount)
+    return "The amount or currency differs.";
+  if (tx.status === "awaiting_approval")
+    return "The entry is awaiting approval.";
+  if (line.outcome === "matched" && tx.status === "needs_review")
+    return "The matched entry still needs review.";
+}
+
 /**
  * Lines a recheck leaves alone: added (even if the owner deleted the row, or
  * it would come back), dismissed, and matched while the row still exists,
@@ -1377,6 +1419,159 @@ export async function recheckStatement(
 }
 
 // ------------------------------------------------------------- for the owner
+
+/**
+ * Rank the full inbox without loading draft/AI context, original PDF data or
+ * making a set of database calls per statement. Reuse the same comparison
+ * and account pools as the detail page. Each pool reads its history once.
+ */
+export async function booksOnlyCounts(
+  ownerId: string,
+  statements: Pick<
+    FinanceStatement,
+    | "id"
+    | "accountId"
+    | "status"
+    | "periodStart"
+    | "periodEnd"
+    | "keptTransactionIds"
+  >[],
+) {
+  const counts = new Map<
+    string,
+    { booksOnly: number; linkedToReview: number; overlap: number }
+  >();
+  const checked = statements.filter(
+    (s) =>
+      s.status === "checked" && s.accountId && s.periodStart && s.periodEnd,
+  );
+  if (!checked.length) return counts;
+  const a = financeAccounts;
+  const accounts = await db
+    .select({
+      id: a.id,
+      type: a.type,
+      createdAt: a.createdAt,
+      limitGroupId: a.limitGroupId,
+      dueDay: a.dueDay,
+    })
+    .from(a)
+    .where(eq(a.userId, ownerId));
+  const bills = billCards(accounts);
+  const pool = (id: string) => bills.get(id) ?? id;
+  const groups = new Map<string, typeof checked>();
+  for (const s of checked) {
+    if (!s.accountId) continue;
+    const key = pool(s.accountId);
+    const group = groups.get(key) ?? [];
+    group.push(s);
+    groups.set(key, group);
+  }
+  for (const [key, group] of groups) {
+    const accountIds = billMembers(bills, key);
+    const start = group.map((s) => s.periodStart as string).sort()[0];
+    const end = group
+      .map((s) => s.periodEnd as string)
+      .sort()
+      .at(-1) as string;
+    const [books, lines] = await Promise.all([
+      loadBooks(db, { ownerId, accountIds, period: { start, end } }),
+      db
+        .select({
+          line: financeStatementLines,
+          linked: linkedFields,
+          accountId: financeStatements.accountId,
+        })
+        .from(financeStatementLines)
+        .leftJoin(financeTransactions, linkedJoin)
+        .innerJoin(
+          financeStatements,
+          eq(financeStatements.id, financeStatementLines.statementId),
+        )
+        .where(
+          and(
+            eq(financeStatements.userId, ownerId),
+            eq(financeStatementLines.userId, ownerId),
+            inArray(financeStatements.accountId, accountIds),
+          ),
+        )
+        .orderBy(asc(financeStatementLines.position)),
+    ]);
+    const byStatement = new Map<string, StoredLine[]>();
+    const byTransaction = new Map<string, Holder[]>();
+    const reviews = new Map<
+      string,
+      { linkedToReview: number; overlap: number }
+    >();
+    for (const { line, accountId, linked } of lines) {
+      if (linkIssue(line, linked, accountIds)) {
+        const review = reviews.get(line.statementId) ?? {
+          linkedToReview: 0,
+          overlap: 0,
+        };
+        review.linkedToReview++;
+        if (line.outcome === "added" && linked?.status === "needs_review")
+          review.overlap++;
+        reviews.set(line.statementId, review);
+      }
+      const list = byStatement.get(line.statementId) ?? [];
+      list.push(line);
+      byStatement.set(line.statementId, list);
+      if (line.transactionId) {
+        const holders = byTransaction.get(line.transactionId) ?? [];
+        holders.push({
+          lineId: line.id,
+          transactionId: line.transactionId,
+          direction: line.direction,
+          day: line.day,
+          accountId,
+        });
+        byTransaction.set(line.transactionId, holders);
+      }
+    }
+    for (const s of group) {
+      const account = accounts.find((a) => a.id === s.accountId);
+      if (!account || !s.periodStart || !s.periodEnd) continue;
+      const period = { start: s.periodStart, end: s.periodEnd };
+      const from = addDays(period.start, -BOOK_DAYS),
+        until = addDays(period.end, BOOK_DAYS);
+      const rows = books.filter((row) => row.day >= from && row.day <= until);
+      const own = byStatement.get(s.id) ?? [];
+      const ownIds = new Set(own.map((l) => l.id));
+      const holds = rows
+        .flatMap((row) => byTransaction.get(row.id) ?? [])
+        .filter((h) => !ownIds.has(h.lineId));
+      const held = own
+        .filter(stays)
+        .flatMap((l) =>
+          l.transactionId
+            ? [{ transactionId: l.transactionId, direction: l.direction }]
+            : [],
+        );
+      const { booksOnly } = compare(
+        {
+          accountId: account.id,
+          accountIds,
+          trackedSince: financeDayKey(account.createdAt),
+          period,
+        },
+        own.filter((l) => !stays(l)),
+        rows,
+        holds,
+        held,
+      );
+      const settled = new Set([
+        ...s.keptTransactionIds,
+        ...held.map((h) => h.transactionId),
+      ]);
+      counts.set(s.id, {
+        booksOnly: booksOnly.filter((row) => !settled.has(row.id)).length,
+        ...(reviews.get(s.id) ?? { linkedToReview: 0, overlap: 0 }),
+      });
+    }
+  }
+  return counts;
+}
 
 export type StatementComparison = {
   lines: { id: string; candidates: string[] }[];

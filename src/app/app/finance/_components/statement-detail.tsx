@@ -34,14 +34,18 @@ import {
   retryStatement,
   skipStatement,
   suggestStatementFixes,
-} from "../mail/statement-actions";
+} from "../automation/statement-actions";
 import type { AccountChoice } from "./account-select";
 import { AccountField } from "./form-dialog";
 import { SECRETS_HREF, STATEMENTS_HREF } from "./mail-tabs";
 import { type SecretOption, SecretPicker } from "./secret-form";
 import { DeleteStatement } from "./statement-delete";
 import { BooksOnlyRow, KeptEntries } from "./statement-entry-fix";
-import { RefreshWhileReading, StatementStatusPill } from "./statement-list";
+import {
+  ReconciliationPill,
+  RefreshWhileReading,
+  StatementStatusPill,
+} from "./statement-list";
 import { StatementPages } from "./statement-pages";
 import { AiReason, Entry, Fold, Refusal, useAction } from "./statement-parts";
 import { StatementReadingView } from "./statement-reading";
@@ -51,8 +55,10 @@ import {
   balanceLabels,
   booksText,
   canDelete,
+  compareText,
   confirmMove,
   effectText,
+  entryHref,
   fixFor,
   focusAfter,
   focusLost,
@@ -62,6 +68,7 @@ import {
   periodText,
   problemShown,
   problemText,
+  reconciliationState,
   retryBlocked,
   reviewHref,
   sidedAmount,
@@ -71,6 +78,10 @@ import {
 
 /** How long a read takes before another try is offered. */
 const SLOW_MS = 60_000;
+
+/** Where the page's summary links to. */
+const CHOOSE_ID = "lines-to-match";
+const MISSING_ID = "missing-from-finance";
 
 const lineDomId = (id: string) => `statement-line-${id}`;
 
@@ -91,15 +102,30 @@ export function StatementDetailView({
   const top = useRef<HTMLHeadingElement>(null);
   const checked = statement.status === "checked";
   const rows = useMemo(() => [statement], [statement]);
-  const groups = groupLines(statement.lines);
+  const linked = statement.lines.filter((line) => line.issue);
+  const groups = groupLines(statement.lines.filter((line) => !line.issue));
   const leftovers = useMemo(() => leftoversOf(statement), [statement]);
   const [picks, setPicks] = useState<AiPick[]>([]);
   // Looked up again as the books change, so a stale pick is never shown.
   const held = heldPicks(leftovers, picks);
-  const addedToReview = groups.added.filter(
+  const toConfirm = groups.added.filter(
     (line) => line.transaction?.status === "needs_review",
-  ).length;
-  const needsReview = groups.choose.length + addedToReview;
+  );
+  const settledAdded = groups.added.filter(
+    (line) => line.transaction?.status !== "needs_review",
+  );
+  const standing = {
+    status: statement.status,
+    sourceId: statement.sourceId,
+    mailboxRemoved: statement.mailboxRemoved,
+    counts: statement.counts,
+    lost: statement.lost,
+    booksOnly:
+      statement.accountId && statement.periodStart
+        ? statement.booksOnly.length
+        : null,
+  };
+  const state = reconciliationState(standing);
   const choices = useRef<HTMLHeadingElement>(null);
   // Kept once the last line is decided, so focus has somewhere to stay.
   const [allDone, setAllDone] = useState(false);
@@ -173,20 +199,16 @@ export function StatementDetailView({
           >
             {statementTitle(statement)}
           </h2>
-          <StatementStatusPill
-            status={statement.status}
-            sourceId={statement.sourceId}
-            mailboxRemoved={statement.mailboxRemoved}
-          />
+          {checked ? (
+            <ReconciliationPill state={state} />
+          ) : (
+            <StatementStatusPill
+              status={statement.status}
+              sourceId={statement.sourceId}
+              mailboxRemoved={statement.mailboxRemoved}
+            />
+          )}
         </div>
-        {checked && (groups.matched.length > 0 || needsReview > 0) ? (
-          <p className="text-sm text-muted-foreground">
-            {groups.matched.length} matched
-            {needsReview > 0
-              ? ` · ${needsReview} need${needsReview === 1 ? "s" : ""} review`
-              : ""}
-          </p>
-        ) : null}
         <p className="text-xs text-muted-foreground wrap-anywhere">
           {[
             periodText(statement.periodStart, statement.periodEnd),
@@ -222,6 +244,59 @@ export function StatementDetailView({
 
       <RefreshWhileReading statements={rows} />
 
+      {checked ? (
+        <section
+          aria-labelledby="statement-result"
+          className="space-y-3 rounded-2xl border border-border bg-card p-4 md:p-5"
+        >
+          <div>
+            <h2
+              id="statement-result"
+              className="text-base font-semibold tracking-tight"
+            >
+              {state === "reconciled"
+                ? "Reconciled"
+                : state === "unresolved"
+                  ? "Left to resolve"
+                  : "Can’t be compared"}
+            </h2>
+            <p className="text-xs text-muted-foreground text-pretty">
+              {state === "reconciled"
+                ? "Nothing is left to decide on this statement."
+                : "The PDF’s totals add up. The comparison with Finance is still open."}
+            </p>
+          </div>
+          {state === "unresolved" ? (
+            <ul className="divide-y divide-border">
+              <Jump
+                href={`#${CHOOSE_ID}`}
+                label="Lines to match"
+                count={groups.choose.length}
+              />
+              <Jump
+                href="#linked-review"
+                label="Linked entries to review"
+                count={linked.length}
+              />
+              <Jump
+                href={`#${MISSING_ID}`}
+                label="Missing from Finance, added for review"
+                count={toConfirm.length}
+              />
+              <Jump
+                href={`#${BOOKS_ONLY_ID}`}
+                label="Only in Finance"
+                count={statement.booksOnly.length}
+              />
+            </ul>
+          ) : null}
+          <Balances
+            statement={statement}
+            type={accounts.find((a) => a.id === statement.accountId)?.type}
+          />
+        </section>
+      ) : null}
+
       {aiReady && leftovers.length > 0 ? (
         <AskAi
           statementId={statement.id}
@@ -233,7 +308,8 @@ export function StatementDetailView({
 
       {groups.choose.length > 0 || allDone ? (
         <Section
-          title="Review statement transactions"
+          anchor={CHOOSE_ID}
+          title="Lines to match"
           headingRef={choices}
           separateRows
           note={
@@ -255,42 +331,77 @@ export function StatementDetailView({
         </Section>
       ) : null}
 
-      {groups.added.length > 0 ? (
+      {linked.length > 0 ? (
         <Section
-          title="Added"
-          note="Added lines wait for your review."
+          anchor="linked-review"
+          title="Linked entries to review"
+          note="Check the linked transaction against the bank line before making changes."
+        >
+          {linked.map((line) =>
+            line.transaction ? (
+              <Line key={line.id} line={line}>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">{line.issue}</p>
+                  <p className="text-sm break-words">
+                    {line.transaction.description} ·{" "}
+                    {line.transaction.accountName} ·{" "}
+                    {sidedAmount(
+                      line.transaction.amount,
+                      line.transaction.direction,
+                      line.transaction.currency,
+                    )}
+                  </p>
+                  <Link
+                    href={entryHref(line.transaction)}
+                    className="inline-flex min-h-11 items-center text-sm underline"
+                  >
+                    Review in Transactions
+                  </Link>
+                </div>
+              </Line>
+            ) : null,
+          )}
+        </Section>
+      ) : null}
+      {toConfirm.length > 0 ? (
+        <Section
+          anchor={MISSING_ID}
+          title="Missing from Finance"
+          note="The bank has these and Finance didn’t. Each was added and waits for you to confirm it."
           action={
-            addedToReview > 0 && statement.accountId ? (
+            statement.accountId ? (
               <Link
                 href={reviewHref(statement.accountId)}
-                className={buttonVariants({ variant: "outline", size: "lg" })}
+                className={buttonVariants({
+                  variant: "outline",
+                  size: "lg",
+                  className: "min-h-11",
+                })}
               >
                 Review
               </Link>
             ) : null
           }
         >
-          {groups.added.map((line) => (
-            <Line key={line.id} line={line}>
-              {line.transaction?.status === "needs_review" ? (
+          {toConfirm.map((line) =>
+            line.transaction ? (
+              <Line key={line.id} line={line}>
                 <ConfirmAdded
                   line={line}
                   tx={line.transaction}
                   statement={statement}
                   onSettled={() => setActed("retried")}
                 />
-              ) : line.transaction?.status === "ignored" ? (
-                <StatusPill tone="slate">Ignored</StatusPill>
-              ) : null}
-            </Line>
-          ))}
+              </Line>
+            ) : null,
+          )}
         </Section>
       ) : null}
 
       {statement.booksOnly.length > 0 ? (
         <Section
           anchor={BOOKS_ONLY_ID}
-          title="In your books, not on the statement"
+          title="Only in Finance"
           note="Match each to the bank’s lines, correct it, keep it or delete it. The bank’s lines never change."
         >
           {statement.booksOnly.map((tx) => (
@@ -305,6 +416,17 @@ export function StatementDetailView({
         </Section>
       ) : null}
       <KeptEntries statementId={statement.id} entries={statement.kept} />
+      <Folded
+        title="Added"
+        lines={settledAdded}
+        render={(line) => (
+          <Line key={line.id} line={line}>
+            {line.transaction?.status === "ignored" ? (
+              <StatusPill tone="slate">Ignored</StatusPill>
+            ) : null}
+          </Line>
+        )}
+      />
 
       <Folded title="Matched" lines={groups.matched} />
       <Folded
@@ -329,18 +451,18 @@ export function StatementDetailView({
         <StatementReadingView reading={statement.reading} />
       ) : null}
       {!reading ? <StatementPages id={statement.id} /> : null}
-      {statement.opening !== null ||
-      statement.closing !== null ||
-      checked ||
-      canDelete(statement) ? (
+      {!checked &&
+      (statement.opening !== null || statement.closing !== null) ? (
+        <Balances
+          statement={statement}
+          type={accounts.find((a) => a.id === statement.accountId)?.type}
+        />
+      ) : null}
+      {checked || canDelete(statement) ? (
         <section className="space-y-3 rounded-2xl border border-border bg-card p-4 md:p-5">
           <h2 className="text-base font-semibold tracking-tight">
             Statement details
           </h2>
-          <Balances
-            statement={statement}
-            type={accounts.find((a) => a.id === statement.accountId)?.type}
-          />
           {checked ? <CheckAgain id={statement.id} /> : null}
           {canDelete(statement) ? (
             <DeleteStatement
@@ -352,6 +474,29 @@ export function StatementDetailView({
         </section>
       ) : null}
     </div>
+  );
+}
+
+/** One kind of thing left to resolve, and the way to it. */
+function Jump({
+  href,
+  label,
+  count,
+}: {
+  href: string;
+  label: string;
+  count: number;
+}) {
+  return count === 0 ? null : (
+    <li>
+      <a
+        href={href}
+        className="flex min-h-11 items-center justify-between gap-3 text-sm font-medium underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none"
+      >
+        <span>{label}</span>
+        <span className="font-semibold tabular-nums">{count}</span>
+      </a>
+    </li>
   );
 }
 
@@ -476,7 +621,7 @@ function Problem({
             href={SECRETS_HREF}
             className="inline-flex min-h-11 items-center font-medium text-accent-foreground underline"
           >
-            Replace it under Secrets
+            Manage PDF passwords
           </Link>
         </p>
       ) : null}
@@ -485,7 +630,7 @@ function Problem({
           secrets={secrets}
           value={secretId}
           onChange={setSecretId}
-          emptyLabel="Choose a secret"
+          emptyLabel="Choose a PDF password"
           disabled={pending}
         />
       ) : fix === "account" ? (
@@ -814,6 +959,12 @@ function ChoiceLine({
               ? "Possible match"
               : "Possible matches"}
           </p>
+          {line.candidates.length > 1 ? (
+            <p className="text-xs text-muted-foreground text-pretty">
+              More than one entry fits. Some may be duplicates; choose the one
+              this line is.
+            </p>
+          ) : null}
           <ul
             aria-label="Possible matches"
             className="divide-y divide-border overflow-hidden rounded-xl border border-border"
@@ -821,6 +972,7 @@ function ChoiceLine({
             {line.candidates.map((tx) => (
               <Candidate
                 key={tx.id}
+                line={line}
                 tx={tx}
                 reason={
                   pick?.option.kind === "match" &&
@@ -891,11 +1043,13 @@ function ChoiceLine({
 }
 
 function Candidate({
+  line,
   tx,
   reason,
   disabled,
   onChoose,
 }: {
+  line: StatementLineView;
   tx: StatementTransaction;
   /** Why the AI suggests this one; null when it doesn't. */
   reason: string | null;
@@ -913,6 +1067,7 @@ function Candidate({
             amount={sidedAmount(tx.amount, tx.direction, tx.currency)}
             detail={[tx.accountName]}
           />
+          <p className="text-xs font-medium">{compareText(line, tx)}</p>
           {reason ? <AiReason reason={reason} /> : null}
         </div>
       </div>
