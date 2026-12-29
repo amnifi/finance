@@ -84,9 +84,26 @@ it("lists automation tools, reads only the caller's imports and audits their man
       });
   }
   const { tools } = await rpc("tools/list");
+  expect(tools).toContainEqual(
+    expect.objectContaining({
+      name: "fix_statement_entry",
+      annotations: expect.objectContaining({
+        readOnlyHint: false,
+        destructiveHint: true,
+      }),
+      inputSchema: expect.objectContaining({
+        properties: expect.objectContaining({
+          action: expect.objectContaining({
+            enum: expect.arrayContaining(["merge_fuel"]),
+          }),
+        }),
+      }),
+    }),
+  );
   for (const [name, readOnlyHint] of Object.entries({
     get_automation_summary: true,
     get_statement_coverage: true,
+    get_statement: true,
     discover_bank_mail: false,
     save_mail_query: false,
     check_mail_now: false,

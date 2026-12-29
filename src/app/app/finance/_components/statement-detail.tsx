@@ -108,6 +108,9 @@ export function StatementDetailView({
   const [picks, setPicks] = useState<AiPick[]>([]);
   // Looked up again as the books change, so a stale pick is never shown.
   const held = heldPicks(leftovers, picks);
+  const fuelLines = new Set(
+    statement.booksOnly.flatMap((entry) => entry.fuelPair?.lineId ?? []),
+  );
   const toConfirm = groups.added.filter(
     (line) => line.transaction?.status === "needs_review",
   );
@@ -386,12 +389,21 @@ export function StatementDetailView({
           {toConfirm.map((line) =>
             line.transaction ? (
               <Line key={line.id} line={line}>
-                <ConfirmAdded
-                  line={line}
-                  tx={line.transaction}
-                  statement={statement}
-                  onSettled={() => setActed("retried")}
-                />
+                {fuelLines.has(line.id) ? (
+                  <a
+                    className="inline-flex min-h-11 items-center text-sm underline"
+                    href={`#fuel-${line.id}`}
+                  >
+                    Possible fuel duplicate. Review before confirming
+                  </a>
+                ) : (
+                  <ConfirmAdded
+                    line={line}
+                    tx={line.transaction}
+                    statement={statement}
+                    onSettled={() => setActed("retried")}
+                  />
+                )}
               </Line>
             ) : null,
           )}

@@ -182,13 +182,29 @@ function selectRows(
     return other ? transactionView(other) : null;
   };
   return [
-    ...picked.map((line) => ({ line: lineView(line) })),
+    ...picked.map((line) => ({
+      line: {
+        ...lineView(line),
+        possibleFuelDuplicateOf: booksOnly.find(
+          (row) => row.fuelPair?.lineId === line.id,
+        )?.id,
+      },
+    })),
     ...books.map((row) => ({
       book: {
         ...transactionView(row),
         mayBeNext: row.mayBeNext,
         suggestion: row.suggestion && suggestionView(row.suggestion),
         possibleDuplicateOf: duplicate(row),
+        fuelPair: row.fuelPair && {
+          ...row.fuelPair,
+          amount: toRupees(row.fuelPair.amount),
+          difference: toRupees(row.fuelPair.difference),
+          waiver: row.fuelPair.waiver && {
+            ...row.fuelPair.waiver,
+            amount: toRupees(row.fuelPair.waiver.amount),
+          },
+        },
       },
     })),
     ...(outcome === "kept"
@@ -452,7 +468,7 @@ const getStatementTool = tool({
   name: "get_statement",
   title: "Read a statement",
   description:
-    "One statement's comparison with the books (id from list_statements): its header, with state (unresolved, blocked, processing, reconciled or skipped, as in list_statements), then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, linked entries with an issue (inspect the current transaction before editing), then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one; possibleDuplicateOf: null, or a matched entry with the same amount and side within a few days, a hint only since two real payments can look alike; suggestion: null, or the fix that plainly explains it, with lineIds, the actions they allow and what a correction would change, ready for fix_statement_entry). Set outcome to read all of one kind: unclear (with the added or matched lines whose transaction was deleted), added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed, books_only or kept (books rows the statement lacks that the owner chose to keep, given in booksOnly). total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balance is the account's books beside the bank at the end of the period's last day, null for a card: booksLessBank 0 means they agree. balanceCheckInPeriod true: a balance check falls inside the period. When a line of this statement is confirmed (set_transaction_status) or an entry is fixed with fix_statement_entry, a balance check the bank's figures show already counted that money changes by the same amount, so nothing counts twice; read balance again afterwards and tell the owner if the books moved away from the bank. mailboxRemoved true: the Gmail account it came from was removed. Those lines appear only once status is checked. For a refused statement (unreadable or not_balanced), read holds what its last read found, unproven, to explain the refusal: balances (each opening or closing figure printed, with its printed words as label), then lines in printed order, each with a problem in words, or null when nothing is wrong with it. A line's balanceAfter is the balance printed on it and expected is what follows from the line before; problems counts them all. It is paged by total, offset and nextOffset like the rest (outcome and lineId are ignored); onlyProblems true leaves out what is fine. Use read to tell the owner which line or balance is wrong; never record transactions from it. read is null for any other status, or when no table was read. The pages of the PDF itself are shown only on the statement's page in the app (Automation › Settings › Statement rules). Status not_balanced means the lines as read don't add up and nothing was changed: the app may have misread them, so don't say the bank's statement is wrong. On HDFC cards with a rounded amount due, the app checks credits and debits to the paise before rounding the total. Never book a rounding difference. Settle lines with resolve_statement_line and booksOnly rows with fix_statement_entry; call recheck_statement after the books change.",
+    "One statement's comparison with the books (id from list_statements): its header, with state (unresolved, blocked, processing, reconciled or skipped, as in list_statements), then counts, then a page of rows. Without outcome you get what needs the owner: unclear lines and added or matched lines whose transaction was deleted, then added lines still waiting for review, linked entries with an issue (inspect the current transaction before editing), then booksOnly rows (in the books, missing from the statement; mayBeNext: it may be on the next one; possibleDuplicateOf: null, or a matched entry with the same amount and side within a few days, a hint only since two real payments can look alike; possibleFuelDuplicateOf on a line gives the booksOnly entry id to review before confirming it, fuelPair: optional possible fuel duplicate with statement amount, difference, posted status, version and possible same-day waiver credit, suggestion: null, or the fix that plainly explains it, with lineIds, the actions they allow and what a correction would change, ready for fix_statement_entry). Set outcome to read all of one kind: unclear (with the added or matched lines whose transaction was deleted), added, matched (already in the books), before_tracking (dated before the account was tracked), dismissed, books_only or kept (books rows the statement lacks that the owner chose to keep, given in booksOnly). total counts the rows of that selection; while more is true, call again with offset set to nextOffset. A page can hold fewer than limit so that it is not cut off. Rows shift once lines are resolved, so then start again at offset 0. An added line stays added after the owner confirms its transaction: read transaction.status (needs_review moves no balance). transaction is null on an added or matched line whose transaction was deleted. An unclear line lists candidates, the transactions that might be it, at most 10: when there are more, candidatesTotal counts them all. Call again with lineId to get that one line with its candidates from offset (outcome is ignored; total then counts candidates). Amounts are rupees (in the row's currency), days YYYY-MM-DD. balance is the account's books beside the bank at the end of the period's last day, null for a card: booksLessBank 0 means they agree. balanceCheckInPeriod true: a balance check falls inside the period. When a line of this statement is confirmed (set_transaction_status) or an entry is fixed with fix_statement_entry, a balance check the bank's figures show already counted that money changes by the same amount, so nothing counts twice; read balance again afterwards and tell the owner if the books moved away from the bank. mailboxRemoved true: the Gmail account it came from was removed. Those lines appear only once status is checked. For a refused statement (unreadable or not_balanced), read holds what its last read found, unproven, to explain the refusal: balances (each opening or closing figure printed, with its printed words as label), then lines in printed order, each with a problem in words, or null when nothing is wrong with it. A line's balanceAfter is the balance printed on it and expected is what follows from the line before; problems counts them all. It is paged by total, offset and nextOffset like the rest (outcome and lineId are ignored); onlyProblems true leaves out what is fine. Use read to tell the owner which line or balance is wrong; never record transactions from it. read is null for any other status, or when no table was read. The pages of the PDF itself are shown only on the statement's page in the app (Automation › Settings › Statement rules). Status not_balanced means the lines as read don't add up and nothing was changed: the app may have misread them, so don't say the bank's statement is wrong. On HDFC cards with a rounded amount due, the app checks credits and debits to the paise before rounding the total. Never book a rounding difference. Settle lines with resolve_statement_line and booksOnly rows with fix_statement_entry; call recheck_statement after the books change.",
   input: z.object({
     id,
     outcome: z.enum(OUTCOMES).optional(),
@@ -803,22 +819,51 @@ const fixStatementEntryTool = tool({
   name: "fix_statement_entry",
   title: "Fix entry missing from statement",
   description:
-    "Put right one booksOnly row of a checked statement: a confirmed transaction the bank's statement lacks (statementId from list_statements, transactionId and lineIds from get_statement). The bank's lines never change, only the books. Actions: link ties the entry to one or more bank lines that add up to it exactly, for example one entry for three payments; the entry stays as it is, no balance moves, and the needs_review transactions added for those lines are deleted. split turns the entry into one confirmed transaction per line, with the entry's category, payee, notes and scope; lines must add up, so the balance ends the same; not for transfers, card bills or an entry in a settlement. correct changes the entry to match exactly one bank line: its amount, its direction (which clears its category) and, when more than 3 days apart, its day; this moves the account's balance by the difference. delete removes an entry that never happened, or was recorded twice, with its bills. keep leaves the entry as it is and stops asking about it on this statement; unkeep takes that back. link and split need lines of the same direction within 3 days of the entry. A line can be used if it is unclear, dismissed, had its transaction deleted, or is added with its transaction still needs_review. Follow the row's suggestion when there is one, but tell the owner what will change and ask before link, split, correct or delete: there is no undo. When the bank's figures show a balance check already counted what correct or delete moves, that check changes by the same amount and the balance stays the same. Use delete here rather than delete_transactions, which leaves balance checks as they are.",
+    "Put right one booksOnly row of a checked statement: a confirmed transaction the bank's statement lacks (statementId from list_statements, transactionId and lineIds from get_statement). The bank's lines never change, only the books. For a fuelPair, ask for explicit confirmation of both amounts before merge_fuel with its version and [lineId]. This keeps the bank alert at the statement amount, removes the statement transaction even if confirmed, and leaves waiver credits separate. Use keep to retain both. Actions: link ties the entry to one or more bank lines that add up to it exactly, for example one entry for three payments; the entry stays as it is, no balance moves, and the needs_review transactions added for those lines are deleted. split turns the entry into one confirmed transaction per line, with the entry's category, payee, notes and scope; lines must add up, so the balance ends the same; not for transfers, card bills or an entry in a settlement. correct changes the entry to match exactly one bank line: its amount, its direction (which clears its category) and, when more than 3 days apart, its day; this moves the account's balance by the difference. delete removes an entry that never happened, or was recorded twice, with its bills. keep leaves the entry as it is and stops asking about it on this statement; unkeep takes that back. link and split need lines of the same direction within 3 days of the entry. A line can be used if it is unclear, dismissed, had its transaction deleted, or is added with its transaction still needs_review. Follow the row's suggestion when there is one, but tell the owner what will change and ask before link, split, correct or delete: there is no undo. When the bank's figures show a balance check already counted what correct or delete moves, that check changes by the same amount and the balance stays the same. Use delete here rather than delete_transactions, which leaves balance checks as they are.",
   input: z.object({
     statementId: id,
     transactionId: id,
-    action: z.enum(["link", "split", "correct", "delete", "keep", "unkeep"]),
+    action: z.enum([
+      "link",
+      "split",
+      "correct",
+      "delete",
+      "keep",
+      "unkeep",
+      "merge_fuel",
+    ]),
+    version: z
+      .string()
+      .min(1)
+      .max(256)
+      .optional()
+      .describe(
+        "For merge_fuel only, copy fuelPair.version from get_statement.",
+      ),
     lineIds: z
       .array(id)
       .min(1)
       .max(FIX_LINES_MAX)
       .optional()
-      .describe("The bank lines. Needed for link, split and correct."),
+      .describe(
+        "The bank lines. Needed for link, split, correct and merge_fuel.",
+      ),
   }),
   write: true,
   destructive: true,
-  run: ({ statementId, transactionId, action, lineIds }) => {
+  run: ({ statementId, transactionId, action, lineIds, version }) => {
     const entry = { statementId, transactionId };
+    if (action === "merge_fuel") {
+      if (!version || lineIds?.length !== 1)
+        throw new ToolError(
+          "Give the fuelPair version and its single lineId in lineIds.",
+        );
+      return result(
+        fixStatementEntry({ ...entry, action, lineIds, version }),
+        "Fuel purchase merged. Any waiver remains separate.",
+      );
+    }
+    if (version) throw new ToolError("Only merge_fuel takes a version.");
     if (action === "keep" || action === "unkeep" || action === "delete") {
       if (lineIds) throw new ToolError(`${action} takes no lineIds.`);
       return result(

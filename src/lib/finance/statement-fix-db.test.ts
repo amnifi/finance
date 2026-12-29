@@ -556,3 +556,156 @@ describe("asking the AI", () => {
     expect(chat).not.toHaveBeenCalled();
   });
 });
+
+describe("fuel surcharge confirmation", () => {
+  const tool = (name: string, input: Record<string, unknown>) =>
+    actAs(s.person, () => runTool(name, input, { ownerId: s.person.id }));
+  async function fuel(
+    status: "confirmed" | "needs_review",
+    amount = 273494,
+    description = "EMI DHANALAKSHMI ENTERPRISECOIMBATORE",
+  ) {
+    await db
+      .update(financeAccounts)
+      .set({ type: "credit_card" })
+      .where(eq(financeAccounts.id, s.accountId));
+    await db
+      .update(financeCategories)
+      .set({ name: "Fuel" })
+      .where(eq(financeCategories.id, s.categoryId));
+    const transactionId = await transaction(s, 270304, {
+      source: "gmail",
+      categoryId: s.categoryId,
+      description: "Card spent at DHANALAKSHMI ENTERPRISE",
+      notes: "Original receipt",
+    });
+    const lineId = await line(
+      s,
+      amount,
+      { description },
+      { categoryId: s.categoryId, status },
+    );
+    return { statementId: s.statementId, transactionId, lineIds: [lineId] };
+  }
+  it.each(["confirmed", "needs_review"] as const)(
+    "merges a %s statement row only after approval and preserves the credit",
+    async (status) => {
+      const target = await fuel(status);
+      const waiver = await line(
+        s,
+        2708,
+        { description: "PETRO SURCHARGE WAIVER", direction: "credit" },
+        { status: "confirmed" },
+      );
+      const [book] = JSON.parse(
+        (await tool("get_statement", { id: s.statementId })).content,
+      ).booksOnly;
+      expect(book.fuelPair).toMatchObject({
+        lineId: target.lineIds[0],
+        amount: 2734.94,
+        difference: 31.9,
+        posted: status === "confirmed",
+        waiver: { lineId: waiver, amount: 27.08 },
+      });
+      expect(await rows(s)).toHaveLength(3);
+      expect(await balance(s.accountId)).toBe(OPENING);
+      const args = {
+        ...target,
+        action: "merge_fuel",
+        version: book.fuelPair.version,
+      };
+      expect((await tool("fix_statement_entry", args)).error).toBeFalsy();
+      expect((await tool("fix_statement_entry", args)).error).toBe(true);
+      expect(await balance(s.accountId)).toBe(
+        OPENING + (status === "confirmed" ? -270304 : 3190),
+      );
+      expect(await rows(s)).toMatchObject([
+        { direction: "credit", amount: 2708, status: "confirmed" },
+        {
+          id: target.transactionId,
+          amount: 273494,
+          source: "gmail",
+          notes: "Original receipt",
+        },
+      ]);
+      expect(await lineRows(s)).toMatchObject([
+        { outcome: "matched", transactionId: target.transactionId },
+        { id: waiver, outcome: "added" },
+      ]);
+      await recheckStatement(s.person.id, s.statementId);
+      expect(
+        (await getStatement(s.person.id, s.statementId))?.booksOnly,
+      ).toEqual([]);
+      const [log] = await db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.userId, s.person.id),
+            eq(auditLogs.action, "finance.statement_entry.fixed"),
+          ),
+        );
+      expect(log).toMatchObject({
+        actorId: s.person.id,
+        targetId: target.transactionId,
+        metadata: {
+          choice: "merge_fuel",
+          removed: [book.fuelPair.statementTransactionId],
+        },
+      });
+    },
+  );
+  it("withholds ambiguous pairs at the same merchant", async () => {
+    await fuel("confirmed");
+    await transaction(s, 270305, {
+      source: "gmail",
+      categoryId: s.categoryId,
+      description: "Card spent at DHANALAKSHMI ENTERPRISE",
+    });
+    const statement = await getStatement(s.person.id, s.statementId);
+    expect(statement?.booksOnly).toHaveLength(2);
+    expect(statement?.booksOnly.some((row) => row.fuelPair)).toBe(false);
+  });
+  it("rejects a stale confirmation and honors keep both without a waiver", async () => {
+    const target = await fuel("needs_review");
+    const pair = (await getStatement(s.person.id, s.statementId))?.booksOnly[0]
+      .fuelPair;
+    expect(pair?.waiver).toBeNull();
+    await db
+      .update(financeTransactions)
+      .set({ amount: 270300 })
+      .where(eq(financeTransactions.id, target.transactionId));
+    expect(
+      (
+        await tool("fix_statement_entry", {
+          ...target,
+          action: "merge_fuel",
+          version: pair?.version,
+        })
+      ).error,
+    ).toBe(true);
+    expect(
+      (
+        await tool("fix_statement_entry", {
+          statementId: s.statementId,
+          transactionId: target.transactionId,
+          action: "keep",
+        })
+      ).error,
+    ).toBeFalsy();
+    expect((await getStatement(s.person.id, s.statementId))?.booksOnly).toEqual(
+      [],
+    );
+    expect(await rows(s)).toHaveLength(2);
+    expect(await balance(s.accountId)).toBe(OPENING);
+  });
+  it.each([
+    [275711, "DHANALAKSHMI ENTERPRISE"],
+    [273494, "DIFFERENT MERCHANT"],
+  ] as const)("excludes mismatched charges %s %s", async (amount, name) => {
+    await fuel("confirmed", amount, name);
+    expect(
+      (await getStatement(s.person.id, s.statementId))?.booksOnly[0].fuelPair,
+    ).toBeUndefined();
+  });
+});

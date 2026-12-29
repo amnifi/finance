@@ -45,6 +45,7 @@ import type { AiMailCondition } from "./mail-query";
 import { financeDayKey, formatDayWithYear } from "./model";
 import { poolMembersOf } from "./settlement-link";
 import { asFixLine, type FixSuggestion, suggestFixes } from "./statement-fix";
+import { type FuelPair, fuelPairs } from "./statement-fuel";
 import {
   booksOnlyCounts,
   compareStatement,
@@ -446,6 +447,7 @@ export type StatementLineView = {
 export type BooksOnlyEntry = StatementTransaction & {
   mayBeNext: boolean;
   suggestion: FixSuggestion | null;
+  fuelPair?: FuelPair;
 };
 
 export type StatementDetail = Omit<StatementListItem, "booksOnly"> & {
@@ -605,7 +607,17 @@ export async function getStatement(
     candidates: these(candidates.get(line.id) ?? [], line.direction),
   }));
   const booksOnly = these(compared.booksOnly);
-  const suggestions = suggestFixes(booksOnly, lines.map(asFixLine));
+  const pairs = await fuelPairs(
+    db,
+    ownerId,
+    compared.booksOnly,
+    stored.map((s) => s.line),
+  );
+  const reserved = new Set([...pairs.values()].map((p) => p.lineId));
+  const suggestions = suggestFixes(
+    booksOnly.filter((t) => !pairs.has(t.id)),
+    lines.filter((l) => !reserved.has(l.id)).map(asFixLine),
+  );
 
   return {
     ...statement,
@@ -624,6 +636,7 @@ export async function getStatement(
       ...tx,
       // A compared statement has a period.
       mayBeNext: mayBeNext(tx.day, row.periodEnd as string),
+      fuelPair: pairs.get(tx.id),
       suggestion: suggestions.get(tx.id) ?? null,
     })),
     kept: these(compared.kept),

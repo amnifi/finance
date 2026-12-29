@@ -60,7 +60,9 @@ export function BooksOnlyRow({
   const [picked, setPicked] = useState<string[]>([]);
   const listId = useId();
   const usable = lines.filter((line) => isFixLine(asFixLine(line)));
-  const { suggestion } = entry;
+  const { suggestion, fuelPair } = entry;
+  const fuelLine =
+    fuelPair && lines.find((line) => line.id === fuelPair.lineId);
   const [duplicate] = copiesOf(entry, lines);
   const fitting = suggestion
     ? lines.filter((line) => suggestion.lineIds.includes(line.id))
@@ -98,7 +100,10 @@ export function BooksOnlyRow({
   const chosen = usable.filter((line) => picked.includes(line.id));
 
   return (
-    <li className="space-y-3 px-4 py-3">
+    <li
+      id={fuelPair ? `fuel-${fuelPair.lineId}` : undefined}
+      className="scroll-mt-24 space-y-3 px-4 py-3"
+    >
       <Entry
         text={entry.description}
         day={entry.day}
@@ -109,6 +114,40 @@ export function BooksOnlyRow({
         ]}
       />
 
+      {fuelPair && fuelLine && !choosing ? (
+        <div className="space-y-3 rounded-xl bg-muted/50 p-3">
+          <p className="text-sm font-semibold">
+            Possible fuel surcharge duplicate
+          </p>
+          <LineEntry line={fuelLine} />
+          <p className="text-sm">
+            The statement charge is {formatMoney(fuelPair.difference)} higher
+            than the bank alert.
+            {fuelPair.waiver &&
+              ` A same-day waiver of ${formatMoney(fuelPair.waiver.amount)} appears separately on the statement.`}
+          </p>
+          <ConfirmDialog
+            trigger={
+              <Button className="min-h-11" disabled={pending}>
+                Merge transactions
+              </Button>
+            }
+            title="Merge these fuel transactions?"
+            description={`For ${formatDayWithYear(entry.day)}, keep the bank alert at ${formatMoney(fuelPair.amount)} instead of ${formatMoney(entry.amount)} and remove the separate statement entry. ${fuelPair.posted ? `Both are posted, so the card balance will decrease by ${formatMoney(entry.amount)}.` : `The statement entry is awaiting review, so the card balance will increase by ${formatMoney(fuelPair.difference)}.`} Any waiver stays separate. This cannot be undone.`}
+            confirmLabel="Merge transactions"
+            successMessage="Fuel transactions merged"
+            action={() =>
+              fixStatementEntry({
+                statementId,
+                transactionId: entry.id,
+                action: "merge_fuel",
+                lineIds: [fuelPair.lineId],
+                version: fuelPair.version,
+              })
+            }
+          />
+        </div>
+      ) : null}
       {fitting.length > 0 && !choosing ? (
         <div className="space-y-3 rounded-xl bg-muted/50 p-3">
           {suggestion || !pick ? (
@@ -246,7 +285,7 @@ export function BooksOnlyRow({
           size="sm"
           className="min-h-11"
           disabled={pending}
-          aria-label={`Keep as it is: ${named(entry)}`}
+          aria-label={`${fuelPair ? "Keep both" : "Keep as it is"}: ${named(entry)}`}
           onClick={() =>
             run(
               () =>
@@ -260,7 +299,7 @@ export function BooksOnlyRow({
             )
           }
         >
-          Keep as it is
+          {fuelPair ? "Keep both" : "Keep as it is"}
         </Button>
         <ConfirmDialog
           trigger={

@@ -123,7 +123,11 @@ export function leftoversOf({
   booksOnly,
 }: Pick<StatementDetail, "lines" | "booksOnly">): Leftover[] {
   // Lines a rule has a use for aren't offered twice.
-  const spoken = new Set(booksOnly.flatMap((e) => e.suggestion?.lineIds ?? []));
+  const spoken = new Set(
+    booksOnly.flatMap((e) =>
+      e.fuelPair ? [e.fuelPair.lineId] : (e.suggestion?.lineIds ?? []),
+    ),
+  );
   const free = lines.filter(
     (line) =>
       isFixLine(asFixLine(line)) &&
@@ -131,7 +135,7 @@ export function leftoversOf({
       !spoken.has(line.id),
   );
   const entries = booksOnly
-    .filter((entry) => !entry.suggestion)
+    .filter((entry) => !entry.suggestion && !entry.fuelPair)
     .map(
       (entry): Leftover => ({
         id: entry.id,
