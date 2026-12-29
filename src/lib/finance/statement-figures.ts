@@ -36,7 +36,7 @@ const SERIAL = new RegExp(
 
 /** A figure with its sign or Cr/Dr mark; not part of a word or longer number. */
 const FIGURE =
-  /(?<![\w.,/-])(-₹?|₹)?((?:\d{1,3}(?:,\d{2,3})+|\d+)(\.\d{2})?)(\s?\((?:cr|dr)\)|\s?(?:cr|dr)\b\.?|-(?![\w-]))?(?![\w/%]|[.,]\d)/gi;
+  /(?<![\w.,/-])(-₹?|₹)?((?:\d{1,3}(?:,\d{2,3})+|\d+)(\.\d{2})?)(\s*\((?:cr|dr)\)|\s*(?:cr|dr)\b\.?|-(?![\w-]))?(?![\w/%]|[.,]\d)/gi;
 /** Longer bare numbers are references, not rupees. */
 const WHOLE_DIGITS_MAX = 9;
 

@@ -9,6 +9,7 @@
 
 import { AiUnavailableError, chat, parseJsonAnswer } from "@/lib/ai/chat";
 import { aiLimitReached } from "./ai-limit";
+import { formatMoney } from "./model";
 import { columnSides } from "./statement-columns";
 import {
   type Direction,
@@ -50,7 +51,7 @@ const CHUNK_MAX = 40;
 /** A longer statement is refused before the AI is asked anything. */
 const CHUNKS_MAX = 60;
 /** How far before a printed period a card may still list a late posting. */
-const LATE_DAYS = 5;
+export const LATE_DAYS = 5;
 const DAY_MS = 86_400_000;
 
 const FIRST_UNPROVEN =
@@ -135,27 +136,30 @@ function proveCardDirections(
   sides: Sides,
   { columns }: Layout,
 ): void {
-  const marked = rows.some((r) => markedAs(r.figure, "card") === "credit");
   for (const row of rows) {
-    const headed = !!columns[row.at]?.headings;
-    const side = markedAs(row.figure, "card") ? null : sides.get(row.at);
-    if (side && side !== row.direction) {
+    const mark = markedAs(row.figure, "card");
+    const side = sides.get(row.at);
+    if ((mark && mark !== row.direction) || (side && side !== row.direction)) {
       refuse(MIXED_UP, undefined, row.at);
     }
-    if (marked) {
-      if (
-        (markedAs(row.figure, "card") === "credit") !==
-        (row.direction === "credit")
-      ) {
-        refuse(MIXED_UP, undefined, row.at);
-      }
-    } else if (headed ? side !== row.direction : row.direction === "credit") {
-      refuse(
-        "This statement doesn't show which lines are money in, so it can't be checked.",
-        undefined,
-        row.at,
-      );
-    }
+    if (mark || side) continue;
+    // Only a single amount column may leave debits unmarked. They must
+    // still reconcile exactly with the opening and closing balances.
+    if (!columns[row.at]?.headings && row.direction === "debit") continue;
+    if (
+      !columns[row.at]?.headings &&
+      rows.some(
+        (other) =>
+          columns[other.at] === columns[row.at] &&
+          markedAs(other.figure, "card") === "credit",
+      )
+    )
+      refuse(MIXED_UP, undefined, row.at);
+    refuse(
+      "This statement doesn't show which lines are money in, so it can't be checked.",
+      undefined,
+      row.at,
+    );
   }
 }
 
@@ -416,6 +420,48 @@ export function verifyStatement(
   }
   if (kind === "bank" && lines.some((l) => l.balanceAfter === null)) {
     return NO_BALANCE_COLUMN;
+  }
+  const summary = statement.roundedCardSummary;
+  if (kind === "card" && summary) {
+    const { credits, purchases, charges } = summary;
+    if (
+      ![credits, purchases, charges].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      )
+    )
+      return NOT_EXACT;
+    let debit = 0;
+    let credit = 0;
+    for (const line of lines) {
+      if (line.direction === "debit") debit += line.amount;
+      else credit += line.amount;
+    }
+    const outstanding = opening - credit + debit;
+    if (
+      ![
+        debit,
+        credit,
+        purchases + charges,
+        opening - credit,
+        outstanding,
+      ].every(Number.isSafeInteger)
+    )
+      return NOT_EXACT;
+    const differences = [];
+    if (credit !== credits)
+      differences.push(
+        `Payments and credits total ${formatMoney(credit)}. The statement shows ${formatMoney(credits)}.`,
+      );
+    if (debit !== purchases + charges)
+      differences.push(
+        `Debits total ${formatMoney(debit)}. Purchases and finance charges total ${formatMoney(purchases + charges)}.`,
+      );
+    if (differences.length)
+      return `${differences.join(" ")} Nothing was changed.`;
+    // Only this layout rounds the payable total. No tolerance on either subtotal.
+    const paise = outstanding % 100;
+    const due = outstanding - paise + (paise >= 50 ? 100 : 0);
+    if (outstanding >= 0 && due === closing) return null;
   }
   const out = lines.reduce(
     (total, line) => total + movement(line, kind),
