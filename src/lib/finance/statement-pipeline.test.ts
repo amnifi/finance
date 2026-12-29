@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chat } from "@/lib/ai/chat";
 import { extractStatement, verifyStatement } from "./statement-extract";
 import { readHdfcCard } from "./statement-hdfc";
+import { readIciciCard } from "./statement-icici";
 import { readPdf } from "./statement-pdf";
 import { findStatementAccount, statementTable } from "./statement-text";
 
@@ -103,14 +104,14 @@ function model(kind: Kind, truth: Txn[], credulous = false) {
 /* --------------------------------------------------------------- the PDF */
 
 /** A bare PDF, one content stream a page, landscape A4 in Courier. */
-function makePdf(contents: string[]): Uint8Array {
+function makePdf(contents: string[], fonts = ""): Uint8Array {
   const kids = contents.map((_, i) => `${4 + i * 2} 0 R`);
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
     ...contents.flatMap((content, i) => [
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F0 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F0 3 0 R ${fonts} >> >> /Contents ${5 + i * 2} 0 R >>`,
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ]),
   ];
@@ -365,10 +366,17 @@ const boxDown: Printed[] = [
 ];
 
 /** One Amount column, money in marked Cr. */
-const markedCard = (box: Printed[], rows = CARD_TXNS, number = CARD) =>
+const markedCard = (
+  box: Printed[],
+  rows = CARD_TXNS,
+  number = CARD,
+  title?: string,
+) =>
   draw([
     [
-      ...cardHeader(number),
+      ...cardHeader(number).map((line, i) =>
+        i === 0 && title ? text(title) : line,
+      ),
       ...box,
       [
         [30, "Date"],
@@ -1282,5 +1290,160 @@ describe("HDFC Date & Time card statements", () => {
       ok: false,
       kind: "unreadable",
     });
+  });
+});
+
+it("keeps SBI cards with plain marked amounts on the generic path", async () => {
+  const run = await pipeline(
+    markedCard(boxAcross, CARD_TXNS, CARD, "SBI Card Credit Card Statement"),
+    "card",
+    CARD_TXNS,
+  );
+  expect(readIciciCard(run.lines, owner)).toBeNull();
+  expectAccepted(run, "card", cardTruth);
+});
+
+describe("ICICI Rubyx overlapping PDF layers", () => {
+  // Synthetic stream with the original column order and glyph strings.
+  // No card number, customer details, serial numbers or embedded bank fonts.
+  const at = (x: number, y: number, value: string, font = "F0") =>
+    `BT /${font} 9 Tf ${x} ${y} Td (${value}) Tj ET`;
+  const printed = (x: number, y: number, value: string) =>
+    at(x, y, value, "F1");
+  const source = [
+    at(30, 560, "ICICI Bank Credit Card Statement"),
+    at(30, 540, "Statement Summary"),
+    at(30, 520, "Total Amount due"),
+    at(180, 520, "Previous Balance"),
+    at(330, 520, "Purchases / Charges"),
+    at(480, 520, "Cash Advances"),
+    at(630, 520, "Payments / Credits"),
+    printed(48, 505, "TX,TTW.UA"),
+    printed(200, 501, "R,AYX.AA"),
+    printed(350, 501, "TX,TTW.UA"),
+    printed(500, 501, "A.AA"),
+    printed(650, 501, "R,AYX.AA"),
+    at(30, 480, "Minimum Amount due"),
+    at(180, 480, "Credit Summary"),
+    printed(48, 460, "U,RRA.AA"),
+    at(180, 460, "Credit Limit"),
+    at(340, 460, "Available Credit"),
+    at(30, 440, "Total amount due is not paid"),
+    printed(200, 440, "Y,YA,AAA.AA"),
+    at(30, 420, "Date"),
+    at(110, 420, "SerNo."),
+    at(210, 420, "Transaction Details"),
+    at(490, 420, "Reward"),
+    at(580, 420, "Intl."),
+    at(680, 420, "Amount (in Rs)"),
+    ...[
+      ["30/11/2026", "Payment", "905.83 CR", "R,AYX.AA"],
+      ["03/12/2026", "Merchant", "28240.83", "TT,YYZ.AA"],
+      ["11/12/2026", "Netflix", "540.83", "WUZ.AA"],
+      ["18/12/2026", "Annual Fee", "1666.67", "S,AAA.AA"],
+      ["18/12/2026", "IGST-CI@18%", "300.00", "TWA.AA"],
+      ["26/12/2026", "Entertainment", "365.33", "UTY.UA"],
+    ].flatMap(([date, description, hidden, visible], i) => {
+      const y = 390 - i * 25;
+      return [
+        at(30, y, date),
+        at(210, y, description),
+        at(490, y, "6"),
+        at(688, y, hidden),
+        printed(688, y, visible),
+        i === 0 ? at(735, y, "CR") : "",
+      ];
+    }),
+    at(210, 329, "Mumbai"),
+    at(30, 245, "# International Spends"),
+    at(30, 220, "Statement period : November 29, 2026 to December 28, 2026"),
+    at(30, 200, "Offer Total Amount Due 24000.00"),
+  ].join("\n");
+  async function read(stream = source) {
+    const pdf = await readPdf(
+      makePdf(
+        [stream],
+        "/F1 << /Type /Font /Subtype /Type1 /BaseFont /VartaSet3 >>",
+      ),
+      null,
+    );
+    if (!pdf.ok) throw new Error(pdf.reason);
+    return readIciciCard(pdf.lines, owner);
+  }
+  it("uses the printed amounts on all six rows and reconciles exactly on retry", async () => {
+    const result = await read();
+    expect(result).toMatchObject({
+      ok: true,
+      statement: {
+        opening: 108700,
+        closing: 3733640,
+        lines: [
+          { amount: 108700, direction: "credit" },
+          { amount: 3388900 },
+          { description: "Netflix Mumbai", amount: 64900 },
+          { amount: 200000 },
+          { description: "IGST-CI@18%", amount: 36000 },
+          { amount: 43840 },
+        ],
+      },
+    });
+    expect(await read()).toEqual(result);
+    expect(await read(source.replace("TWA.AA", "TWA"))).toEqual(result);
+  });
+  it.each([
+    ["missing visible credit marker", source.replace(at(735, 390, "CR"), "")],
+    ["missing", source.replace(printed(688, 340, "WUZ.AA"), "")],
+    [
+      "wrong column",
+      source.replace(printed(688, 340, "WUZ.AA"), printed(580, 340, "WUZ.AA")),
+    ],
+    [
+      "wrong row",
+      source.replace(printed(688, 340, "WUZ.AA"), printed(688, 315, "WUZ.AA")),
+    ],
+    ["ambiguous", `${source}\n${printed(700, 340, "WUZ.AA")}`],
+    ["unknown font", source.replaceAll("/F1", "/F0")],
+    ["ambiguous closing", `${source}\n${printed(40, 496, "S,AAA.AA")}`],
+  ])("rejects %s source evidence", async (_, stream) => {
+    expect(await read(stream)).toMatchObject({ ok: false, kind: "unreadable" });
+  });
+  it.each([
+    [
+      "a one-paisa closing discrepancy",
+      source.replace("TX,TTW.UA", "TX,TTW.UR"),
+    ],
+    [
+      "a duplicated transaction",
+      [
+        source,
+        at(30, 250, "26/12/2026"),
+        at(210, 250, "Entertainment"),
+        printed(688, 250, "UTY.UA"),
+      ].join("\n"),
+    ],
+    [
+      "a missing transaction",
+      source
+        .split("\n")
+        .filter((line) => !line.includes(" 265 Td "))
+        .join("\n"),
+    ],
+  ])("refuses reconciliation for %s", async (_, stream) => {
+    expect(await read(stream)).toMatchObject({
+      ok: false,
+      kind: "not_balanced",
+    });
+  });
+  it("checks subtotals even if net movement matches", async () => {
+    expect(
+      await read(
+        source
+          .replace("WUZ.AA", "WUZ.AR")
+          .replace(
+            printed(688, 390, "R,AYX.AA"),
+            printed(688, 390, "R,AYX.AR"),
+          ),
+      ),
+    ).toMatchObject({ ok: false, kind: "not_balanced" });
   });
 });

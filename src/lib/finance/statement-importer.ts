@@ -83,6 +83,7 @@ import {
   statementFile,
 } from "./statement-file";
 import { readHdfcCard } from "./statement-hdfc";
+import { readIciciCard } from "./statement-icici";
 import type { BookRow, LineMatch } from "./statement-match";
 import { readPdf } from "./statement-pdf";
 import {
@@ -577,7 +578,9 @@ async function read(statement: FinanceStatement): Promise<void> {
   if (quiet) return write(statement, account.id, quiet);
   const identity = { name: owner.name, emails: [owner.email, mailbox.email] };
   const card =
-    kind === "card" && readHdfcCard(section.lines, identity, section.others);
+    kind === "card" &&
+    (readIciciCard(section.lines, identity, section.others) ??
+      readHdfcCard(section.lines, identity, section.others));
   if (card) {
     if (!card.ok)
       return settle(statement, card.kind, card.reason, card.reading);
