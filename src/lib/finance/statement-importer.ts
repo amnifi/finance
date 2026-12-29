@@ -82,6 +82,7 @@ import {
   pdfProblem,
   statementFile,
 } from "./statement-file";
+import { readHdfcCard } from "./statement-hdfc";
 import type { BookRow, LineMatch } from "./statement-match";
 import { readPdf } from "./statement-pdf";
 import {
@@ -574,11 +575,15 @@ async function read(statement: FinanceStatement): Promise<void> {
   const quiet =
     several && kind === "bank" ? quietStatement(section.lines) : null;
   if (quiet) return write(statement, account.id, quiet);
-  const table = statementTable(
-    section.lines,
-    { name: owner.name, emails: [owner.email, mailbox.email] },
-    section.others,
-  );
+  const identity = { name: owner.name, emails: [owner.email, mailbox.email] };
+  const card =
+    kind === "card" && readHdfcCard(section.lines, identity, section.others);
+  if (card) {
+    if (!card.ok)
+      return settle(statement, card.kind, card.reason, card.reading);
+    return write(statement, account.id, card.statement);
+  }
+  const table = statementTable(section.lines, identity, section.others);
   if (table.length === 0) {
     return settle(
       statement,

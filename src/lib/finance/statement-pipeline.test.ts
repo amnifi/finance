@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chat } from "@/lib/ai/chat";
 import { extractStatement, verifyStatement } from "./statement-extract";
+import { readHdfcCard } from "./statement-hdfc";
 import { readPdf } from "./statement-pdf";
 import { findStatementAccount, statementTable } from "./statement-text";
 
@@ -1112,4 +1113,174 @@ describe("one row changed so the balances don't follow", () => {
   function changed() {
     return bankRows({ row: 3, amount: TXNS[3].amount + 100 });
   }
+});
+
+describe("HDFC Date & Time card statements", () => {
+  const title = (rewards: boolean, left = 90): Printed => [
+    [left, "DATE & TIME"],
+    [210, "TRANSACTION DESCRIPTION"],
+    ...(rewards ? [[390, "REWARDS"] as Cell] : []),
+    [480, "AMOUNT"],
+    [540, "PI"],
+  ];
+  const entry = (details: string, value: string, left = 90): Printed => [
+    [left, "02/12/2026| 12:30"],
+    [210, details],
+    [[513], value],
+    [540, "l"],
+  ];
+  const card = async (
+    totals: string,
+    rows: Printed[],
+    second: Printed[] = [],
+    rewards = false,
+  ) => {
+    const pages = [
+      [
+        text("HDFC Bank Credit Card Statement"),
+        text("Billing Period 01 Dec, 2026 - 31 Dec, 2026"),
+        text("PAYMENTS/CREDITS   PURCHASES/DEBIT"),
+        text("PREVIOUS STATEMENT DUES   FINANCE CHARGES   TOTAL AMOUNT DUE"),
+        text("RECEIVED    Current Billing Cycle"),
+        text("_"),
+        text(totals),
+        text("MINIMUM DUE   C 100.00"),
+        text("Opening Balance   Reward Points   9,000.00"),
+        title(rewards),
+        ...rows,
+        text("Page 1 of 2"),
+      ],
+      [
+        text("Offers on your card"),
+        ...second,
+        text("Eligible for EMI   TOTAL AMOUNT    C 999.00"),
+      ],
+    ];
+    const pdf = await readPdf(draw(pages), null);
+    if (!pdf.ok) throw new Error(pdf.reason);
+    return readHdfcCard(pdf.lines, owner);
+  };
+  const totals = "C 500.00   C 500.00 + C 125.32 + C 0.00 = C 125.00";
+  const payment = entry("PAYMENT", "+ C 500.00");
+  const purchase = entry("UPI SHOP", "C 125.32");
+  it("keeps a wrapped payment and subsequent UPI purchases under Rewards", async () => {
+    const result = await card(
+      totals,
+      [
+        text("CARD PAYMENT Ref#", 210),
+        entry("", "+ C 500.00"),
+        text("123456789012345", 210),
+        entry("UPI SHOP", "C 25.32"),
+        entry("UPI SHOP", "C 100.00"),
+      ],
+      [],
+      true,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      statement: {
+        opening: 50000,
+        closing: 12500,
+        lines: [
+          {
+            description: "CARD PAYMENT",
+            reference: "123456789012345",
+            direction: "credit",
+            amount: 50000,
+          },
+          { direction: "debit", amount: 2532 },
+          { direction: "debit", amount: 10000 },
+        ],
+      },
+    });
+  });
+  it("repositions the columns on page two and checks charges and waivers", async () => {
+    const run = () =>
+      card(
+        "C 500.00   C 513.20 + C 600.00 + C 5.00 = C 592.00",
+        [
+          entry("EMI PURCHASE", "C 600.00"),
+          payment,
+          entry("PETRO SURCHARGE WAIVER", "+ C 3.20"),
+        ],
+        [
+          title(false, 30),
+          entry("REFUND", "+ C 10.00", 30),
+          entry("INTEREST", "C 5.00", 30),
+        ],
+      );
+    const result = await run();
+    expect(result).toMatchObject({
+      ok: true,
+      statement: {
+        closing: 59200,
+        lines: [
+          { direction: "debit", amount: 60000 },
+          { direction: "credit", amount: 50000 },
+          { direction: "credit", amount: 320 },
+          { direction: "credit", amount: 1000 },
+          { direction: "debit", amount: 500 },
+        ],
+      },
+    });
+    expect(await run()).toEqual(result);
+  });
+  it("allows only debits or only credits when both totals prove them", async () => {
+    expect(
+      await card("C 0.00   C 0.00 + C 125.32 + C 0.00 = C 125.00", [purchase]),
+    ).toMatchObject({ ok: true });
+    expect(
+      await card("C 500.00   C 500.00 + C 0.00 + C 0.00 = C 0.00", [payment]),
+    ).toMatchObject({ ok: true });
+  });
+  it("refuses a missing or contradictory marker with the exact row for review", async () => {
+    for (const printed of ["- C 125.32", "125.32"]) {
+      expect(
+        await card(totals, [payment, entry("UPI SHOP", printed)]),
+      ).toMatchObject({
+        ok: false,
+        kind: "unreadable",
+        reading: {
+          lines: [
+            { problem: null },
+            {
+              direction: null,
+              amount: 12532,
+              description: expect.stringMatching(/^UPI SHOP/),
+              problem: expect.stringMatching(/direction marker/),
+            },
+          ],
+        },
+      });
+    }
+  });
+  it("distinguishes a damaged amount from a missing direction", async () => {
+    expect(
+      await card(totals, [payment, entry("UPI SHOP", "C 12?.32")]),
+    ).toMatchObject({
+      ok: false,
+      kind: "unreadable",
+      reason: expect.stringMatching(/Transaction 2.*amount/),
+    });
+  });
+  it("rejects missing, doubled or offsetting rows, wrong rounding and even a paise off", async () => {
+    for (const rows of [
+      [payment],
+      [payment, purchase, purchase],
+      [payment, entry("UPI SHOP", "C 125.31")],
+      [payment, purchase, entry("X", "C 10.00"), entry("Y", "+ C 10.00")],
+    ]) {
+      expect(await card(totals, rows)).toMatchObject({
+        ok: false,
+        kind: "not_balanced",
+      });
+    }
+    expect(
+      await card(totals.replace("125.00", "126.00"), [payment, purchase]),
+    ).toMatchObject({ ok: false, kind: "not_balanced" });
+    expect(await card("C 125.00", [payment, purchase])).toMatchObject({
+      ok: false,
+      kind: "unreadable",
+    });
+  });
 });

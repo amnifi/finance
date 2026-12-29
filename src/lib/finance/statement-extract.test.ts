@@ -855,7 +855,7 @@ describe("card directions", () => {
     expect(await reasonOf(rows, lines, "card")).toMatch(/money in/);
   });
 
-  it.each(["500.00 (Cr)", "500.00Cr", "500.00-"])(
+  it.each(["500.00 (Cr)", "500.00Cr", "500.00     CR", "500.00-", "-500.00"])(
     "takes %s as money in",
     async (printed) => {
       const lines = card(
@@ -871,6 +871,35 @@ describe("card directions", () => {
       ).toMatch(MIXED);
     },
   );
+
+  it("checks a mark and a separate credit column independently", async () => {
+    const lines = [
+      heads,
+      "Previous dues 2,000.00",
+      "02/12/26    REFUND    500.00 CR",
+      columns("Date", "Details", "Debit", "Credit"),
+      columns("05/12/26", "PAYMENT", "", "500.00"),
+      "Total amount due 1,000.00",
+    ];
+    expect(
+      await reasonOf(
+        [row(3, "02", "credit", "500.00"), row(5, "05", "credit", "500.00")],
+        lines,
+        "card",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps a separated DR on its own row after a CR", async () => {
+    const lines = card("2,000.00", [`${buy} CR`, `${pay}     DR`], "2,500.00");
+    expect(
+      await reasonOf(
+        [row(3, "02", "credit", "1,500.00"), row(4, "05", "debit", "2,000.00")],
+        lines,
+        "card",
+      ),
+    ).toBeNull();
+  });
 
   it("takes the mark from the amount, not the wording", async () => {
     const lines = card(

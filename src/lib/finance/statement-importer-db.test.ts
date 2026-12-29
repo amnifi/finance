@@ -50,6 +50,7 @@ import {
   StatementLimitError,
 } from "./statement-importer";
 import { matchStatement, mayBeNext, WINDOW_DAYS } from "./statement-match";
+import * as statementPdf from "./statement-pdf";
 import type { Statement, StatementReading } from "./statement-types";
 
 /** Every job the queue was asked to add, in order. */
@@ -458,6 +459,60 @@ describe("reading a statement", () => {
         metadata: { matched: 1, added: 1, unclear: 0, beforeTracking: 0 },
       },
     ]);
+  });
+
+  it("checks an HDFC card once, preserving confirmed entries and the balance", async () => {
+    const s = await setup();
+    const card = await seedAccount(s.owner, {
+      type: "credit_card",
+      name: "Card",
+      last4: "4321",
+    });
+    await db
+      .update(financeStatementSources)
+      .set({ accountId: card })
+      .where(eq(financeStatementSources.id, s.source));
+    const existing = await seedRow(s.owner, card, { status: "confirmed" });
+    const before = await booksOf(s.owner);
+    const balance = await balanceOf(card);
+    const heading =
+      "DATE & TIME         TRANSACTION DESCRIPTION         AMOUNT        PI";
+    const printed = [
+      "HDFC Bank Credit Card Statement",
+      "Billing Period 01 Dec, 2026 - 31 Dec, 2026",
+      "PAYMENTS/CREDITS   PURCHASES/DEBIT",
+      "PREVIOUS STATEMENT DUES   FINANCE CHARGES   TOTAL AMOUNT DUE",
+      "C 0.00   C 0.00 + C 299.70 + C 0.00 = C 300.00",
+      heading,
+      "02/12/2026| 12:00   Store".padEnd(heading.indexOf("AMOUNT")) +
+        "C 250.00  l",
+      "03/12/2026| 10:00   UPI SHOP".padEnd(heading.indexOf("AMOUNT")) +
+        "C 49.70   l",
+    ];
+    const pdf = vi.spyOn(statementPdf, "readPdf").mockResolvedValueOnce({
+      ok: true,
+      lines: printed.map((text) => ({ page: 1, text })),
+    });
+    try {
+      const id = await readOne(s);
+      expect(await statement(id)).toMatchObject({
+        status: "checked",
+        closing: 30000,
+      });
+      expect(extractStatement).not.toHaveBeenCalled();
+      const transactions = await booksOf(s.owner);
+      expect(transactions.find((t) => t.id === existing)).toEqual(before[0]);
+      expect(transactions).toHaveLength(2);
+      expect(transactions[1].status).toBe("needs_review");
+      const lines = await linesOf(id);
+      expect(lines).toHaveLength(2);
+      await readStatement(id);
+      expect(await linesOf(id)).toEqual(lines);
+      expect(await booksOf(s.owner)).toEqual(transactions);
+      expect(await balanceOf(card)).toBe(balance);
+    } finally {
+      pdf.mockRestore();
+    }
   });
 
   it("changes nothing when read twice", async () => {

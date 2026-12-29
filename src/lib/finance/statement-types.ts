@@ -19,6 +19,8 @@ export type Statement = {
   opening: number;
   closing: number;
   lines: StatementLine[];
+  /** A five-column card summary with a whole-rupee payable amount. */
+  roundedCardSummary?: { credits: number; purchases: number; charges: number };
 };
 
 /**
