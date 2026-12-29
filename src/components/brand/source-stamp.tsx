@@ -49,21 +49,22 @@ export function SourceStamp({
 }: {
   /** Short source name, e.g. "HDFC Alerts" or the mailbox. */
   source: string;
-  /** When the source was received. */
-  date: Date | string;
   /** Longer description for the tooltip, e.g. sender and subject. */
   detail?: React.ReactNode;
   /** Where the source can be opened. */
   href?: string;
   size?: number;
-  /** Prints only the source's initial, for a mark too small for the words. */
-  compact?: boolean;
   className?: string;
-}) {
+} & (
+  | { compact: true; date?: Date | string }
+  | { compact?: boolean; date: Date | string }
+)) {
   const when = typeof date === "string" ? new Date(date) : date;
-  const printed = stampDate(when);
+  const printed = when ? stampDate(when) : "";
   const [top, bottom] = stampLines(source);
-  const label = `Imported from ${source}, received ${printed.toLowerCase()}`;
+  const label = printed
+    ? `Imported from ${source}, received ${printed.toLowerCase()}`
+    : `Imported from ${source}`;
 
   const mark = (
     <svg
@@ -141,9 +142,11 @@ export function SourceStamp({
       </TooltipTrigger>
       <TooltipContent>
         <span className="block font-semibold">{source}</span>
-        <span className="block opacity-80">
-          Received {printed.toLowerCase()}
-        </span>
+        {printed ? (
+          <span className="block opacity-80">
+            Received {printed.toLowerCase()}
+          </span>
+        ) : null}
         {detail ? (
           <span className="mt-0.5 block opacity-80">{detail}</span>
         ) : null}

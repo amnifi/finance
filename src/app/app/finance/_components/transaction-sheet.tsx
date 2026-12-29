@@ -7,7 +7,6 @@ import {
   CircleAlert,
   ClipboardPaste,
   EyeOff,
-  FileText,
   Globe,
   LoaderCircle,
   Mail,
@@ -167,34 +166,40 @@ function stampSource(email: {
   return email.mailbox?.split("@")[0] || "Mail";
 }
 
-/** What a gmail-imported row's stamp says, or nothing for a manual one. */
+/** Statement imports have no email receipt date or mailbox link. */
 function importedFrom(source: TransactionRow | undefined) {
   const t = source?.transaction;
+  if (t?.source === "statement") return { name: "Statement" };
   const email = source?.email;
   if (t?.source !== "gmail" || !t.emailImportId || !email?.receivedAt) {
     return null;
   }
-  return { ...email, receivedAt: email.receivedAt, name: stampSource(email) };
+  return {
+    name: stampSource(email),
+    date: email.receivedAt,
+    detail: [email.fromAddress, email.subject].filter(Boolean).join(" · "),
+    href: MAIL_HREF,
+  };
 }
 
 /** An import's stamp, small enough for a line: the initial, and the rest on hover. */
 function RowStamp({
-  email,
+  stamp,
   size,
   className,
 }: {
-  email: NonNullable<ReturnType<typeof importedFrom>>;
+  stamp: NonNullable<ReturnType<typeof importedFrom>>;
   size: number;
   className?: string;
 }) {
   return (
     <SourceStamp
       compact
-      source={email.name}
+      source={stamp.name}
       className={className}
-      date={email.receivedAt}
-      detail={[email.fromAddress, email.subject].filter(Boolean).join(" · ")}
-      href={MAIL_HREF}
+      date={stamp.date}
+      detail={stamp.detail}
+      href={stamp.href}
       size={size}
     />
   );
@@ -1141,7 +1146,6 @@ function SheetBody({
                             </span>
                             <RowMarks
                               gmail={t.source === "gmail" && !stamp}
-                              statement={t.source === "statement"}
                               bills={rowBills.length}
                               converted={conversionLabel(t)}
                             />
@@ -1193,7 +1197,7 @@ function SheetBody({
                         </span>
                         <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
                       </button>
-                      {stamp ? <RowStamp email={stamp} size={32} /> : null}
+                      {stamp ? <RowStamp stamp={stamp} size={32} /> : null}
                     </div>
                   ) : null}
                   <div
@@ -1257,7 +1261,6 @@ function SheetBody({
                         <span className="flex items-center gap-1">
                           <RowMarks
                             gmail={t.source === "gmail" && !stamp}
-                            statement={t.source === "statement"}
                             bills={rowBills.length}
                             converted={conversionLabel(t)}
                           />
@@ -1268,7 +1271,7 @@ function SheetBody({
                           ) : null}
                           {stamp ? (
                             <RowStamp
-                              email={stamp}
+                              stamp={stamp}
                               size={32}
                               className="lg:hidden"
                             />
@@ -1299,9 +1302,9 @@ function SheetBody({
                     >
                       {stamp ? (
                         <RowStamp
-                          email={stamp}
+                          stamp={stamp}
                           size={28}
-                          className="min-h-9 min-w-9 -ml-1"
+                          className="-ml-2 -mr-1"
                         />
                       ) : null}
                       {t ? (
@@ -1317,14 +1320,6 @@ function SheetBody({
                             <span className="inline-flex items-center gap-1 font-medium">
                               <Mail aria-hidden="true" className="size-3.5" />
                               Gmail
-                            </span>
-                          ) : t.source === "statement" ? (
-                            <span className="inline-flex items-center gap-1 font-medium">
-                              <FileText
-                                aria-hidden="true"
-                                className="size-3.5"
-                              />
-                              Statement
                             </span>
                           ) : (
                             <span>Manual</span>
@@ -2050,20 +2045,18 @@ function SectionBand({
   );
 }
 
-/** Where a saved row came from: Gmail or a statement, and how many bills it carries. */
+/** Extra row details that the source stamp does not cover. */
 function RowMarks({
   gmail,
-  statement,
   bills,
   converted,
 }: {
   gmail: boolean;
-  statement: boolean;
   bills: number;
   /** What a charge in another currency was, when it was converted. */
   converted: string | null;
 }) {
-  if (!gmail && !statement && bills === 0 && !converted) return null;
+  if (!gmail && bills === 0 && !converted) return null;
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
       {converted ? (
@@ -2077,9 +2070,6 @@ function RowMarks({
       ) : null}
       {gmail ? (
         <Mail aria-label="Imported from Gmail" className="size-3.5" />
-      ) : null}
-      {statement ? (
-        <FileText aria-label="Added from a statement" className="size-3.5" />
       ) : null}
       {bills > 0 ? (
         <span
