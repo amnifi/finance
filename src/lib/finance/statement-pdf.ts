@@ -46,7 +46,7 @@ const MAX_SLANT = 0.1;
 const AMOUNTS =
   /(?<=^| )[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:-| ?(?:\((?:Cr|Dr)\)|(?:Cr|Dr)\.?))?(?= |$)/gi;
 
-export type PdfLine = { page: number; text: string };
+export type PdfLine = { page: number; text: string; items?: PdfItem[] };
 
 export type PdfRead =
   | { ok: true; lines: PdfLine[] }
@@ -60,7 +60,8 @@ export type PdfRead =
         | "unreadable";
     };
 
-type Item = {
+export type PdfItem = {
+  font: string;
   str: string;
   x: number;
   y: number;
@@ -79,7 +80,7 @@ type Segment = { str: string; column: number };
  */
 function joiner(
   tail: string,
-  next: Item,
+  next: PdfItem,
   gap: number,
   spaced: boolean,
 ): string | null {
@@ -135,10 +136,10 @@ function segments(run: { str: string; x: number; right: number }): Segment[] {
   return found.reverse();
 }
 
-function renderLine(items: Item[]): string {
+function renderLine(items: PdfItem[]): string {
   const runs: { str: string; tail: string; x: number; right: number }[] = [];
   let spaced = false;
-  let previous: Item | undefined;
+  let previous: PdfItem | undefined;
   for (const item of [...items].sort((a, b) => a.x - b.x)) {
     if (!item.str.trim()) {
       spaced = true;
@@ -178,8 +179,8 @@ function renderLine(items: Item[]): string {
 }
 
 /** One page's items in rows, top to bottom; `y` grows downwards. */
-function toRows(items: Item[]): Item[][] {
-  const rows: Item[][] = [];
+function toRows(items: PdfItem[]): PdfItem[][] {
+  const rows: PdfItem[][] = [];
   for (const item of [...items].sort((a, b) => a.y - b.y)) {
     const row = rows.at(-1);
     if (row && item.y - row[0].y <= BASELINE_SLACK) row.push(item);
@@ -213,6 +214,8 @@ export async function readPdf(
     pdf = await getDocumentProxy(new Uint8Array(bytes), {
       password: password ?? undefined,
       verbosity: 0,
+      // Needed to distinguish custom digit fonts from invisible search text.
+      fontExtraProperties: true,
     });
     if (pdf.numPages > MAX_PAGES) return { ok: false, reason: "too_large" };
 
@@ -225,7 +228,7 @@ export async function readPdf(
       // The viewport turns a rotated page the way it is read.
       const viewport = page.getViewport({ scale: 1 });
       const [a, b, c, d] = viewport.transform;
-      const items: Item[] = [];
+      const items: PdfItem[] = [];
       // Streamed, so the caps stop the reading rather than judge it after.
       const reader = page.streamTextContent().getReader();
       for (;;) {
@@ -249,11 +252,26 @@ export async function readPdf(
           const [x, y] = viewport.convertToViewportPoint(e, f);
           items.push({
             str: item.str,
+            font: item.fontName,
             x: finite(x),
             y: finite(y),
             width: finite(item.width),
             height: finite(item.height),
           });
+        }
+      }
+      // Resolve embedded font names only on pages with a layered card table.
+      // Keep the original runs for spatial validation, never in the AI prompt.
+      const layered =
+        items.some((i) => /transaction details/i.test(i.str)) &&
+        items.some((i) => /SerNo/i.test(i.str));
+      if (layered) {
+        await page.getOperatorList();
+        for (const item of items) {
+          const font = page.commonObjs.has(item.font)
+            ? page.commonObjs.get(item.font)
+            : null;
+          item.font = font?.name ?? "";
         }
       }
       for (const row of toRows(items)) {
@@ -262,7 +280,7 @@ export async function readPdf(
         if (!text) continue;
         lineChars += text.length;
         if (lineChars > MAX_CHARS) return { ok: false, reason: "too_large" };
-        lines.push({ page: number, text });
+        lines.push({ page: number, text, ...(layered && { items: row }) });
       }
     }
     return lines.length
