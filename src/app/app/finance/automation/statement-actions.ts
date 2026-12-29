@@ -1000,6 +1000,13 @@ export async function fixStatementEntry(
     | {
         statementId: string;
         transactionId: string;
+        action: "merge_fuel";
+        version: string;
+        lineIds: string[];
+      }
+    | {
+        statementId: string;
+        transactionId: string;
         action: FixAction;
         lineIds: string[];
       }
@@ -1037,7 +1044,12 @@ export async function fixStatementEntry(
         action === "keep",
       );
       if (problem) return refuse(problem);
-    } else if (FIXES.includes(action)) {
+    } else if (action === "merge_fuel" || FIXES.includes(action)) {
+      if (
+        action === "merge_fuel" &&
+        (!isText(input.version) || input.lineIds?.length !== 1)
+      )
+        return refuse(BAD_REQUEST);
       const lineIds = "lineIds" in input ? input.lineIds : null;
       if (!Array.isArray(lineIds) || !lineIds.every(isText)) {
         return refuse(BAD_REQUEST);
@@ -1045,7 +1057,8 @@ export async function fixStatementEntry(
       const fixed = await applyFix(ctx.ownerId, {
         statementId,
         transactionId,
-        action: action as FixAction,
+        action: action as FixAction | "merge_fuel",
+        version: action === "merge_fuel" ? input.version : undefined,
         lineIds,
       });
       if (!fixed.ok) return refuse(fixed.error);

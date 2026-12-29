@@ -24,6 +24,7 @@ import {
   type FixLine,
   planFix,
 } from "./statement-fix";
+import { fuelPairs } from "./statement-fuel";
 import { compareStatement, loadHolds } from "./statement-importer";
 
 /**
@@ -89,7 +90,8 @@ export async function applyFix(
   input: {
     statementId: string;
     transactionId: string;
-    action: FixAction;
+    action: FixAction | "merge_fuel";
+    version?: string;
     lineIds: string[];
   },
 ): Promise<FixResult> {
@@ -104,7 +106,14 @@ export async function applyFix(
   }
   try {
     return await db.transaction((tx) =>
-      fix(tx, ownerId, { statementId, transactionId, action, lineIds }),
+      fix(tx, ownerId, {
+        statementId,
+        transactionId,
+        action,
+        lineIds,
+        version: input.version,
+        books: compared.booksOnly,
+      }),
     );
   } catch (error) {
     if (error instanceof Undo) return refuse(error.message);
@@ -120,10 +129,14 @@ async function fix(
     transactionId,
     action,
     lineIds,
+    version,
+    books,
   }: {
+    books: string[];
     statementId: string;
     transactionId: string;
-    action: FixAction;
+    action: FixAction | "merge_fuel";
+    version?: string;
     lineIds: string[];
   },
 ): Promise<FixResult> {
@@ -200,23 +213,42 @@ async function fix(
     : [];
   const rowOf = (line: { transactionId: string | null }) =>
     added.find((row) => row.id === line.transactionId);
-  const plan = planFix(
-    action,
-    {
-      id: entry.id,
-      day: financeDayKey(entry.occurredAt),
-      direction,
-      amount: entry.amount,
-      currency: entry.currency,
-      type: entry.type,
-    },
-    chosen.map(
-      (line): FixLine => ({
-        ...line,
-        transactionStatus: rowOf(line)?.status ?? null,
-      }),
-    ),
-  );
+  const merging = action === "merge_fuel";
+  if (merging) {
+    const pair = (await fuelPairs(tx, ownerId, books, lines)).get(entry.id);
+    if (
+      !pair ||
+      pair.version !== version ||
+      chosen.length !== 1 ||
+      pair.lineId !== chosen[0].id ||
+      statement.keptTransactionIds.includes(entry.id)
+    ) {
+      return refuse(
+        "This fuel match changed. Open the statement again to review it.",
+      );
+    }
+    if (await inSettlement(tx, ownerId, [entry.id]))
+      return refuse("This fuel payment is part of a settlement.");
+  }
+  const plan = merging
+    ? { ok: true as const, change: { amount: chosen[0].amount } }
+    : planFix(
+        action,
+        {
+          id: entry.id,
+          day: financeDayKey(entry.occurredAt),
+          direction,
+          amount: entry.amount,
+          currency: entry.currency,
+          type: entry.type,
+        },
+        chosen.map(
+          (line): FixLine => ({
+            ...line,
+            transactionStatus: rowOf(line)?.status ?? null,
+          }),
+        ),
+      );
   if (!plan.ok) return plan;
   // Only a row the statement itself added may be replaced or confirmed here.
   if (added.some((row) => row.source !== "statement")) {
@@ -265,7 +297,10 @@ async function fix(
     };
   }
 
-  if (action === "correct" && Object.keys(plan.change).length > 0) {
+  if (
+    (merging || action === "correct") &&
+    Object.keys(plan.change).length > 0
+  ) {
     // Another account's statement may already agree with a transfer as it is.
     const [elsewhere] = await tx
       .select({ id: l.id })
@@ -278,9 +313,15 @@ async function fix(
       );
     }
   }
-  for (const row of added) await absorb(tx, ownerId, entry.id, row);
+  for (const row of added) {
+    if (merging && row.status === "confirmed") {
+      await postToBalance(tx, ownerId, row, -1);
+      await settleChecks(tx, ownerId, row, null);
+    }
+    await absorb(tx, ownerId, entry.id, row);
+  }
   const now =
-    action === "correct"
+    merging || action === "correct"
       ? await rewrite(tx, ownerId, entry, plan.change)
       : entry;
   await hold(
@@ -317,9 +358,8 @@ async function hold(
 }
 
 /**
- * Deletes a waiting row the entry stands for. Its files, and any overlapping
- * statement's line for the same money, move to the entry. It never moved a
- * balance.
+ * Deletes a statement row the entry stands for. Its files, and any overlapping
+ * statement's line for the same money, move to the entry. The caller reverses any posting first.
  */
 async function absorb(
   tx: Tx,
