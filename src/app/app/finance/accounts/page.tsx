@@ -14,6 +14,7 @@ import {
   AccountsHero,
 } from "../_components/accounts-hero";
 import { AccountsToolbar, AccountsView } from "../_components/accounts-view";
+import { DashboardLauncher } from "../_components/dashboard-launcher";
 
 export const metadata: Metadata = {
   title: "Accounts",
@@ -87,6 +88,7 @@ export default async function FinanceAccountsPage() {
   return (
     <div className="space-y-6 sm:space-y-8">
       <PageHeader title="Accounts" />
+      <DashboardLauncher title="Card balances and bills" panels={["Cards"]} />
 
       <AccountsHero balances={accountBalances(data)} loadedAt={Date.now()} />
 

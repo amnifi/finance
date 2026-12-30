@@ -199,7 +199,7 @@ const OTHER_COLOR = "var(--muted-foreground)";
 /** Slices past this many fold into "Other": six colours stay told apart. */
 const MAX_SLICES = 6;
 
-function ChartBlock({
+export function ChartBlock({
   block,
   animate,
 }: {

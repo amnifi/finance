@@ -4,6 +4,7 @@ import {
   detectRecurring,
   type MerchantRow,
   smallSpendLeaks,
+  spendingPace,
   topMerchants,
 } from "./insights";
 
@@ -91,4 +92,20 @@ describe("merchants", () => {
     expect(chargedSince(rows, "alpha", "2026-09-05")?.day).toBe("2026-09-10");
     expect(chargedSince(rows, "alpha", "2026-09-11")).toBeNull();
   });
+});
+
+it("tracks running net spending through quiet days, income and refunds", () => {
+  const day = 86400000;
+  expect(
+    spendingPace(
+      [
+        { at: 1, categoryId: "food", direction: "debit", amount: 800 },
+        { at: day, categoryId: null, direction: "credit", amount: 9000 },
+        { at: 2 * day, categoryId: "food", direction: "credit", amount: 200 },
+      ],
+      [{ id: "food", kind: "expense", parentId: null }],
+      new Date(0),
+      4,
+    ),
+  ).toEqual([800, 800, 600, 600]);
 });

@@ -17,7 +17,7 @@ export const automationPage = z.object({
 });
 
 // Reduce the page before serialization so the assistant receives valid JSON.
-export function pageAutomation<T>(
+export function pageToolResult<T>(
   input: z.infer<typeof automationPage>,
   total: number,
   select: (start: number, end: number) => T,
@@ -33,7 +33,7 @@ export function pageAutomation<T>(
     if (JSON.stringify(page).length <= RESULT_MAX) return page;
     if (end <= start + 1)
       throw new ToolError(
-        "This item exceeds the response limit. Review it in Automation.",
+        "This item exceeds the response limit. Review it in the app.",
       );
     end--;
   }
@@ -62,11 +62,11 @@ export async function result<T>(action: Promise<ActionResult<T>>, ok: string) {
 
 export class ToolError extends Error {}
 
-export function tool<S extends z.ZodObject>(
+export function tool<S extends z.ZodObject, R>(
   definition: Omit<FinanceTool, "input" | "run"> & {
     input: S;
-    run: (input: z.infer<S>, ctx: ToolContext) => Promise<unknown>;
+    run: (input: z.infer<S>, ctx: ToolContext) => Promise<R>;
   },
-): FinanceTool {
-  return definition as unknown as FinanceTool;
+) {
+  return definition;
 }

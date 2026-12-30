@@ -89,7 +89,7 @@ export async function loadCategories(ownerId: string) {
     .select()
     .from(financeCategories)
     .where(eq(financeCategories.userId, ownerId))
-    .orderBy(asc(financeCategories.name));
+    .orderBy(asc(financeCategories.name), asc(financeCategories.id));
 }
 
 /** What one category holds, for the categories page and before a delete. */

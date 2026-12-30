@@ -8,7 +8,7 @@ import {
 import {
   automationPage,
   id,
-  pageAutomation,
+  pageToolResult,
   result,
   ToolError,
   tool,
@@ -27,7 +27,7 @@ export const AUTOMATION_TOOLS = [
     run: async (input, { ownerId }) => {
       const { imports, statements } = await automationSummary(ownerId);
       const { pending, ruleErrors } = statements;
-      return pageAutomation(
+      return pageToolResult(
         input,
         Math.max(pending.length, ruleErrors.length),
         (start, end) => ({

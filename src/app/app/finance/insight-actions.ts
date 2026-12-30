@@ -417,6 +417,13 @@ export async function decideSubscription(input: {
           eq(financeSubscriptions.merchantKey, key),
         ),
       );
+    await audit(
+      ctx.user.id,
+      ctx.ownerId,
+      "finance.subscription.undo",
+      "finance_subscription",
+      key,
+    );
     return done();
   }
   const label = input.label.trim().slice(0, 120) || key;

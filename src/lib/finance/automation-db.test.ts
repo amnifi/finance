@@ -1,60 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { POST } from "@/app/api/mcp/route";
 import { db } from "@/lib/db";
 import { appAccess } from "@/lib/db/schema/access";
 import { auditLogs } from "@/lib/db/schema/audit";
 import { user } from "@/lib/db/schema/auth";
 import { financeMailboxes, financeTransactions } from "@/lib/db/schema/finance";
 import { enqueueMailSync } from "./mail-queue";
+import { identity, rpc } from "./mcp-test-client";
 
-// Test the real MCP transport, registration, scopes and actions with a fixture caller.
-const identity = vi.hoisted(() => ({
-  sub: "",
-  scope: "finance:read finance:write",
-}));
-vi.mock("@better-auth/mcp", () => ({
-  requireMcpAuth:
-    (
-      _auth: unknown,
-      handle: (request: Request, claims: unknown) => Promise<Response>,
-    ) =>
-    (request: Request) =>
-      handle(request, identity),
-}));
-vi.mock("@/lib/auth", () => ({
-  auth: {},
-  mcpResource: "http://localhost:3000/api/mcp",
-}));
-vi.mock("@/lib/mcp-grant", () => ({ mcpGrantIsCurrent: async () => true }));
 vi.mock("./mail-queue", async (original) => ({
   ...(await original<typeof import("./mail-queue")>()),
   enqueueMailSync: vi.fn(),
 }));
 
-async function rpc(method: string, params: Record<string, unknown> = {}) {
-  const response = await POST(
-    new Request("http://localhost:3000/api/mcp", {
-      method: "POST",
-      headers: {
-        accept: "application/json, text/event-stream",
-        "content-type": "application/json",
-        "mcp-protocol-version": "2025-11-25",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    }),
-  );
-  const body = await response.text();
-  expect(response.status, body.slice(0, 350)).toBe(200);
-  const payload = JSON.parse(
-    body
-      .split("\n")
-      .find((s) => s.startsWith("data:"))
-      ?.slice(5) ?? body,
-  );
-  expect(payload.error).toBeUndefined();
-  return payload.result;
-}
 it("lists automation tools, reads only the caller's imports and audits their manual sync", async () => {
   const owner = randomUUID(),
     other = randomUUID();
