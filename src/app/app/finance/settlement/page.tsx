@@ -88,6 +88,7 @@ import {
   SweepUnspentButton,
 } from "../_components/cycle-controls";
 import { CycleMenu, RefreshChip } from "../_components/cycle-menu";
+import { DashboardLauncher } from "../_components/dashboard-launcher";
 import { cardBills } from "../_components/overview-accounts";
 import { SettlementBalances } from "../_components/settlement-balances";
 import { SettlementBoard } from "../_components/settlement-board";
@@ -607,6 +608,11 @@ export default async function FinanceSettlementPage({
       <h1 className="text-xl font-bold tracking-tight text-balance sm:text-2xl">
         {cycleTitle(prev, month)}
       </h1>
+      <DashboardLauncher
+        title="Settlement review"
+        panels={["Settlement", "Cards"]}
+        month={month}
+      />
       {controlsRow(
         <>
           <RefreshChip loadedAt={Date.now()} />

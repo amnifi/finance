@@ -47,6 +47,7 @@ import { parseAmountFilter, parseSort } from "@/lib/finance/sheet-query";
 import { clampPage, parseEnum, single } from "@/lib/list-query";
 import { getAiConfig, getBillUploadSettings } from "@/lib/settings/store";
 import { AutoCategorizeBar } from "../_components/auto-categorize";
+import { DashboardLauncher } from "../_components/dashboard-launcher";
 import { TransactionBalances } from "../_components/transaction-balances";
 import { TransactionReviewPanel } from "../_components/transaction-review";
 import { TransactionSheet } from "../_components/transaction-sheet";
@@ -283,6 +284,11 @@ export default async function FinanceTransactionsPage({
   return (
     <div className="group space-y-4 sm:space-y-6">
       <PageHeader title="Transactions" />
+      <DashboardLauncher
+        title="Search and record expenses"
+        panels={["Transactions", "Expense"]}
+        month={values.month}
+      />
 
       <TransactionsHero
         count={summary.count}

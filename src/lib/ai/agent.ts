@@ -47,6 +47,8 @@ export type AgentMessage =
        * turn, so a Claude turn is replayed from these, not rebuilt.
        */
       raw?: unknown[];
+      /** A form supplied the call. Its result completes the turn locally. */
+      dashboard?: boolean;
     }
   | { role: "tool"; results: AgentToolResult[] };
 

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { InlineAlert } from "@/components/ui/inline-alert";
 import { automationSummary } from "@/lib/finance/automation";
+import { DashboardLauncher } from "../_components/dashboard-launcher";
 import { MailOverview } from "../_components/mail-overview";
 import { MailHeader } from "../_components/mail-tabs";
 import { StatementCoverage } from "../_components/statement-coverage";
@@ -51,6 +52,10 @@ export default async function FinanceMailPage({
   return (
     <div className="space-y-5">
       <MailHeader />
+      <DashboardLauncher
+        title="Bank alert automation"
+        panels={["Automation"]}
+      />
 
       {errorCode ? (
         <InlineAlert tone="error">

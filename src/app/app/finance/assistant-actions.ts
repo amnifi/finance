@@ -40,7 +40,15 @@ import {
   INTERRUPTED_RESULT,
   SKIPPED_RESULT,
 } from "@/lib/finance/assistant-pending";
-import type { ToolContext } from "@/lib/finance/assistant-tools";
+import {
+  CATEGORY_INSTRUCTIONS,
+  type ToolContext,
+} from "@/lib/finance/assistant-tools";
+import {
+  type DashboardChange,
+  dashboardPrompt,
+  savedDashboardInstructions,
+} from "@/lib/finance/dashboard";
 import { FINANCE_TIME_ZONE, financeDayKey } from "@/lib/finance/model";
 import { consumeRateLimit } from "@/lib/rate-limit";
 import { normalizeModelId, parseAiProvider } from "@/lib/settings/ai";
@@ -117,6 +125,9 @@ function systemPrompt(reach: Reach, siteAdmin: boolean): string {
     `Today is ${today} (${FINANCE_TIME_ZONE}); a new transaction without a time is dated now. Read "last month", "yesterday" and similar against that. Amounts are rupees (INR) unless a record says otherwise.`,
     "Use the tools for every fact. Never guess an id: look it up with list_accounts, list_categories, search_transactions or get_settlement first. If a name matches more than one record, or the ask is ambiguous in a way that changes what gets written, ask one short question instead of guessing.",
     "Changes run only after the owner approves them in the app, so call the write tool directly with your best reading of the ask; don't ask 'shall I?' in text first. Batch related changes into as few calls as you can (tools taking ids accept up to 50). After a change, say in a sentence what was done; if the owner declined it, don't try again unless asked.",
+    savedDashboardInstructions,
+    CATEGORY_INSTRUCTIONS,
+    "Use get_insights for financial status, cash flow, spending pace and predicted repeating payments. Income less spending is a period total, not a bank balance. Other spending (wants) includes all spending not marked as a need, including unclassified expenses. Predictions are estimates. Marking a payment to cancel only records intent.",
     "A credit card's or loan's balance is what is owed: spending raises it, a payment lowers it. Cards on one statement share a bill, so read billBalance rather than either card's balance. A card bill payment is a bill_settlement from a bank account to the card, never spending. Moving money between own accounts is a transfer. A settlement's card bill line is type bill_settlement with toAccountId the card, never a payment (type transaction), which needs a category and would book the bill as spending; edit_settlement_item changes a line, rewriting its transaction too once it is paid.",
     "Ticking a settlement line (pay_settlement_item) never creates a second copy of a payment the bank's alert already imported: it links that imported transaction and turns it into the line's plan, and when the alert has not arrived yet the line is recorded and the alert merges into it later. get_settlement shows each line's link (pending, matched, waiting_for_alert, done_without_payment). If several imported payments fit, the answer lists candidates: ask the owner which, then call again with transactionId, or recordNew true. Undoing a matched line unlinks the bank's transaction back to review instead of deleting it. Mail imports file a payment to CRED, Slice or a card issuer as a bill_settlement to the card, and the card's own payment-received credit is paired with it, never counted as income or a refund. A new cycle also carries forward last cycle's bill and transfer lines marked repeats (the default; set repeats false on a one-off) that no recurring bill covers; budget lines always carry. Family money is a send-later line (a recurring bill can be one too: save_recurring_bill sendLater, so every month starts with it): a transfer from the paying account to the account it waits in; ticking it (pay_settlement_item, also in pay_settlement_items) records only the set-aside, and mark_settlement_item_sent marks it sent, optionally linking the later debits from that account. A bank alert for exactly the line's amount (to the paisa) links on a tick; any difference, even ₹0.01, up to ₹500 or 2%, is only a suggestion on the line (confirm with transactionId, or dismiss_settlement_match). A ticked line the bank alert never matched (waiting_for_alert, noBankAlert true after 3 days) can be fixed with find_bank_alerts (imported payments from the same account within 7 days, ignored ones too, nearest amount first) and link_bank_alert; a worker also re-matches such lines on its own. Cards sharing one limit and statement are one card bill line: paying any of them settles it, and a bank debit or credit on any of them pairs with it.",
     "A settlement template is a saved plan for a whole cycle. save_settlement_template keeps a started cycle's lines; start_settlement with a templateId starts a cycle from one, and apply_settlement_template fills a running cycle, adding what is missing or, with replace, swapping every unpaid line.",
@@ -132,6 +143,7 @@ function systemPrompt(reach: Reach, siteAdmin: boolean): string {
     ...(reach.web ? [WEB_SEARCH_PROMPT] : []),
     ...(reach.webOff ? [WEB_SEARCH_OFF_PROMPT] : []),
     ASSISTANT_BLOCKS_PROMPT,
+    dashboardPrompt,
   ].join("\n\n");
 }
 
@@ -413,7 +425,9 @@ export async function resolveAssistantCalls(
   }
   // Checked before anything runs, so a model that is gone runs no changes.
   const choice = asked === undefined ? storedChoice(chat) : asked;
-  const target = await modelFor(choice);
+  const last = chat.history.at(-1);
+  const dashboard = last?.role === "assistant" && last.dashboard;
+  const target = dashboard ? null : await modelFor(choice);
   if (typeof target === "string") return { ok: false, error: target };
 
   // Claimed before anything runs: a second tab approving the same changes
@@ -434,7 +448,9 @@ export async function resolveAssistantCalls(
   const approved = new Set(
     (Array.isArray(approvedIds) ? approvedIds : []).map(String),
   );
-  const reach = await reachFor(options);
+  const reach = dashboard
+    ? { web: null, webOff: false }
+    : await reachFor(options);
   const history: AgentMessage[] = [
     ...chat.history,
     {
@@ -442,6 +458,36 @@ export async function resolveAssistantCalls(
       results: await runCalls(open, started.ctx, approved, reach),
     },
   ];
+  if (dashboard) {
+    const turn = history.at(-1);
+    const result = turn?.role === "tool" ? turn.results[0] : null;
+    let text = "Check the result above.";
+    if (result?.error)
+      text =
+        result.content === DECLINED
+          ? "Change declined."
+          : "The change could not be completed. Check the details above.";
+    else if (result) {
+      // Large tool results may be truncated. Always release the chat hold.
+      let answer: { message?: string; data?: Record<string, string | number> };
+      try {
+        answer = JSON.parse(result.content);
+      } catch {
+        answer = {
+          message:
+            "The result was shortened. Check the details above before retrying.",
+        };
+      }
+      text = answer.message ?? "Check the result above.";
+      if (result.name === "pay_settlement_items" && answer.data) {
+        const { paid, matched, waiting, done, skipped } = answer.data;
+        text = `Recorded ${paid} payments (including ${matched} matched and ${waiting} awaiting alerts). Marked ${done} done without a payment. Skipped ${skipped}.`;
+      }
+      if (result.name === "save_dashboard" && answer.data?.id)
+        text += ` [Open dashboard](/app/finance/assistant/${answer.data.id})`;
+    }
+    history.push({ role: "assistant", text, calls: [] });
+  }
   // What ran is on record before the model is asked again, and the save
   // that records it lets the chat go.
   const version = await saveChat(started.owner, chat.id, claimed, {
@@ -449,6 +495,11 @@ export async function resolveAssistantCalls(
     pending: null,
   });
   if (version === null) return { ok: false, error: MOVED_ON };
+  if (dashboard)
+    return {
+      ok: true,
+      data: { chatId: chat.id, state: { history, pending: null } },
+    };
   return carryOn(started, chat.id, version, history, target, reach);
 }
 
@@ -483,4 +534,66 @@ export async function deleteAssistantChat(
   if (!started.ok) return started;
   await deleteChat(started.owner, String(chatId));
   return { ok: true };
+}
+
+/** Queue the exact fields the owner reviewed. Only resolveAssistantCalls executes writes. */
+export async function previewDashboardChange(
+  chatId: string | null,
+  change: DashboardChange,
+  model: AssistantModelChoice | null,
+): Promise<ActionResult<AssistantReply>> {
+  const started = await begin(true);
+  if (!started.ok) return started;
+  const choice = readChoice(model);
+  if (choice === "invalid") return { ok: false, error: GONE_MODEL };
+  if (
+    ![
+      "save_transaction",
+      "pay_settlement_item",
+      "pay_settlement_items",
+      "save_mail_query",
+      "save_dashboard",
+    ].includes(change?.name)
+  )
+    return { ok: false, error: "Unknown dashboard action." };
+  const tool = findAnyTool(change.name);
+  const parsed = tool?.input.safeParse(change.input);
+  if (!tool?.write || !parsed?.success)
+    return { ok: false, error: "Check the fields and try again." };
+  const text = `Review before approval — ${tool.title}`;
+  const chat = chatId
+    ? await loadChat(started.owner, String(chatId))
+    : await createChat(started.owner, text, choice);
+  if (!chat || running(chat) || openCalls(chat.history))
+    return { ok: false, error: MOVED_ON };
+  if (chat.history.length + 3 > HISTORY_MAX)
+    return { ok: false, error: "This chat is full. Start a new one." };
+  const call = {
+    id: `call_${crypto.randomUUID().replaceAll("-", "")}`,
+    name: tool.name,
+    input: parsed.data,
+  };
+  const state: AssistantState = {
+    history: [
+      ...chat.history,
+      { role: "user", text },
+      { role: "assistant", text: "", calls: [call], dashboard: true },
+    ],
+    pending: [
+      {
+        id: call.id,
+        ...(await describeAssistantCall(
+          call.name,
+          call.input,
+          started.owner.ownerId,
+        )),
+      },
+    ],
+  };
+  if (
+    (await saveChat(started.owner, chat.id, chat.version, state, choice)) ===
+    null
+  )
+    return { ok: false, error: MOVED_ON };
+  return { ok: true, data: { chatId: chat.id, state } };
 }

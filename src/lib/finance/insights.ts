@@ -1,3 +1,4 @@
+import { type CategoryNodeLike, cycleTotals, type SpendRow } from "./budget";
 import { dayInMonth } from "./cards";
 import { transactionKey } from "./categorize";
 import { addDays, daysBetween, shiftMonth } from "./cycle";
@@ -206,4 +207,23 @@ export function chargedSince(
       .filter((row) => row.day >= since && transactionKey(row) === key)
       .sort((a, b) => b.day.localeCompare(a.day))[0] ?? null
   );
+}
+
+/** Cumulative net spending in elapsed 24-hour intervals from the cycle start. */
+export function spendingPace(
+  rows: readonly (SpendRow & { at: number })[],
+  nodes: readonly CategoryNodeLike[],
+  start: Date,
+  days: number,
+) {
+  const buckets = Array.from({ length: days }, (): SpendRow[] => []);
+  for (const row of rows) {
+    const index = Math.floor((row.at - start.getTime()) / 86_400_000);
+    buckets[Math.min(days - 1, index)]?.push(row);
+  }
+  let spent = 0;
+  return buckets.map((bucket) => {
+    spent += cycleTotals(bucket, nodes).spending;
+    return spent;
+  });
 }

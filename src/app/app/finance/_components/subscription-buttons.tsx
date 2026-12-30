@@ -33,7 +33,7 @@ export function SubscriptionButtons({
           type: "success",
           title: `Marked ${label} to cancel`,
           description:
-            "Cancel it with the provider too. A charge after today is flagged here.",
+            "Mark to cancel with the provider too. A charge after today is flagged here.",
         });
       }
     });
@@ -54,7 +54,7 @@ export function SubscriptionButtons({
           type="button"
           size="sm"
           variant="ghost"
-          className="gap-1.5 text-xs"
+          className="min-h-11 gap-1.5 text-xs"
           onClick={() => decide(null)}
         >
           <Undo2 />
@@ -68,7 +68,7 @@ export function SubscriptionButtons({
           type="button"
           size="sm"
           variant="outline"
-          className="gap-1 text-xs"
+          className="min-h-11 gap-1 text-xs"
           onClick={() => decide("keep")}
         >
           <Check />
@@ -78,11 +78,11 @@ export function SubscriptionButtons({
           type="button"
           size="sm"
           variant="outline"
-          className="gap-1 text-xs text-destructive"
+          className="min-h-11 gap-1 text-xs text-destructive"
           onClick={() => decide("cancel")}
         >
           <X />
-          Cancel it
+          Mark to cancel
         </Button>
       </div>
     );

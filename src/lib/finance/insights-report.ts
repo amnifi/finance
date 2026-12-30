@@ -7,7 +7,6 @@ import {
   loadPrefs,
   loadSubscriptionDecisions,
   rowsBetween,
-  today,
 } from "./analytics";
 import { cycleTotals, directSpend, topLevelSpend } from "./budget";
 import { cycleEnd, daysBetween, formatDay, monthLabel } from "./cycle";
@@ -16,6 +15,7 @@ import {
   chargedSince,
   detectRecurring,
   smallSpendLeaks,
+  spendingPace,
   topMerchants,
 } from "./insights";
 import { financeDayKey, formatMoney } from "./model";
@@ -50,7 +50,7 @@ export type Mover = {
 };
 
 export async function loadInsights(ownerId: string, now = new Date()) {
-  const on = today();
+  const on = financeDayKey(now);
   const [cycles, nodes, prefs, decisions, rows] = await Promise.all([
     loadCycles(ownerId),
     loadCategoryNodes(ownerId),
@@ -59,7 +59,7 @@ export async function loadInsights(ownerId: string, now = new Date()) {
     loadCycleRows(
       ownerId,
       new Date(now.getTime() - LOOKBACK_DAYS * DAY_MS),
-      null,
+      new Date(now.getTime() + 1),
     ),
   ]);
   const name = (id: string | null) =>
@@ -112,7 +112,7 @@ export async function loadInsights(ownerId: string, now = new Date()) {
     current.end?.getTime() ?? now.getTime(),
   );
   const elapsedMs = elapsed - current.start.getTime();
-  const samePoint = previous
+  const comparisonRows = previous
     ? rowsBetween(
         rows,
         previous.start,
@@ -124,8 +124,15 @@ export async function loadInsights(ownerId: string, now = new Date()) {
         ),
       )
     : null;
+  const samePoint = comparisonRows?.length ? comparisonRows : null;
   const day = Math.max(1, Math.ceil(elapsedMs / DAY_MS));
 
+  const categories = topLevelSpend(directSpend(currentRows, nodes), nodes);
+  const pace = spendingPace(currentRows, nodes, current.start, day);
+  const priorPace =
+    samePoint && previous
+      ? spendingPace(samePoint, nodes, previous.start, day)
+      : null;
   const totals = cycleTotals(currentRows, nodes);
   const totalsBefore = samePoint ? cycleTotals(samePoint, nodes) : null;
   const allMovers = samePoint
@@ -183,6 +190,10 @@ export async function loadInsights(ownerId: string, now = new Date()) {
   return {
     on,
     day,
+    categories,
+    pace,
+    priorPace,
+    dueTotal: dueSoon.reduce((sum, payment) => sum + payment.amount, 0),
     rows,
     nodes,
     name,
@@ -300,9 +311,16 @@ export function insightFacts(report: InsightsReport) {
   return {
     window: report.current.title,
     dayOfWindow: report.day,
-    comparedWith: report.previous
-      ? `${report.previous.title}, at the same point`
-      : null,
+    comparedWith:
+      report.totalsBefore && report.previous
+        ? `${report.previous.title}, at the same point`
+        : null,
+    netFlow: money(report.totals.saved),
+    estimatedRepeatsThroughNextWeek: money(report.dueTotal),
+    categories: report.categories.map((c) => ({
+      category: name(c.categoryId),
+      net: money(c.amount),
+    })),
     income: money(report.totals.income),
     spending: money(report.totals.spending),
     spendingSamePointBefore: report.totalsBefore
@@ -310,6 +328,8 @@ export function insightFacts(report: InsightsReport) {
       : null,
     needs: money(report.totals.needs),
     wants: money(report.totals.wants),
+    wantsDefinition:
+      "Other spending includes wants and expenses not marked as needs.",
     savingsRate:
       report.totals.savingsRate === null
         ? "no income recorded"

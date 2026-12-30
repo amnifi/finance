@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
@@ -36,6 +37,12 @@ import {
   READ_TOOL_NAMES,
   SKIPPED_RESULT,
 } from "@/lib/finance/assistant-pending";
+import {
+  type DashboardChange,
+  panel,
+  panelLabels,
+  parseDashboard,
+} from "@/lib/finance/dashboard";
 import { FINANCE_TIME_ZONE } from "@/lib/finance/model";
 import { WEB_SEARCH_TOOL } from "@/lib/settings/web-search";
 import { cn } from "@/lib/utils";
@@ -44,6 +51,7 @@ import {
   type AssistantState,
   deleteAssistantChat,
   listAssistantChats,
+  previewDashboardChange,
   resolveAssistantCalls,
   sendAssistantMessage,
 } from "../assistant-actions";
@@ -51,6 +59,9 @@ import { assistantBlockRenderer } from "./assistant-blocks";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantModelPicker } from "./assistant-model-picker";
 
+const FinanceDashboard = dynamic(() => import("./finance-dashboard"), {
+  ssr: false,
+});
 const BASE = "/app/finance/assistant";
 /** The viewer's last say on web search, kept between chats. */
 const WEB_SEARCH_PREF = "finance-assistant:web-search";
@@ -334,7 +345,9 @@ function AssistantChat({
       "(prefers-reduced-motion: reduce)",
     ).matches;
     end.current?.scrollIntoView({
-      behavior: reduce ? "auto" : "smooth",
+      // Finish positioning pending actions immediately, even when a previous
+      // scroll is still animating as the model returns the approval list.
+      behavior: pendingCount || reduce ? "instant" : "smooth",
       block: "end",
     });
   }, [historyLength, pendingCount, busy]);
@@ -372,6 +385,16 @@ function AssistantChat({
     });
   }
 
+  function preview(change: DashboardChange) {
+    if (busy || pendingCount) return;
+    startBusy(async () => {
+      apply(await previewDashboardChange(chatId, change, model));
+    });
+  }
+  const review = busy || pendingCount ? undefined : preview;
+  const [quick, setQuick] = useState<(typeof panel.options)[number] | null>(
+    null,
+  );
   function resolve(approved: string[]) {
     if (busy || !chatId) return;
     setFailure(null);
@@ -434,27 +457,57 @@ function AssistantChat({
         className="relative flex-1 space-y-4 overflow-y-auto bg-background p-3 sm:p-4"
         aria-busy={busy}
       >
-        {empty && ready ? (
+        {empty ? (
           <div className="space-y-3 p-1 sm:p-2">
             <p className="text-xl font-semibold tracking-tight sm:text-2xl">
               What would you like to know?
             </p>
-            <p className="text-sm text-muted-foreground text-pretty">
-              Try one of these:
-            </p>
-            <ul className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-              {SUGGESTIONS.map((suggestion) => (
-                <li key={suggestion}>
-                  <button
-                    type="button"
-                    className="min-h-11 w-full rounded-xl border border-border bg-card px-3 py-2 text-left text-sm shadow-soft transition-colors hover:bg-muted sm:w-auto"
-                    onClick={() => send(suggestion)}
-                  >
-                    {suggestion}
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <label className="block text-sm">
+              Open a live dashboard
+              <select
+                className="mt-1 min-h-11 w-full rounded-lg border bg-card px-3"
+                value={quick ?? ""}
+                onChange={(event) =>
+                  setQuick(panel.safeParse(event.target.value).data ?? null)
+                }
+              >
+                <option value="">Choose a view</option>
+                {panel.options.map((name) => (
+                  <option key={name} value={name}>
+                    {panelLabels[name]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {quick ? (
+              <FinanceDashboard
+                key={quick}
+                layout={{ title: panelLabels[quick], panels: [quick] }}
+                active
+                preview={review}
+                revision={0}
+              />
+            ) : null}
+            {ready ? (
+              <>
+                <p className="text-sm text-muted-foreground text-pretty">
+                  Try one of these:
+                </p>
+                <ul className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                  {SUGGESTIONS.map((suggestion) => (
+                    <li key={suggestion}>
+                      <button
+                        type="button"
+                        className="min-h-11 w-full rounded-xl border border-border bg-card px-3 py-2 text-left text-sm shadow-soft transition-colors hover:bg-muted sm:w-auto"
+                        onClick={() => send(suggestion)}
+                      >
+                        {suggestion}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
           </div>
         ) : null}
 
@@ -464,6 +517,9 @@ function AssistantChat({
             // biome-ignore lint/suspicious/noArrayIndexKey: append-only list
             key={index}
             entry={entry}
+            preview={review}
+            active={index === lastIndex}
+            revision={historyLength}
             results={results}
             pending={index === lastIndex ? pendingById : null}
             decisions={decisions}
@@ -483,7 +539,7 @@ function AssistantChat({
               <Button
                 type="button"
                 variant="outline"
-                className="flex-1 sm:flex-none"
+                className="min-h-11 flex-1 sm:flex-none"
                 onClick={() =>
                   decide(
                     undecided.map((p) => p.id),
@@ -495,7 +551,7 @@ function AssistantChat({
               </Button>
               <Button
                 type="button"
-                className="flex-1 sm:flex-none"
+                className="min-h-11 flex-1 sm:flex-none"
                 onClick={() =>
                   decide(
                     undecided.map((p) => p.id),
@@ -639,6 +695,9 @@ function callStatus(
 }
 
 function Entry({
+  preview,
+  active,
+  revision,
   entry,
   results,
   pending,
@@ -647,6 +706,9 @@ function Entry({
   fresh,
   running,
 }: {
+  preview?: (change: DashboardChange) => void;
+  active: boolean;
+  revision: number;
   entry: AgentMessage;
   results: Map<string, AgentToolResult>;
   /** The changes waiting on this turn; only the last turn has any. */
@@ -696,7 +758,19 @@ function Entry({
           <Markdown
             className="text-sm leading-relaxed"
             revealWords={fresh}
-            renderBlock={assistantBlockRenderer(fresh)}
+            renderBlock={(lang, source) => {
+              if (lang !== "ui-dashboard")
+                return assistantBlockRenderer(fresh)(lang, source);
+              const layout = parseDashboard(source);
+              return layout ? (
+                <FinanceDashboard
+                  layout={layout}
+                  active={active}
+                  preview={preview}
+                  revision={revision}
+                />
+              ) : null;
+            }}
           >
             {entry.text.trim()}
           </Markdown>
@@ -812,7 +886,7 @@ function ToolSteps({
                       <Button
                         type="button"
                         variant="outline"
-                        className="flex-1 gap-1.5 sm:flex-none"
+                        className="min-h-11 flex-1 gap-1.5 sm:flex-none"
                         onClick={() => onReject(call.id)}
                       >
                         <X aria-hidden="true" className="size-4" />
@@ -820,7 +894,7 @@ function ToolSteps({
                       </Button>
                       <Button
                         type="button"
-                        className="flex-1 gap-1.5 sm:flex-none"
+                        className="min-h-11 flex-1 gap-1.5 sm:flex-none"
                         onClick={() => onApprove(call.id)}
                       >
                         <Check aria-hidden="true" className="size-4" />

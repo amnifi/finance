@@ -227,6 +227,13 @@
     /* Pressed states come from each control's own :active style. */
     -webkit-tap-highlight-color: transparent;
   }
+  /* Keep scrollIntoView and keyboard focus above the fixed phone tabs. */
+  html:has(.pb-safe-nav) {
+    scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+    @variant md {
+      scroll-padding-bottom: 0;
+    }
+  }
   a {
     text-underline-offset: 0.2em;
   }

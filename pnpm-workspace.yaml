@@ -4,8 +4,12 @@ overrides:
   '@serwist/turbopack>semver': ^7.8.6
   vite: ^8.3.7
 allowBuilds:
+  '@openuidev/lang-core': false
   '@swc/core': false
   esbuild: true
   msgpackr-extract: false
   sharp: false
   unrs-resolver: false
+minimumReleaseAgeExclude:
+  - '@openuidev/lang-core@1.4.3'
+  - '@openuidev/react-lang@1.4.3'

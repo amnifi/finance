@@ -18,6 +18,7 @@ import {
 import { ACCOUNT_TYPE_LABEL, formatMoney } from "@/lib/finance/model";
 import { loadCategories } from "@/lib/finance/queries";
 import { single } from "@/lib/list-query";
+import { DashboardLauncher } from "../_components/dashboard-launcher";
 import { AddFamilySpend } from "./_components/family-spend-forms";
 import { MonthNav } from "./_components/month-nav";
 import { AwaitingApproval, MySubmissions } from "./_components/pending-spends";
@@ -169,6 +170,11 @@ export default async function FamilyOverviewPage({
             ) : null}
           </>
         }
+      />
+      <DashboardLauncher
+        title="Your spending by visibility"
+        panels={["Family"]}
+        month={month}
       />
 
       {awaiting.data.length > 0 || mine.data.length > 0 ? (

@@ -140,6 +140,7 @@ import type { PendingDetail } from "./assistant-pending";
 import {
   id,
   month,
+  pageToolResult,
   RESULT_MAX,
   result,
   ToolError,
@@ -147,7 +148,9 @@ import {
   toRupees,
 } from "./assistant-tool-kit";
 import { AUTOMATION_TOOLS } from "./automation-tools";
+import { DASHBOARD_TOOLS } from "./dashboard-tools";
 import { DISCOVERY_TOOLS } from "./discovery-tools";
+import { INSIGHT_TOOLS } from "./insight-tools";
 import { COVERAGE_TOOLS } from "./statement-coverage-tools";
 import { STATEMENT_TOOLS, statementCardNames } from "./statement-tools";
 
@@ -396,14 +399,28 @@ async function categoryList(ownerId: string) {
   return { categories, path };
 }
 
+export const CATEGORY_INSTRUCTIONS =
+  "Use list_categories with query to find a category by part of its path. For a full list or an unresolved match, keep the same filters and pass nextOffset as offset while more is true. Do not infer a category is absent from a partial list.";
+
 const listCategories = tool({
   name: "list_categories",
   title: "Read categories",
   description:
-    "Every expense and income category with its id, kind, parent and full path, needWant (expense only: need, want, or auto = follows its parent), plus what is filed directly in it (not its subcategories): monthSpend this calendar month in rupees (expense: money out less refunds; income: money in), transactionCount all-time, ruleCount merchant rules, and recurringBillCount / settlementLineCount / templateLineCount for the bills and plans using it. Call this before filing a transaction, planning a budget line or deleting a category. uncategorisedCount is how many day-to-day transactions have no category.",
-  input: z.object({}),
+    "A page of expense and income categories. Each includes its id, kind, parent, full path, needWant (expense only: need, want, or auto = follows its parent), plus what is filed directly in it (not its subcategories): monthSpend this calendar month in rupees (expense: money out less refunds; income: money in), transactionCount all-time, ruleCount merchant rules, and recurringBillCount / settlementLineCount / templateLineCount for the bills and plans using it. Call this before filing a transaction, planning a budget line or deleting a category. uncategorisedCount is how many day-to-day transactions have no category. Filter by query (case-insensitive substring of full path) or kind. When more is true, use nextOffset as offset with the same filters.",
+  input: z.object({
+    query: z.string().trim().min(1).max(100).optional(),
+    kind: z.enum(["expense", "income"]).optional(),
+    offset: z.number().int().nonnegative().optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(50)
+      .optional()
+      .describe("Up to 40 by default. Large pages may return fewer rows."),
+  }),
   write: false,
-  run: async (_input, { ownerId }) => {
+  run: async (input, { ownerId }) => {
     const [{ categories, path }, usage, uncategorisedCount] = await Promise.all(
       [
         categoryList(ownerId),
@@ -412,33 +429,44 @@ const listCategories = tool({
       ],
     );
     const byId = new Map(usage.map((u) => [u.categoryId, u]));
-    return {
-      uncategorisedCount,
-      categories: categories.map((c) => {
-        const u = byId.get(c.id);
-        return {
-          id: c.id,
-          name: c.name,
-          path: path(c.id),
-          kind: c.kind,
-          parentId: c.parentId,
-          needWant:
-            c.kind !== "expense"
-              ? null
-              : c.essential === null
-                ? "auto"
-                : c.essential
-                  ? "need"
-                  : "want",
-          monthSpend: toRupees(u?.monthSpendMinor ?? 0),
-          transactionCount: u?.txnCount ?? 0,
-          ruleCount: u?.ruleCount ?? 0,
-          recurringBillCount: u?.recurringBillCount ?? 0,
-          settlementLineCount: u?.settlementItemCount ?? 0,
-          templateLineCount: u?.templateItemCount ?? 0,
-        };
+    const query = input.query?.toLowerCase();
+    const matches = categories.filter(
+      (c) =>
+        (!input.kind || c.kind === input.kind) &&
+        (!query || path(c.id).toLowerCase().includes(query)),
+    );
+    return pageToolResult(
+      { ...input, limit: input.limit ?? 40 },
+      matches.length,
+      (start, end) => ({
+        uncategorisedCount,
+        total: matches.length,
+        categories: matches.slice(start, end).map((c) => {
+          const u = byId.get(c.id);
+          return {
+            id: c.id,
+            name: c.name,
+            path: path(c.id),
+            kind: c.kind,
+            parentId: c.parentId,
+            needWant:
+              c.kind !== "expense"
+                ? null
+                : c.essential === null
+                  ? "auto"
+                  : c.essential
+                    ? "need"
+                    : "want",
+            monthSpend: toRupees(u?.monthSpendMinor ?? 0),
+            transactionCount: u?.txnCount ?? 0,
+            ruleCount: u?.ruleCount ?? 0,
+            recurringBillCount: u?.recurringBillCount ?? 0,
+            settlementLineCount: u?.settlementItemCount ?? 0,
+            templateLineCount: u?.templateItemCount ?? 0,
+          };
+        }),
       }),
-    };
+    );
   },
 });
 
@@ -2239,6 +2267,8 @@ export const FINANCE_TOOLS: FinanceTool[] = [
   searchTransactions,
   spendingByCategory,
   getSettlement,
+  ...INSIGHT_TOOLS,
+  ...DASHBOARD_TOOLS,
   listRecurringBills,
   listSettlementTemplates,
   listMailQueriesTool,
@@ -2416,12 +2446,34 @@ export async function describeCall(
       names.set(m.userId, m.name);
     }
   }
+  const settlementIds =
+    name === "pay_settlement_item" && typeof input.id === "string"
+      ? [input.id]
+      : name === "pay_settlement_items" && Array.isArray(input.ids)
+        ? input.ids.filter((v): v is string => typeof v === "string")
+        : [];
+  if (settlementIds.length) {
+    const t = financeSettlementItems;
+    const rows = await db
+      .select({ id: t.id, name: t.name, amount: t.amount })
+      .from(t)
+      .where(and(eq(t.userId, ownerId), inArray(t.id, settlementIds)));
+    for (const row of rows)
+      names.set(
+        row.id,
+        row.name +
+          (row.amount == null ? "" : ` · ₹${amountInputValue(row.amount)}`),
+      );
+  }
   const transactionIds = [
-    ...(Array.isArray(input.ids) ? input.ids : []),
+    ...(name !== "pay_settlement_items" && Array.isArray(input.ids)
+      ? input.ids
+      : []),
     ...(found?.name.includes("transaction") && typeof input.id === "string"
       ? [input.id]
       : []),
-    ...(name === "get_import_email" ||
+    ...(name === "pay_settlement_item" ||
+    name === "get_import_email" ||
     name === "resolve_statement_line" ||
     name === "fix_statement_entry"
       ? [input.transactionId]
@@ -2495,3 +2547,13 @@ export function labelFor(key: string): string {
     .toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+export const dashboardReads = {
+  listAccounts,
+  categoryList,
+  searchTransactions,
+  getSettlement,
+  spendingByCategory,
+  listCardBills,
+  listMailQueriesTool,
+};

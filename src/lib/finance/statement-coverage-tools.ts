@@ -1,4 +1,4 @@
-import { automationPage, pageAutomation, tool } from "./assistant-tool-kit";
+import { automationPage, pageToolResult, tool } from "./assistant-tool-kit";
 import type { FinanceTool } from "./assistant-tools";
 import { getStatementCoverage } from "./statement-coverage-data";
 
@@ -11,7 +11,7 @@ const coverage = tool({
   write: false,
   run: async (input, { ownerId }) => {
     const items = await getStatementCoverage(ownerId);
-    return pageAutomation(input, items.length, (start, end) => ({
+    return pageToolResult(input, items.length, (start, end) => ({
       estimated: true,
       caveat:
         "Coverage uses statements received and checked in this app. Estimates cannot prove that a bank issued a statement or every mailbox was connected.",
