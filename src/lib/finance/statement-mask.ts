@@ -153,10 +153,11 @@ function lastGroup(line: string, groups: RegExpExecArray[], i: number): number {
 
   last = Math.max(last, shortRunEnd(groups, i, near));
 
-  // After a label, or with stars in it, any grouping is one number.
+  // Only the first group in a CHAIN can follow a label. Later groups
+  // follow digits or masks and separators, so skip rescanning their prefix.
   if (
     MASKED_GROUP.test(groups[i][0]) ||
-    ACCOUNT_LABEL.test(wordsBefore(line, groups[i].index))
+    (i === 0 && ACCOUNT_LABEL.test(wordsBefore(line, groups[i].index)))
   ) {
     let end = i;
     let size = length(i);
