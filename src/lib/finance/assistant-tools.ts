@@ -60,6 +60,10 @@ import {
   renameSettlementTemplate,
   saveSettlementTemplate,
 } from "@/app/app/finance/settlement-template-actions";
+import {
+  browseSettlementTransactions,
+  mapSettlementTransaction,
+} from "@/app/app/finance/settlement-transaction-actions";
 import type { ActionResult } from "@/lib/actions";
 import type { AgentToolSpec } from "@/lib/ai/agent";
 import { ACCESS_DENIED_ERROR } from "@/lib/app-access";
@@ -153,6 +157,7 @@ import { DISCOVERY_TOOLS } from "./discovery-tools";
 import { INSIGHT_TOOLS } from "./insight-tools";
 import { COVERAGE_TOOLS } from "./statement-coverage-tools";
 import { STATEMENT_TOOLS, statementCardNames } from "./statement-tools";
+import { browseFilters } from "./transaction-query";
 
 export { id, month, result, ToolError, tool } from "./assistant-tool-kit";
 
@@ -677,7 +682,7 @@ const getSettlement = tool({
   name: "get_settlement",
   title: "Read settlement",
   description:
-    "A month's settlement: the pay cycle it covers, its bills and transfers to pay, and its budget lines, each with whether it is paid. Each line also has link: pending (unpaid), matched (linked to the bank's own imported transaction), waiting_for_alert (ticked and recorded by the app; the bank's alert will merge into it when it is imported, so nothing is entered twice) or done_without_payment (ticked, no transaction). noBankAlert is true on a waiting_for_alert line ticked more than 3 days ago with no alert: the screen calls it 'Paid · no bank alert'; find_bank_alerts lists the imported payments it could be and link_bank_alert links the right one. transactionId is the linked transaction. repeats says whether a bill or transfer line starts the next cycle. A card bill line pays a whole statement: cards on one shared limit (coversAccounts lists every card on it) are one bill, and paying any one of them settles it. sendLater lines are family money: ticking one records the transfer that sets it aside (to toAccount), sentAt says when it was marked sent, sentTransactionIds are the later debits linked, and sendCandidates lists debits from toAccount since it was set aside that mark_settlement_item_sent can link. On an unpaid line suggestion, when present, is the one imported bank alert that looks like its payment (kind exact: a tick links it; near: only offered, differenceRupees says by how much); confirm it with pay_settlement_item transactionId, or reject it with dismiss_settlement_match. Without a month, lists which months have one.",
+    "A month's settlement: the pay cycle it covers, its bills and transfers to pay, and its budget lines, each with whether it is paid. Each line also has link: pending (unpaid), matched (linked to a confirmed payment), waiting_for_alert (ticked and recorded by the app; the bank's alert will merge into it when it is imported, so nothing is entered twice) or done_without_payment (ticked, no transaction). noBankAlert is true on a waiting_for_alert line ticked more than 3 days ago with no alert: the screen calls it 'Paid · no bank alert'; find_bank_alerts lists the imported payments it could be and link_bank_alert links the right one. transactionId is the linked transaction. repeats says whether a bill or transfer line starts the next cycle. A card bill line pays a whole statement: cards on one shared limit (coversAccounts lists every card on it) are one bill, and paying any one of them settles it. sendLater lines are family money: ticking one records the transfer that sets it aside (to toAccount), sentAt says when it was marked sent, sentTransactionIds are the later debits linked, and sendCandidates lists debits from toAccount since it was set aside that mark_settlement_item_sent can link. On an unpaid line suggestion, when present, is the one imported bank alert that looks like its payment (kind exact: a tick links it; near: only offered, differenceRupees says by how much); confirm it with pay_settlement_item transactionId, or reject it with dismiss_settlement_match. Without a month, lists which months have one.",
   input: z.object({ month: month.optional() }),
   write: false,
   run: async (input, { ownerId }) => {
@@ -2059,6 +2064,64 @@ const findBankAlertsTool = tool({
   },
 });
 
+const browseSettlementTool = tool({
+  name: "browse_settlement_transactions",
+  title: "Browse settlement transactions",
+  write: false,
+  description:
+    "For a waiting_for_alert line id from get_settlement, browse transactions including ignored, any date. Defaults to the bill’s exact posted amount and paying account. Pass an empty string for amount or account to clear that filter, or both for all transactions. Use account, to (destination) and category ids from list_accounts and list_categories. Month and cycle use YYYY-MM, from and until are inclusive days. Only rows with null reason can be linked. Use payment.id as paymentId to link or create.",
+  input: browseFilters.extend({
+    id,
+    offset: z.number().int().nonnegative().optional(),
+  }),
+  run: async ({ id, offset, ...filters }) => {
+    const answer = await browseSettlementTransactions(id, filters, offset, 10);
+    if (!answer.ok) throw new ToolError(answer.error);
+    const { payment, rows, more } = answer.data;
+    return {
+      payment: { ...payment, amount: toRupees(payment.amount) },
+      transactions: rows.map((r) => ({ ...r, amount: toRupees(r.amount) })),
+      nextOffset: more ? (offset ?? 0) + rows.length : null,
+    };
+  },
+});
+const linkSettlementTool = tool({
+  name: "link_settlement_transaction",
+  title: "Link settlement transaction",
+  write: true,
+  destructive: true,
+  description:
+    "Use a waiting line id, paymentId and eligible transactionId from browse_settlement_transactions. With the owner's confirmation, replace the recorded payment with this debit, confirm it and apply the line's category or destination. The selected amount and date win.",
+  input: z.object({ id, paymentId: id, transactionId: id }),
+  run: (input) =>
+    result(mapSettlementTransaction(form(input)), "Linked transaction."),
+});
+const createSettlementTool = tool({
+  name: "create_settlement_transaction",
+  title: "Create and link settlement transaction",
+  write: true,
+  destructive: true,
+  description:
+    "When no eligible debit exists, use the line id and paymentId from browse_settlement_transactions. Complete the recorded payment as a matched manual debit, preserving its account, category or destination and avoiding a double charge. The selected bill supplies the amount, payment time, description, payee, notes and any existing reference. Pass only overrides in rupees and local time.",
+  input: z.object({
+    id,
+    paymentId: id,
+    amount: rupees.positive().optional(),
+    at: wallClock.optional(),
+    description: z.string().min(1).max(80).optional(),
+    payee: z.string().max(80).optional(),
+    reference: z.string().max(80).optional(),
+    notes: z.string().max(500).optional(),
+  }),
+  run: (input) =>
+    result(
+      mapSettlementTransaction(
+        form({ ...input, amount: input.amount?.toString() }),
+      ),
+      "Created and linked transaction.",
+    ),
+});
+
 const linkBankAlertTool = tool({
   name: "link_bank_alert",
   title: "Link bank alert",
@@ -2077,7 +2140,7 @@ const undoSettlementItemTool = tool({
   name: "undo_settlement_item",
   title: "Undo paid",
   description:
-    "Undo a paid settlement line, which is pending again. A payment the tick recorded (link waiting_for_alert) is deleted and its balances restored. A payment matched to the bank's own imported transaction (link matched) is never deleted: it is unlinked and goes back to review as an uncategorised ordinary payment (not counted in balances until confirmed), and a card-side credit that was paired with it is reopened. A line ticked done without a payment just becomes pending.",
+    "Undo a paid settlement line, which is pending again. A payment the tick recorded (link waiting_for_alert) is deleted and its balances restored. A linked transaction (link matched) is never deleted: it is unlinked and goes back to review as an uncategorised ordinary payment (not counted in balances until confirmed), and a card-side credit that was paired with it is reopened. A line ticked done without a payment just becomes pending.",
   input: z.object({ id }),
   write: true,
   destructive: true,
@@ -2306,6 +2369,9 @@ export const FINANCE_TOOLS: FinanceTool[] = [
   editSettlementItemTool,
   paySettlementItemTool,
   findBankAlertsTool,
+  browseSettlementTool,
+  linkSettlementTool,
+  createSettlementTool,
   linkBankAlertTool,
   undoSettlementItemTool,
   paySettlementItemsTool,
@@ -2446,8 +2512,12 @@ export async function describeCall(
       names.set(m.userId, m.name);
     }
   }
+  const settlementTransaction =
+    name === "link_settlement_transaction" ||
+    name === "create_settlement_transaction";
   const settlementIds =
-    name === "pay_settlement_item" && typeof input.id === "string"
+    (name === "pay_settlement_item" || settlementTransaction) &&
+    typeof input.id === "string"
       ? [input.id]
       : name === "pay_settlement_items" && Array.isArray(input.ids)
         ? input.ids.filter((v): v is string => typeof v === "string")
@@ -2469,7 +2539,10 @@ export async function describeCall(
     ...(name !== "pay_settlement_items" && Array.isArray(input.ids)
       ? input.ids
       : []),
-    ...(found?.name.includes("transaction") && typeof input.id === "string"
+    ...(settlementTransaction ? [input.paymentId, input.transactionId] : []),
+    ...(!settlementTransaction &&
+    found?.name.includes("transaction") &&
+    typeof input.id === "string"
       ? [input.id]
       : []),
     ...(name === "pay_settlement_item" ||

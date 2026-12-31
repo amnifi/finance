@@ -40,6 +40,7 @@ import {
   SelectField,
   TextField,
 } from "./form-dialog";
+import { SettlementBrowser } from "./settlement-browser";
 import type { BudgetView, LineView } from "./settlement-types";
 import type { SettlementLookups } from "./settlement-view";
 
@@ -584,7 +585,7 @@ function UndoPanel({ line, onDone }: { line: LineView; onDone: () => void }) {
   const copy = {
     matched: {
       title: `Unlink ${line.name}?`,
-      body: "The bank alert stays in your transactions as Needs review, so nothing real is lost. This bill goes back to unpaid.",
+      body: "The transaction returns to Needs review without a category. This bill goes back to unpaid.",
       confirm: "Unlink & mark unpaid",
       done: `${line.name} unlinked and marked unpaid`,
     },
@@ -675,7 +676,7 @@ function Recon({ line }: { line: LineView }) {
           )}
         >
           {line.state === "matched"
-            ? "Matched bank alert"
+            ? "Matched transaction"
             : line.state === "waiting"
               ? "Waiting for the bank alert"
               : line.state === "noalert"
@@ -721,6 +722,7 @@ export function FindAlertButton({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"alerts" | "browse" | "create">("alerts");
   const [found, setFound] = useState<AlertChoice[] | null>(null);
   const [picked, setPicked] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -744,9 +746,12 @@ export function FindAlertButton({
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setMode("alerts");
+          setOpen(true);
+        }}
         className={cn(
-          "inline-flex h-11 items-center rounded-xl border border-border bg-card px-3.5 text-[13px] font-semibold outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/40 sm:h-9",
+          "inline-flex h-11 items-center rounded-xl border border-border bg-card px-3.5 text-[13px] font-semibold outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/40",
           className,
         )}
       >
@@ -756,95 +761,134 @@ export function FindAlertButton({
         open={open}
         onOpenChange={(next) => !next && !pending && setOpen(false)}
       >
-        <DialogContent className="rounded-2xl shadow-lift sm:max-w-md">
-          <DialogHeader className="pr-8">
-            <DialogTitle className="text-lg">Find the bank alert</DialogTitle>
-            <DialogDescription>
-              Imported payments from {line.accountName || "the same account"}{" "}
-              within a week of {line.settledLabel ?? "the tick"}, nearest to{" "}
-              {formatMoney(line.amount ?? 0)} first. Pick the one that is{" "}
-              {line.name}.
-            </DialogDescription>
-          </DialogHeader>
-          <fieldset
-            className="grid max-h-[50dvh] gap-2 overflow-y-auto"
-            disabled={pending}
-          >
-            <legend className="sr-only">
-              Bank alerts that could be {line.name}
-            </legend>
-            {error ? (
-              <p className="text-sm text-destructive">{error}</p>
-            ) : found === null ? (
-              <p className="text-sm text-muted-foreground">Looking...</p>
-            ) : found.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No imported payment from that account fits. If the alert never
-                arrives the line stays paid, and a later one still matches.
-              </p>
-            ) : (
-              found.map((c) => (
-                <label
-                  key={c.id}
-                  className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-border p-3 has-checked:border-primary has-checked:bg-primary/5"
+        <DialogContent
+          className={cn("shadow-lift", mode !== "alerts" && "md:max-w-2xl")}
+        >
+          {mode === "alerts" ? (
+            <>
+              <DialogHeader className="pr-8">
+                <DialogTitle className="text-lg">
+                  Find the bank alert
+                </DialogTitle>
+                <DialogDescription>
+                  Imported payments from{" "}
+                  {line.accountName || "the same account"} within a week of{" "}
+                  {line.settledLabel ?? "the tick"}, nearest to{" "}
+                  {formatMoney(line.amount ?? 0)} first. Pick the one that is{" "}
+                  {line.name}.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 flex-1"
+                  disabled={pending}
+                  onClick={() => setMode("browse")}
                 >
-                  <input
-                    type="radio"
-                    name={`alert-${line.id}`}
-                    value={c.id}
-                    checked={picked === c.id}
-                    onChange={() => setPicked(c.id)}
-                    className="mt-1 size-4 accent-current"
-                  />
-                  <span className="min-w-0 flex-1 text-sm">
-                    <span className="flex items-baseline justify-between gap-2">
-                      <span className="min-w-0 truncate font-medium">
-                        {c.counterparty ?? c.description}
+                  Browse transactions
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 flex-1"
+                  disabled={pending}
+                  onClick={() => setMode("create")}
+                >
+                  Create transaction
+                </Button>
+              </div>
+              <fieldset
+                className="grid max-h-[50dvh] gap-2 overflow-y-auto"
+                disabled={pending}
+              >
+                <legend className="sr-only">
+                  Bank alerts that could be {line.name}
+                </legend>
+                {error ? (
+                  <p className="text-sm text-destructive">{error}</p>
+                ) : found === null ? (
+                  <p className="text-sm text-muted-foreground">Looking...</p>
+                ) : found.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    No imported payment from that account fits. If the alert
+                    never arrives the line stays paid, and a later one still
+                    matches.
+                  </p>
+                ) : (
+                  found.map((c) => (
+                    <label
+                      key={c.id}
+                      className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-border p-3 has-checked:border-primary has-checked:bg-primary/5"
+                    >
+                      <input
+                        type="radio"
+                        name={`alert-${line.id}`}
+                        value={c.id}
+                        checked={picked === c.id}
+                        onChange={() => setPicked(c.id)}
+                        className="mt-1 size-4 accent-current"
+                      />
+                      <span className="min-w-0 flex-1 text-sm">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="min-w-0 truncate font-medium">
+                            {c.counterparty ?? c.description}
+                          </span>
+                          <b className="shrink-0 tabular-nums">
+                            {formatMoney(c.amount)}
+                          </b>
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {c.occurredAt.replace("T", " ")}
+                          {c.reference ? ` · Ref ${c.reference}` : ""}
+                          {c.difference !== 0
+                            ? ` · ${c.difference > 0 ? "+" : "-"}${formatMoney(Math.abs(c.difference))}`
+                            : " · exact"}
+                          {c.ignored ? " · ignored import" : ""}
+                        </span>
                       </span>
-                      <b className="shrink-0 tabular-nums">
-                        {formatMoney(c.amount)}
-                      </b>
-                    </span>
-                    <span className="block text-xs text-muted-foreground">
-                      {c.occurredAt.replace("T", " ")}
-                      {c.reference ? ` · Ref ${c.reference}` : ""}
-                      {c.difference !== 0
-                        ? ` · ${c.difference > 0 ? "+" : "-"}${formatMoney(Math.abs(c.difference))}`
-                        : " · exact"}
-                      {c.ignored ? " · ignored import" : ""}
-                    </span>
-                  </span>
-                </label>
-              ))
-            )}
-          </fieldset>
-          <DialogFooter>
-            <Button
-              type="button"
-              size="sm"
-              disabled={!picked || pending}
-              className="h-11 w-full gap-1.5 text-xs sm:h-8 sm:w-auto"
-              onClick={() =>
-                startTransition(async () => {
-                  const result = await linkBankAlert(line.id, picked);
-                  if (result.ok) {
-                    toast.add({
-                      type: "success",
-                      title: `${line.name} matched to the bank alert`,
-                    });
-                    setOpen(false);
-                  } else {
-                    setError(result.error);
+                    </label>
+                  ))
+                )}
+              </fieldset>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!picked || pending}
+                  className="h-11 w-full gap-1.5 text-xs sm:w-auto"
+                  onClick={() =>
+                    startTransition(async () => {
+                      const result = await linkBankAlert(line.id, picked);
+                      if (result.ok) {
+                        toast.add({
+                          type: "success",
+                          title: `${line.name} matched to the bank alert`,
+                        });
+                        setOpen(false);
+                      } else {
+                        setError(result.error);
+                      }
+                    })
                   }
-                })
-              }
-            >
-              {pending ? (
-                <LoaderCircle className="size-3.5 animate-spin" />
-              ) : null}
-              Link this alert
-            </Button>
-          </DialogFooter>
+                >
+                  {pending ? (
+                    <LoaderCircle className="size-3.5 animate-spin" />
+                  ) : null}
+                  Link this alert
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <SettlementBrowser
+              mode={mode}
+              setMode={setMode}
+              line={line}
+              pending={pending}
+              startTransition={startTransition}
+              close={() => setOpen(false)}
+            />
+          )}
         </DialogContent>
       </Dialog>
     </>

@@ -193,6 +193,10 @@ export type TransactionFilters = {
   categoryIds?: string[];
   /** Unset hides ignored transactions rather than showing every status. */
   status?: FinanceTransactionStatus;
+  includeIgnored?: boolean;
+  /** When matching a bill, compare the paying leg and its posted amount. */
+  paymentOnly?: boolean;
+  excludeTransactionId?: string;
   type?: FinanceTransactionType;
   direction?: FinanceTransactionDirection;
   /** How the row got here: typed in, read from bank mail, or a statement. */
@@ -242,14 +246,23 @@ function transactionWhere(ownerId: string, filters: TransactionFilters): SQL {
   const t = financeTransactions;
   const conditions: (SQL | undefined)[] = [
     eq(t.userId, ownerId),
-    filters.status ? eq(t.status, filters.status) : ne(t.status, "ignored"),
+    filters.excludeTransactionId
+      ? ne(t.id, filters.excludeTransactionId)
+      : undefined,
+    filters.status
+      ? eq(t.status, filters.status)
+      : filters.includeIgnored
+        ? undefined
+        : ne(t.status, "ignored"),
   ];
   if (filters.accountId) {
     conditions.push(
-      or(
-        eq(t.accountId, filters.accountId),
-        eq(t.settledAccountId, filters.accountId),
-      ),
+      filters.paymentOnly
+        ? eq(t.accountId, filters.accountId)
+        : or(
+            eq(t.accountId, filters.accountId),
+            eq(t.settledAccountId, filters.accountId),
+          ),
     );
   }
   if (filters.type) conditions.push(eq(t.type, filters.type));
@@ -286,7 +299,11 @@ function transactionWhere(ownerId: string, filters: TransactionFilters): SQL {
         filters.amountMin != null ? gte(column, filters.amountMin) : undefined,
         filters.amountMax != null ? lte(column, filters.amountMax) : undefined,
       );
-    conditions.push(or(within(t.amount), within(t.originalAmount)));
+    conditions.push(
+      filters.paymentOnly
+        ? within(t.amount)
+        : or(within(t.amount), within(t.originalAmount)),
+    );
   }
   if (filters.q) {
     const pattern = contains(filters.q);

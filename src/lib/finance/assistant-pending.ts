@@ -23,6 +23,7 @@ export const READ_TOOL_NAMES: readonly string[] = [
   "spending_by_category",
   "get_settlement",
   "find_bank_alerts",
+  "browse_settlement_transactions",
   "get_insights",
   "spending_by_scope",
   "list_dashboards",
