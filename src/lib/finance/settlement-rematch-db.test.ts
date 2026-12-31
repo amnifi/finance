@@ -22,11 +22,15 @@ import {
   newFinanceSettlementId,
   newFinanceTransactionId,
 } from "@/lib/ids";
-import { runTool } from "./assistant-tools";
+import { describeCall, runTool } from "./assistant-tools";
+import { identity, rpc } from "./mcp-test-client";
 import { lockPayments } from "./settlement-link";
 import { foldAlertIntoTick, rematchTickedLines } from "./settlement-rematch";
 
-vi.mock("@/lib/auth", () => ({ auth: {} }));
+vi.mock("@/lib/auth", () => ({
+  auth: {},
+  mcpResource: "http://localhost:3000/api/mcp",
+}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 // 30 Nov 2026 14:36 IST.
@@ -476,4 +480,297 @@ describe("undoing a line that was done without a payment", () => {
     expect(again.data.outcome).toBe("recorded");
     expect((await item(lineId)).transactionId).not.toBeNull();
   });
+});
+
+describe("Settlement transaction browser", () => {
+  it("browses across dates and sources, checks eligibility, and replaces the tick once", async () => {
+    const s = await seed(),
+      other = await seed();
+    const id = await rentLine(s);
+    await tick(s, id);
+    const paymentId = (await item(id)).transactionId;
+    const transactionId = await ignoredAlert(s, {
+      source: "statement",
+      emailImportId: null,
+      occurredAt: new Date("2026-09-10T12:00Z"),
+      amount: 12345,
+    });
+    const wrong = await alertRow(s, { accountId: s.card });
+    const foreign = await alertRow(other);
+    const all = await ok(s, "browse_settlement_transactions", {
+      id,
+      dir: "asc",
+      account: "",
+      amount: "",
+    });
+    expect(all.transactions).toMatchObject([
+      { id: transactionId, status: "ignored", reason: null },
+      { id: wrong, reason: "Different paying account" },
+      { id: paymentId, reason: "Current settlement payment" },
+    ]);
+    const page = await ok(s, "browse_settlement_transactions", {
+      id,
+      source: "statement",
+      amount: "120-125",
+      from: "2026-09-10",
+      until: "2026-09-10",
+      account: s.bank,
+    });
+    expect(page.payment.id).toBe(paymentId);
+    expect(page.transactions).toMatchObject([
+      { id: transactionId, reason: null, amount: 123.45 },
+    ]);
+    const approval = await describeCall(
+      "link_settlement_transaction",
+      { id, paymentId, transactionId },
+      s.ownerId,
+    );
+    expect(approval.details.map((d) => d.value)).toEqual([
+      "House rent · ₹23600",
+      expect.stringContaining("House rent · ₹23600"),
+      expect.stringContaining("UPI to DINESH BABU · ₹123.45"),
+    ]);
+    for (const candidate of ["   ", paymentId, wrong, foreign]) {
+      expect(
+        (
+          await call(s, "link_settlement_transaction", {
+            id,
+            paymentId,
+            transactionId: candidate,
+          })
+        ).error,
+      ).toBe(true);
+    }
+    await ok(s, "link_settlement_transaction", {
+      id,
+      paymentId,
+      transactionId,
+    });
+    expect(await item(id)).toMatchObject({
+      transactionId,
+      amount: 12345,
+      matchedAt: expect.any(Date),
+    });
+    expect((await balances(s))[s.bank]).toBe(10000000 - 12345);
+    expect(
+      (await transactions(s)).filter((r) => r.status === "confirmed"),
+    ).toMatchObject([
+      { id: transactionId, categoryId: s.rent, source: "statement" },
+    ]);
+    expect(
+      (
+        await call(s, "link_settlement_transaction", {
+          id,
+          paymentId,
+          transactionId,
+        })
+      ).error,
+    ).toBe(true);
+  });
+  it("allows only one link when automatic and manual matching race", async () => {
+    const s = await seed();
+    const id = await rentLine(s);
+    await tick(s, id);
+    const paymentId = (await item(id)).transactionId;
+    const transactionId = await ignoredAlert(s);
+    const before = await balances(s);
+    const [automatic, manual] = await Promise.all([
+      db.transaction((tx) =>
+        foldAlertIntoTick(tx, s.ownerId, id, transactionId, new Date()),
+      ),
+      call(s, "link_settlement_transaction", { id, paymentId, transactionId }),
+    ]);
+    expect(manual.error).toBe(Boolean(automatic));
+    if (manual.error) expect(manual.content).toContain("no longer waiting");
+    expect((await item(id)).transactionId).toBe(
+      automatic ? paymentId : transactionId,
+    );
+    expect(
+      (await transactions(s)).filter((r) => r.status === "confirmed"),
+    ).toHaveLength(1);
+    expect(await balances(s)).toEqual(before);
+  });
+  it("starts with the exact bill amount and payer, and clears either or both filters", async () => {
+    const s = await seed();
+    const id = await rentLine(s);
+    await tick(s, id);
+    const exact = await ignoredAlert(s, { reference: "exact" });
+    const other = await alertRow(s, { reference: "other", accountId: s.card });
+    const near = await alertRow(s, { reference: "near", amount: 2360001 });
+    const browse = async (filters: Record<string, string>) =>
+      (
+        await ok(s, "browse_settlement_transactions", { id, ...filters })
+      ).transactions.map((r: { id: string }) => r.id);
+    expect(await browse({})).toEqual([exact]);
+    expect(await browse({ account: "" })).toEqual(
+      expect.arrayContaining([other, exact]),
+    );
+    expect(await browse({ account: "" })).not.toContain(near);
+    expect(await browse({ amount: "" })).toContain(near);
+    expect(await browse({ amount: "" })).not.toContain(other);
+    expect(await browse({ account: "", amount: "" })).toHaveLength(4);
+  });
+
+  it("prefills and saves the selected card bill without retyping payment fields", async () => {
+    const s = await seed();
+    const id = (
+      await ok(s, "add_settlement_item", {
+        settlementId: s.settlementId,
+        section: "bills",
+        name: "Visa bill",
+        type: "bill_settlement",
+        accountId: s.bank,
+        toAccountId: s.card,
+        amount: 1004.32,
+        notes: "December statement",
+      })
+    ).data.id;
+    await ok(s, "edit_settlement_item", { id, paidAt: TICKED });
+    await tick(s, id);
+    const before = await balances(s);
+    const { payment } = await ok(s, "browse_settlement_transactions", { id });
+    expect(payment).toMatchObject({
+      account: "Bank",
+      plan: "Card",
+      amount: 1004.32,
+      at: TICKED,
+      description: "Visa bill",
+      payee: "Visa bill",
+      notes: "December statement",
+      reference: null,
+    });
+    await ok(s, "create_settlement_transaction", { id, paymentId: payment.id });
+    expect(await transactions(s)).toMatchObject([
+      {
+        id: payment.id,
+        amount: 100432,
+        occurredAt: TICKED_AT,
+        description: "Visa bill",
+        counterparty: "Visa bill",
+        notes: "December statement",
+        reference: null,
+        accountId: s.bank,
+        settledAccountId: s.card,
+      },
+    ]);
+    expect(await balances(s)).toEqual(before);
+  });
+
+  it("completes a manual payment without double posting and rejects duplicate references", async () => {
+    const s = await seed();
+    const id = await rentLine(s);
+    await tick(s, id);
+    const paymentId = (await item(id)).transactionId;
+    await ignoredAlert(s, { reference: "used" });
+    const input = {
+      id,
+      paymentId,
+      amount: 250.01,
+      description: "House rent",
+      at: TICKED,
+      payee: "Owner",
+    };
+    expect(
+      (
+        await call(s, "create_settlement_transaction", {
+          ...input,
+          reference: "used",
+        })
+      ).error,
+    ).toBe(true);
+    expect((await item(id)).matchedAt).toBeNull();
+    await ok(s, "create_settlement_transaction", {
+      ...input,
+      reference: "new",
+    });
+    expect((await balances(s))[s.bank]).toBe(10000000 - 25001);
+    expect(
+      (await transactions(s)).filter((r) => r.status === "confirmed"),
+    ).toMatchObject([
+      {
+        id: paymentId,
+        reference: "new",
+        amount: 25001,
+        counterparty: "Owner",
+        occurredAt: TICKED_AT,
+      },
+    ]);
+    expect((await item(id)).matchedAt).not.toBeNull();
+    await ok(s, "undo_settlement_item", { id });
+    expect((await balances(s))[s.bank]).toBe(10000000);
+  });
+});
+
+it("links a confirmed debit to a card bill through MCP with one posting on each account", async () => {
+  const s = await seed();
+  identity.sub = s.ownerId;
+  const { tools } = await rpc("tools/list");
+  for (const [name, readOnlyHint] of [
+    ["browse_settlement_transactions", true],
+    ["link_settlement_transaction", false],
+    ["create_settlement_transaction", false],
+  ]) {
+    expect(tools).toContainEqual(
+      expect.objectContaining({
+        name,
+        annotations: expect.objectContaining({
+          readOnlyHint,
+          ...(!readOnlyHint ? { destructiveHint: true } : {}),
+        }),
+      }),
+    );
+  }
+  const id = (
+    await ok(s, "add_settlement_item", {
+      settlementId: s.settlementId,
+      section: "bills",
+      name: "Card bill",
+      type: "bill_settlement",
+      accountId: s.bank,
+      toAccountId: s.card,
+      amount: 1004.32,
+    })
+  ).data.id;
+  await tick(s, id);
+  await ok(s, "save_transaction", {
+    accountId: s.bank,
+    direction: "debit",
+    type: "transaction",
+    amount: 1100.25,
+    description: "Card payment",
+    reference: "test-card",
+    categoryId: s.rent,
+  });
+  const read = await rpc("tools/call", {
+    name: "browse_settlement_transactions",
+    arguments: { id, source: "manual", category: s.rent, amount: "" },
+  });
+  expect(read.isError).toBe(false);
+  const { payment, transactions: rows } = JSON.parse(read.content[0].text);
+  expect(rows).toMatchObject([{ amount: 1100.25, reason: null }]);
+  const transactionId = rows[0].id;
+  const write = await rpc("tools/call", {
+    name: "link_settlement_transaction",
+    arguments: { id, paymentId: payment.id, transactionId },
+  });
+  expect(write.isError, write.content[0].text).toBe(false);
+  expect(await balances(s)).toEqual({
+    [s.bank]: 10000000 - 110025,
+    [s.card]: 400000 - 110025,
+  });
+  expect(
+    (await transactions(s)).find((r) => r.id === transactionId),
+  ).toMatchObject({
+    type: "bill_settlement",
+    settledAccountId: s.card,
+    categoryId: null,
+  });
+  expect(
+    await db.select().from(auditLogs).where(eq(auditLogs.targetId, id)),
+  ).toContainEqual(
+    expect.objectContaining({
+      actorId: s.ownerId,
+      action: "finance.settlement.item.transaction_linked",
+    }),
+  );
 });

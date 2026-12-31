@@ -87,23 +87,40 @@ export async function foldAlertIntoTick(
   alertId: string,
   now: Date,
 ) {
-  const [line0] = await tx.select().from(items).where(eq(items.id, lineId));
-  if (!line0?.transactionId || line0.userId !== ownerId) return null;
-  const [row] = await tx
-    .select()
-    .from(t)
-    .where(eq(t.id, line0.transactionId))
-    .for("update");
-  if (!row?.accountId || row.emailImportId || row.status !== "confirmed") {
-    return null;
-  }
-  await lockPayments(tx, ownerId, row.accountId);
-  const [line] = await tx
-    .select()
+  // Take the account lock before locking either row, just like manual
+  // linking and undo. Recheck the payment after waiting for the lock.
+  const [initial] = await tx
+    .select({ accountId: t.accountId, transactionId: t.id })
     .from(items)
-    .where(eq(items.id, lineId))
+    .innerJoin(t, eq(t.id, items.transactionId))
+    .where(
+      and(
+        eq(items.id, lineId),
+        eq(items.userId, ownerId),
+        eq(t.userId, ownerId),
+      ),
+    );
+  if (!initial?.accountId) return null;
+  await lockPayments(tx, ownerId, initial.accountId);
+  const [locked] = await tx
+    .select({ line: items, row: t })
+    .from(items)
+    .innerJoin(t, eq(t.id, items.transactionId))
+    .where(
+      and(
+        eq(items.id, lineId),
+        eq(items.userId, ownerId),
+        isNull(items.matchedAt),
+        eq(t.id, initial.transactionId),
+        eq(t.userId, ownerId),
+        eq(t.accountId, initial.accountId),
+        isNull(t.emailImportId),
+        eq(t.status, "confirmed"),
+      ),
+    )
     .for("update");
-  if (!line || line.matchedAt || line.transactionId !== row.id) return null;
+  if (!locked?.row.accountId) return null;
+  const { line, row } = locked;
 
   const [best] = await tx
     .select()
@@ -112,7 +129,9 @@ export async function foldAlertIntoTick(
       and(
         eq(t.id, alertId),
         eq(t.userId, ownerId),
-        eq(t.accountId, row.accountId),
+        eq(t.accountId, initial.accountId),
+        eq(t.currency, row.currency),
+        eq(t.balanceCheck, false),
         eq(t.direction, "debit"),
         ne(t.id, row.id),
         inArray(t.status, ["ignored", "needs_review", "confirmed"]),
