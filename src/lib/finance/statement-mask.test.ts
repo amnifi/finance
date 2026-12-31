@@ -85,6 +85,18 @@ describe("other details spaced apart are hidden", () => {
 });
 
 describe("numbersIn", () => {
+  it("recognises each new label after a run of isolated digits", () => {
+    const text =
+      "1 2 3 Account No: 5 0 1 0 0 0 1 2 3 4   Card No: 4 1 1 1 2 3 4 5 6";
+    expect(numbersIn(text).map((n) => [n.kind, n.value])).toEqual([
+      ["account", "5010001234"],
+      ["account", "411123456"],
+    ]);
+    expect(mask(text).replace(/ +/g, " ")).toBe(
+      "1 2 3 Account No: [hidden] Card No: [hidden]",
+    );
+  });
+
   it.each([
     [`Card No: ${groups("4111", "1111", "1111", "4321")}`, "4111111111114321"],
     [`Account No: ${groups("5010", "0012", "3412", "34")}`, "50100012341234"],
